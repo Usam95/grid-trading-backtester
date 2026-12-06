@@ -8,10 +8,14 @@ import pytest
 
 from backend import studio_runs
 from backend.research_artifacts import (
+    SHARED_MARKET_BARS_STORAGE_VERSION,
+    SHARED_MARKET_BARS_STORAGE_VERSION_V1,
     SHARED_MARKET_RESULT_ARTIFACT_SCHEMA,
+    SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2,
     partition_payloads,
 )
 from backend.research_grid_trade_evidence import build_grid_trade_evidence
+from backend.research_shared_market_bars import prepare_shared_market_artifact_record
 from backend.studio_runs import SqliteStudioRunStore
 from test_ticket58_grid_trade_evidence import _engine_run, _source
 from test_ticket57_results_workspace import _completed_trial, _project
@@ -115,6 +119,11 @@ def test_shared_market_bars_are_stored_once_and_trials_reexpand_exactly(tmp_path
         ).fetchone()[0]
         assert shared_count == 1
         assert per_trial_count == 2
+        storage_versions = store._connection.execute(
+            "SELECT DISTINCT storage_version "
+            "FROM studio_research_trial_artifact_shared_chunks"
+        ).fetchall()
+        assert storage_versions == [(SHARED_MARKET_BARS_STORAGE_VERSION,)]
 
         persisted = store.get_research_search_job(job.id)
         assert persisted is not None
@@ -197,7 +206,63 @@ def test_shared_market_bar_corruption_fails_closed_through_reader(tmp_path: Path
             (b"corrupt",),
         )
         with pytest.raises(ValueError):
+            store.get_research_search_trial_artifact(
+                project.id,
+                job.id,
+                actual_trial.ordinal,
+                "performance",
+                expected_result_id=actual_trial.result_id,
+            )
+        with pytest.raises(ValueError):
             _read_exact_bars(store, project, job, actual_trial)
+
+
+def test_previous_shared_v2_artifacts_remain_readable(tmp_path: Path, monkeypatch):
+    project = _project()
+    base_evidence = _base_grid_evidence()
+    trial = _trial_with_market_bars(0, 0.0, base_evidence)
+    job = _two_trial_job(project.id, "legacy-shared-bars-v2", [trial])
+
+    def prepare_legacy_shared(record, **kwargs):
+        return prepare_shared_market_artifact_record(
+            record,
+            dataset_identity=kwargs["dataset_identity"],
+            range_identity=kwargs["range_identity"],
+            storage_version=SHARED_MARKET_BARS_STORAGE_VERSION_V1,
+            schema_version=SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2,
+        )
+
+    monkeypatch.setattr(
+        studio_runs,
+        "prepare_shared_market_artifact_record",
+        prepare_legacy_shared,
+    )
+    with SqliteStudioRunStore(tmp_path / "legacy-shared-v2.sqlite3") as store:
+        store.save_project(project)
+        store.save_research_search_job(job)
+        persisted = store.get_research_search_job(job.id)
+        assert persisted is not None
+        actual_trial = persisted.trials[0]
+        artifact = store.get_research_search_trial_artifact(
+            project.id,
+            job.id,
+            0,
+            "grid_and_trades",
+            expected_result_id=actual_trial.result_id,
+        )
+        assert artifact["schema_version"] == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2
+        expected = partition_payloads(trial.result)["grid_and_trades"]["exact_bars"]
+        assert _read_exact_bars(store, project, job, actual_trial) == expected
+        performance = store.get_research_search_trial_artifact(
+            project.id,
+            job.id,
+            0,
+            "performance",
+            expected_result_id=actual_trial.result_id,
+        )
+        assert performance["payload"]["engine"]["price_curve"] == trial.result[
+            "engine"
+        ]["price_curve"]
 
 
 def test_legacy_inline_v1_exact_bars_remain_readable(tmp_path: Path, monkeypatch):

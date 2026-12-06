@@ -26,7 +26,57 @@ from backend.research_grid_trade_evidence import (
 )
 
 RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/v1"
-SHARED_MARKET_RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/shared-market-bars-v2"
+SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2 = (
+    "research-trial-artifact/shared-market-bars-v2"
+)
+SHARED_MARKET_RESULT_ARTIFACT_SCHEMA = (
+    "research-trial-artifact/shared-market-bars-v3"
+)
+SHARED_MARKET_RESULT_ARTIFACT_SCHEMAS = frozenset(
+    {
+        SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2,
+        SHARED_MARKET_RESULT_ARTIFACT_SCHEMA,
+    }
+)
+SHARED_MARKET_BARS_STORAGE_VERSION_V1 = "shared-market-bars/v1"
+SHARED_MARKET_BARS_STORAGE_VERSION = "shared-market-bars/v2"
+SHARED_MARKET_STORAGE_VERSION_BY_ARTIFACT_SCHEMA = {
+    SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2: (
+        SHARED_MARKET_BARS_STORAGE_VERSION_V1
+    ),
+    SHARED_MARKET_RESULT_ARTIFACT_SCHEMA: SHARED_MARKET_BARS_STORAGE_VERSION,
+}
+SHARED_MARKET_ARTIFACT_SCHEMA_BY_STORAGE_VERSION = {
+    storage_version: artifact_schema
+    for artifact_schema, storage_version in
+    SHARED_MARKET_STORAGE_VERSION_BY_ARTIFACT_SCHEMA.items()
+}
+SHARED_MARKET_COMPRESSION_LEVEL_BY_STORAGE_VERSION = {
+    SHARED_MARKET_BARS_STORAGE_VERSION_V1: 9,
+    SHARED_MARKET_BARS_STORAGE_VERSION: 1,
+}
+
+
+def is_shared_market_artifact_schema(value: Any) -> bool:
+    return isinstance(value, str) and value in SHARED_MARKET_RESULT_ARTIFACT_SCHEMAS
+
+
+def shared_market_storage_version(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return SHARED_MARKET_STORAGE_VERSION_BY_ARTIFACT_SCHEMA.get(value)
+
+
+def shared_market_artifact_schema(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return SHARED_MARKET_ARTIFACT_SCHEMA_BY_STORAGE_VERSION.get(value)
+
+
+def shared_market_compression_level(value: Any) -> int | None:
+    if not isinstance(value, str):
+        return None
+    return SHARED_MARKET_COMPRESSION_LEVEL_BY_STORAGE_VERSION.get(value)
 # A legacy embedded result can predate the typed evidence envelope entirely.
 # Migration may add this marker to the new immutable projection, but the exact
 # source JSON remains preserved in the legacy payload table and the marker
@@ -290,8 +340,20 @@ def compressed_json(value: Any) -> bytes:
 
 def stream_compressed_json(value: Any) -> bytes:
     """Compress canonical JSON fragments without materializing raw JSON."""
+    return stream_compressed_json_at_level(value, compresslevel=9)
+
+
+def stream_compressed_json_at_level(value: Any, *, compresslevel: int) -> bytes:
+    """Compress canonical JSON fragments with a deterministic gzip level."""
+    if not 1 <= compresslevel <= 9:
+        raise ValueError("gzip compression level must be between 1 and 9")
     output = io.BytesIO()
-    with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as archive:
+    with gzip.GzipFile(
+        fileobj=output,
+        mode="wb",
+        mtime=0,
+        compresslevel=compresslevel,
+    ) as archive:
         for chunk in _iter_canonical_json_bytes(value):
             archive.write(chunk)
     payload = bytearray(output.getvalue())
@@ -366,7 +428,7 @@ def artifact_identity(
 
 def artifact_manifest_identity_payload(record: Mapping[str, Any]) -> dict[str, Any]:
     """Return the durable identity envelope for a section manifest."""
-    return {
+    payload = {
         "schema_version": record.get("schema_version"),
         "result_id": record.get("result_id"),
         "result_schema_identity": record.get("result_schema_identity"),
@@ -387,6 +449,9 @@ def artifact_manifest_identity_payload(record: Mapping[str, Any]) -> dict[str, A
         "execution_identity": record.get("execution_identity"),
         "sections": record.get("sections"),
     }
+    if record.get("schema_version") == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA:
+        payload["storage_schema_version"] = record.get("storage_schema_version")
+    return payload
 
 
 def exact_bar_manifest_identity(
@@ -1158,11 +1223,14 @@ def verify_artifact_record(
                 "research artifact identity manifest failed integrity check: "
                 f"{record.get('artifact_id')}"
             )
+    schema_version = record.get("schema_version")
     if (
-        record.get("schema_version")
-        not in {RESULT_ARTIFACT_SCHEMA, SHARED_MARKET_RESULT_ARTIFACT_SCHEMA}
-        or record.get("schema_version") == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA
-        and record.get("storage_schema_version") != "shared-market-bars/v1"
+        not isinstance(schema_version, str)
+        or schema_version
+        not in ({RESULT_ARTIFACT_SCHEMA} | SHARED_MARKET_RESULT_ARTIFACT_SCHEMAS)
+        or is_shared_market_artifact_schema(schema_version)
+        and record.get("storage_schema_version")
+        != shared_market_storage_version(schema_version)
         or not isinstance(record.get("artifact_id"), str)
         or not isinstance(record.get("result_id"), str)
         or not isinstance(record.get("result_digest"), str)

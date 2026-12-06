@@ -8,15 +8,22 @@ from typing import Any
 
 from backend.research_artifacts import (
     ResultArtifactIntegrityError,
+    SHARED_MARKET_BARS_STORAGE_VERSION,
+    SHARED_MARKET_BARS_STORAGE_VERSION_V1,
     SHARED_MARKET_RESULT_ARTIFACT_SCHEMA,
     artifact_manifest_identity,
     canonical_json,
     decompress_json,
+    shared_market_artifact_schema,
+    shared_market_compression_level,
     stream_compressed_json,
+    stream_compressed_json_at_level,
 )
 
-SHARED_MARKET_BARS_STORAGE_VERSION = "shared-market-bars/v1"
 SHARED_MARKET_ARTIFACT_SCHEMA = SHARED_MARKET_RESULT_ARTIFACT_SCHEMA
+SUPPORTED_SHARED_MARKET_BARS_STORAGE_VERSIONS = frozenset(
+    {SHARED_MARKET_BARS_STORAGE_VERSION_V1, SHARED_MARKET_BARS_STORAGE_VERSION}
+)
 
 _MARKET_FIELDS = (
     "bar_index", "timestamp", "open", "high", "low", "close", "volume"
@@ -29,6 +36,7 @@ def shared_market_content_key(
     *, dataset_identity: str, range_identity: str, chunk_index: int,
     start_bar_index: int, end_bar_index: int, bar_count: int,
     content_digest: str,
+    storage_version: str = SHARED_MARKET_BARS_STORAGE_VERSION,
 ) -> str:
     """Bind a market chunk address to its verified source and exact OHLCV bytes."""
     if not dataset_identity or not range_identity:
@@ -36,7 +44,7 @@ def shared_market_content_key(
             "shared market bars require dataset and range identities"
         )
     identity = {
-        "storage_schema_version": SHARED_MARKET_BARS_STORAGE_VERSION,
+        "storage_schema_version": storage_version,
         "dataset_identity": dataset_identity,
         "range_identity": range_identity,
         "chunk_index": chunk_index,
@@ -50,6 +58,7 @@ def shared_market_content_key(
 
 def split_exact_bar_chunk_for_storage(
     chunk: Mapping[str, Any], *, dataset_identity: str, range_identity: str,
+    storage_version: str = SHARED_MARKET_BARS_STORAGE_VERSION,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Split one verified legacy chunk into shared OHLCV and trial-owned values."""
     payload = chunk.get("payload_blob")
@@ -95,17 +104,23 @@ def split_exact_bar_chunk_for_storage(
     chunk_index = chunk.get("chunk_index")
     if type(chunk_index) is not int or chunk_index < 0:
         raise ResultArtifactIntegrityError("exact bar chunk index is invalid")
+    compression_level = shared_market_compression_level(storage_version)
+    if compression_level is None:
+        raise ResultArtifactIntegrityError("shared market storage version is unsupported")
     market_raw = canonical_json(market_bars)
-    market_payload = stream_compressed_json(market_bars)
+    market_payload = stream_compressed_json_at_level(
+        market_bars, compresslevel=compression_level
+    )
     market_digest = hashlib.sha256(market_raw).hexdigest()
     content_key = shared_market_content_key(
         dataset_identity=dataset_identity, range_identity=range_identity,
         chunk_index=chunk_index, start_bar_index=start, end_bar_index=end,
         bar_count=count, content_digest=market_digest,
+        storage_version=storage_version,
     )
     market_chunk = {
         "content_key": content_key,
-        "storage_version": SHARED_MARKET_BARS_STORAGE_VERSION,
+        "storage_version": storage_version,
         "dataset_identity": dataset_identity,
         "range_identity": range_identity,
         "chunk_index": chunk_index,
@@ -119,9 +134,11 @@ def split_exact_bar_chunk_for_storage(
         "payload_blob": market_payload,
     }
     values_raw = canonical_json(trial_values)
-    values_payload = stream_compressed_json(trial_values)
+    values_payload = stream_compressed_json_at_level(
+        trial_values, compresslevel=compression_level
+    )
     values_chunk = {
-        "storage_version": SHARED_MARKET_BARS_STORAGE_VERSION,
+        "storage_version": storage_version,
         "chunk_index": chunk_index,
         "market_content_key": content_key,
         "start_bar_index": start,
@@ -142,13 +159,23 @@ def split_exact_bar_chunk_for_storage(
 
 def prepare_shared_market_artifact_record(
     record: dict[str, Any], *, dataset_identity: str, range_identity: str,
+    storage_version: str = SHARED_MARKET_BARS_STORAGE_VERSION,
+    schema_version: str | None = None,
 ) -> dict[str, Any]:
-    """Version one verified artifact for split market/trial-value persistence."""
+    """Build a versioned shared-market artifact while retaining old readers."""
     if not dataset_identity or not range_identity:
         return record
     chunks = record.get("exact_bar_chunks")
     if not isinstance(chunks, list) or not chunks:
         return record
+    expected_schema = shared_market_artifact_schema(storage_version)
+    if expected_schema is None or (
+        schema_version is not None and schema_version != expected_schema
+    ):
+        raise ResultArtifactIntegrityError("shared market storage version is unsupported")
+    schema_version = expected_schema
+    compression_level = shared_market_compression_level(storage_version)
+    assert compression_level is not None
 
     market_chunks: dict[str, dict[str, Any]] = {}
     trial_value_chunks: list[dict[str, Any]] = []
@@ -157,6 +184,7 @@ def prepare_shared_market_artifact_record(
             chunk,
             dataset_identity=dataset_identity,
             range_identity=range_identity,
+            storage_version=storage_version,
         )
         existing = market_chunks.get(str(market_chunk["content_key"]))
         if existing is not None and existing != market_chunk:
@@ -167,65 +195,71 @@ def prepare_shared_market_artifact_record(
         trial_value_chunks.append(trial_chunk)
 
     prepared = dict(record)
-    prepared["schema_version"] = SHARED_MARKET_ARTIFACT_SCHEMA
-    prepared["storage_schema_version"] = SHARED_MARKET_BARS_STORAGE_VERSION
+    prepared["schema_version"] = schema_version
+    prepared["storage_schema_version"] = storage_version
     prepared["shared_market_chunks"] = list(market_chunks.values())
     prepared["shared_trial_value_chunks"] = trial_value_chunks
 
-    performance_blob = record.get("section_bytes", {}).get("performance")
-    if isinstance(performance_blob, bytes):
-        performance = decompress_json(performance_blob)
-        engine = performance.get("engine") if isinstance(performance, dict) else None
-        price_curve = engine.get("price_curve") if isinstance(engine, dict) else None
-        decoded_market_chunks = [
-            decode_shared_market_chunk(
-                chunk,
-                dataset_identity=dataset_identity,
-                range_identity=range_identity,
-            )
+    section_payloads = {
+        section: decompress_json(payload)
+        for section, payload in record["section_bytes"].items()
+    }
+    performance = section_payloads.get("performance")
+    engine = performance.get("engine") if isinstance(performance, dict) else None
+    price_curve = engine.get("price_curve") if isinstance(engine, dict) else None
+    decoded_market_chunks = [
+        decode_shared_market_chunk(
+            chunk,
+            dataset_identity=dataset_identity,
+            range_identity=range_identity,
+        )
+        for chunk in prepared["shared_market_chunks"]
+    ]
+    market_bars = [bar for chunk in decoded_market_chunks for bar in chunk]
+    if (
+        isinstance(engine, dict)
+        and isinstance(price_curve, list)
+        and len(price_curve) == len(market_bars)
+        and price_curve == [bar["close"] for bar in market_bars]
+        and all(bar["bar_index"] == index for index, bar in enumerate(market_bars))
+    ):
+        descriptors = [
+            {
+                key: chunk[key]
+                for key in (
+                    "content_key", "chunk_index", "start_bar_index",
+                    "end_bar_index", "bar_count", "content_digest",
+                    "content_byte_length", "payload_digest", "payload_byte_length",
+                )
+            }
             for chunk in prepared["shared_market_chunks"]
         ]
-        market_bars = [bar for chunk in decoded_market_chunks for bar in chunk]
-        if (
-            isinstance(price_curve, list)
-            and len(price_curve) == len(market_bars)
-            and price_curve == [bar["close"] for bar in market_bars]
-            and all(bar["bar_index"] == index for index, bar in enumerate(market_bars))
-        ):
-            descriptors = [
-                {
-                    key: chunk[key]
-                    for key in (
-                        "content_key", "chunk_index", "start_bar_index",
-                        "end_bar_index", "bar_count", "content_digest",
-                        "content_byte_length", "payload_digest", "payload_byte_length",
-                    )
-                }
-                for chunk in prepared["shared_market_chunks"]
-            ]
-            reference_payload = {
-                "storage_schema_version": SHARED_MARKET_BARS_STORAGE_VERSION,
-                "dataset_identity": dataset_identity,
-                "range_identity": range_identity,
-                "bar_count": len(market_bars),
-                "chunks": descriptors,
-            }
-            reference = {
-                **reference_payload,
-                "manifest_identity": hashlib.sha256(
-                    canonical_json(reference_payload)
-                ).hexdigest(),
-            }
-            engine.pop("price_curve")
-            engine["price_curve_reference"] = reference
-            data = stream_compressed_json(performance)
-            prepared["section_bytes"] = dict(record["section_bytes"])
-            prepared["section_bytes"]["performance"] = data
-            prepared["sections"] = dict(record["sections"])
-            prepared["sections"]["performance"] = {
-                "digest": hashlib.sha256(data).hexdigest(),
-                "byte_length": len(data),
-            }
+        reference_payload = {
+            "storage_schema_version": storage_version,
+            "dataset_identity": dataset_identity,
+            "range_identity": range_identity,
+            "bar_count": len(market_bars),
+            "chunks": descriptors,
+        }
+        engine.pop("price_curve")
+        engine["price_curve_reference"] = {
+            **reference_payload,
+            "manifest_identity": hashlib.sha256(
+                canonical_json(reference_payload)
+            ).hexdigest(),
+        }
+
+    prepared["section_bytes"] = {}
+    prepared["sections"] = {}
+    for section, payload in section_payloads.items():
+        data = stream_compressed_json_at_level(
+            payload, compresslevel=compression_level
+        )
+        prepared["section_bytes"][section] = data
+        prepared["sections"][section] = {
+            "digest": hashlib.sha256(data).hexdigest(),
+            "byte_length": len(data),
+        }
 
     manifest = canonical_json(prepared["sections"])
     prepared["manifest_digest"] = hashlib.sha256(manifest).hexdigest()
@@ -243,8 +277,10 @@ def decode_shared_market_chunk(
     market_chunk: Mapping[str, Any], *, dataset_identity: str, range_identity: str,
 ) -> list[dict[str, Any]]:
     """Verify and decode one immutable shared OHLCV chunk."""
+    storage_version = market_chunk.get("storage_version")
     if (
-        market_chunk.get("storage_version") != SHARED_MARKET_BARS_STORAGE_VERSION
+        not isinstance(storage_version, str)
+        or storage_version not in SUPPORTED_SHARED_MARKET_BARS_STORAGE_VERSIONS
         or market_chunk.get("dataset_identity") != dataset_identity
         or market_chunk.get("range_identity") != range_identity
     ):
@@ -268,6 +304,7 @@ def decode_shared_market_chunk(
         dataset_identity=dataset_identity, range_identity=range_identity,
         chunk_index=chunk_index, start_bar_index=start, end_bar_index=end,
         bar_count=count, content_digest=content_digest,
+        storage_version=str(storage_version),
     )
     if market_chunk.get("content_key") != expected_key:
         raise ResultArtifactIntegrityError("shared market chunk content key is invalid")
@@ -306,7 +343,11 @@ def expand_shared_exact_bar_chunk(
                 f"shared trial-value chunk disagrees with its manifest: {field}"
             )
     if (
-        trial_values_chunk.get("storage_version") != SHARED_MARKET_BARS_STORAGE_VERSION
+        not isinstance(trial_values_chunk.get("storage_version"), str)
+        or trial_values_chunk.get("storage_version")
+        not in SUPPORTED_SHARED_MARKET_BARS_STORAGE_VERSIONS
+        or trial_values_chunk.get("storage_version")
+        != market_chunk.get("storage_version")
         or trial_values_chunk.get("market_content_key") != market_chunk.get("content_key")
         or trial_values_chunk.get("chunk_index") != market_chunk.get("chunk_index")
         or trial_values_chunk.get("logical_content_digest") != expected_descriptor.get("content_digest")

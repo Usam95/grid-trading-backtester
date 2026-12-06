@@ -58,11 +58,12 @@ from backend.research_artifacts import (
     compact_result_summary,
     decompress_json,
     exact_bar_manifest_identity,
+    is_shared_market_artifact_schema,
     result_identity,
+    shared_market_storage_version,
     verify_artifact_record,
 )
 from backend.research_shared_market_bars import (
-    SHARED_MARKET_BARS_STORAGE_VERSION,
     decode_shared_market_chunk,
     expand_shared_exact_bar_chunk,
     prepare_shared_market_artifact_record,
@@ -5641,23 +5642,45 @@ class SqliteStudioRunStore:
             "WHERE artifact_id = ?",
             (record["artifact_id"],),
         ).fetchone()
-        if existing_schema is None or existing_schema[0] == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA:
+        existing_schema_version = (
+            str(existing_schema[0]) if existing_schema is not None else None
+        )
+        if existing_schema_version is not None and (
+            existing_schema_version != RESULT_ARTIFACT_SCHEMA
+            and not is_shared_market_artifact_schema(existing_schema_version)
+        ):
+            raise ResultArtifactIntegrityError(
+                f"unsupported immutable artifact schema: {existing_schema_version}"
+            )
+        if (
+            existing_schema_version is not None
+            and is_shared_market_artifact_schema(existing_schema_version)
+        ):
+            target_schema = existing_schema_version
+        elif is_shared_market_artifact_schema(record.get("schema_version")):
+            target_schema = record["schema_version"]
+        else:
+            target_schema = SHARED_MARKET_RESULT_ARTIFACT_SCHEMA
+        if (
+            existing_schema_version is None
+            or is_shared_market_artifact_schema(existing_schema_version)
+            or is_shared_market_artifact_schema(record.get("schema_version"))
+        ):
+            storage_version = shared_market_storage_version(target_schema)
             record = prepare_shared_market_artifact_record(
                 record,
                 dataset_identity=str(job.identity.dataset or ""),
                 range_identity=str(job.identity.range or ""),
+                storage_version=storage_version,
+                schema_version=str(target_schema),
             )
-            if record.get("schema_version") == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA:
+            if is_shared_market_artifact_schema(record.get("schema_version")):
                 verify_artifact_record(
                     record,
                     expected_job=job,
                     expected_trial=trial,
                     sections_to_verify=("overview", "grid_and_trades", "performance"),
                 )
-        elif existing_schema[0] != RESULT_ARTIFACT_SCHEMA:
-            raise ResultArtifactIntegrityError(
-                f"unsupported immutable artifact schema: {existing_schema[0]}"
-            )
         metadata = {
             "artifact_id": record["artifact_id"],
             "source_job_id": job.id,
@@ -5749,7 +5772,7 @@ class SqliteStudioRunStore:
                 )
 
         exact_chunks = record.get("exact_bar_chunks", [])
-        if record.get("schema_version") == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA:
+        if is_shared_market_artifact_schema(record.get("schema_version")):
             market_chunks = record.get("shared_market_chunks")
             trial_value_chunks = record.get("shared_trial_value_chunks")
             if (
@@ -6216,6 +6239,7 @@ class SqliteStudioRunStore:
         *,
         dataset_identity: str,
         range_identity: str,
+        storage_version: str,
     ) -> dict[str, Any]:
         engine = payload.get("engine")
         reference = engine.get("price_curve_reference") if isinstance(engine, dict) else None
@@ -6243,8 +6267,7 @@ class SqliteStudioRunStore:
                 "chunks",
                 "manifest_identity",
             }
-            or reference.get("storage_schema_version")
-            != SHARED_MARKET_BARS_STORAGE_VERSION
+            or reference.get("storage_schema_version") != storage_version
             or reference.get("dataset_identity") != dataset_identity
             or reference.get("range_identity") != range_identity
             or type(reference.get("bar_count")) is not int
@@ -6457,8 +6480,8 @@ class SqliteStudioRunStore:
             "result_id": result_id,
             "schema_version": schema_version,
             "storage_schema_version": (
-                SHARED_MARKET_BARS_STORAGE_VERSION
-                if schema_version == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA
+                shared_market_storage_version(schema_version)
+                if is_shared_market_artifact_schema(schema_version)
                 else None
             ),
             "result_schema_identity": result_schema_identity,
@@ -6640,13 +6663,14 @@ class SqliteStudioRunStore:
                 f"immutable result artifact section cannot be decoded: {artifact_id}:{section}"
             ) from exc
         if (
-            schema_version == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA
+            is_shared_market_artifact_schema(schema_version)
             and section == "performance"
         ):
             payload = self._expand_shared_market_price_curve(
                 payload,
                 dataset_identity=str(dataset_identity),
                 range_identity=str(range_identity),
+                storage_version=str(shared_market_storage_version(schema_version)),
             )
         return {
             "artifact_id": artifact_id,
@@ -6764,9 +6788,14 @@ class SqliteStudioRunStore:
             )
 
         schema_version = str(artifact_row[5])
-        if schema_version == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA:
+        if is_shared_market_artifact_schema(schema_version):
             dataset_identity = str(artifact_row[6])
             range_identity = str(artifact_row[7])
+            expected_storage_version = shared_market_storage_version(schema_version)
+            if expected_storage_version is None:
+                raise ResultArtifactIntegrityError(
+                    "shared exact-bar artifact storage version is unsupported"
+                )
             if (
                 identity.get("dataset_identity") != dataset_identity
                 or identity.get("range_identity") != range_identity
@@ -6840,6 +6869,10 @@ class SqliteStudioRunStore:
                     "payload_byte_length": int(payload_byte_length),
                     "payload_blob": bytes(payload_blob),
                 }
+                if trial_values["storage_version"] != expected_storage_version:
+                    raise ResultArtifactIntegrityError(
+                        "shared exact-bar encoding version disagrees with artifact"
+                    )
                 expected_trial_metadata = {
                     "chunk_index": descriptor["chunk_index"],
                     "start_bar_index": descriptor["start_bar_index"],
