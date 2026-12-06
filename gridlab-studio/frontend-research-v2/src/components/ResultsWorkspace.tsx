@@ -15,6 +15,11 @@ import type {
   QualificationTrack,
 } from "../research/port";
 import { ProjectError } from "../research/port";
+import {
+  backendStatusValue,
+  evidencePassOutcome,
+  evidenceValue as textValue,
+} from "../research/evidenceDisplay";
 import { isTicket16CandidateEvidenceJobActive } from "../research/jobLifecycle";
 import { AuditRecordLink, EvidenceAuditRecords as ProjectedEvidenceAuditRecords } from "./CandidateEvidenceAudit";
 import {
@@ -423,7 +428,7 @@ export function ResultsWorkspace({
     }).catch((reason: unknown) => {
       if (!cancelled && generation === evidenceRequestGeneration.current) {
         setEvidenceErrorIdentity(evidenceIdentityKey);
-        setEvidenceError(errorMessage(reason, "The Ticket 17 evidence is unavailable."));
+        setEvidenceError(errorMessage(reason, "Robustness evidence for this candidate is unavailable."));
         setEvidenceRefreshing(false);
       }
     });
@@ -462,7 +467,7 @@ export function ResultsWorkspace({
     ).then((value) => {
       if (cancelled || generation !== ticket16LoadGeneration.current) return;
       if (!ticket16JobMatchesSelection(value)) {
-        throw new ProjectError("stale", "Ticket 16 job identity does not match the selected Search result.");
+        throw new ProjectError("stale", "The walk-forward job belongs to a different Search result.");
       }
       setTicket16Job(value);
       setTicket16Loading(false);
@@ -477,7 +482,7 @@ export function ResultsWorkspace({
       }
       setTicket16Loading(false);
       setTicket16BlockActions(true);
-      setTicket16Error(errorMessage(reason, "The Ticket 16 job status is unavailable."));
+      setTicket16Error(errorMessage(reason, "The walk-forward job status is unavailable."));
     });
     return () => {
       cancelled = true;
@@ -513,14 +518,14 @@ export function ResultsWorkspace({
       );
       if (generation !== ticket16RequestGeneration.current) return;
       if (!ticket16JobMatchesSelection(value)) {
-        throw new Error("Ticket 16 job identity does not match the selected Search result.");
+        throw new Error("The walk-forward job belongs to a different Search result.");
       }
       setTicket16Job(value);
       setTicket16BlockActions(false);
       setTicket16Reload((current) => current + 1);
     } catch (reason) {
       if (generation === ticket16RequestGeneration.current) {
-        setTicket16Error(errorMessage(reason, "The Ticket 16 job could not be submitted."));
+        setTicket16Error(errorMessage(reason, "The walk-forward job could not be submitted."));
       }
     } finally {
       if (generation === ticket16RequestGeneration.current) setTicket16Busy(false);
@@ -543,13 +548,13 @@ export function ResultsWorkspace({
       );
       if (generation !== ticket16RequestGeneration.current) return;
       if (value.id !== displayedTicket16Job.id || !ticket16JobMatchesSelection(value)) {
-        throw new Error("Ticket 16 cancellation response does not match the selected Search result.");
+        throw new Error("The walk-forward cancellation response belongs to a different Search result.");
       }
       setTicket16Job(value);
       setTicket16Reload((current) => current + 1);
     } catch (reason) {
       if (generation === ticket16RequestGeneration.current) {
-        setTicket16Error(errorMessage(reason, "The Ticket 16 job could not be cancelled."));
+        setTicket16Error(errorMessage(reason, "The walk-forward job could not be cancelled."));
       }
     } finally {
       if (generation === ticket16RequestGeneration.current) setTicket16Busy(false);
@@ -579,7 +584,7 @@ export function ResultsWorkspace({
     } catch (reason) {
       if (generation === evidenceRequestGeneration.current) {
         setEvidenceErrorIdentity(evidenceIdentityKey);
-        setEvidenceError(errorMessage(reason, "The Ticket 17 job could not be submitted."));
+        setEvidenceError(errorMessage(reason, "The robustness job could not be submitted."));
       }
     } finally {
       if (generation === evidenceRequestGeneration.current) setEvidenceBusy(false);
@@ -1399,12 +1404,6 @@ const ROBUSTNESS_STATUS_LABEL: Record<string, string> = {
   cancelled: "Cancelled",
 };
 
-function textValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "Unavailable";
-  if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(4);
-  return String(value);
-}
-
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
@@ -1434,23 +1433,23 @@ function Ticket16EvidenceJob({
 }) {
   const active = job !== undefined && isTicket16CandidateEvidenceJobActive(job.status);
   const action = !job || job.status === "FAILED" || job.status === "CANCELLED"
-    ? "Run Ticket 16 walk-forward evidence"
-    : job.status === "RESUMABLE" ? "Resume Ticket 16 job" : undefined;
+    ? "Run walk-forward analysis"
+    : job.status === "RESUMABLE" ? "Resume walk-forward job" : undefined;
   return (
     <section className="result-section" aria-labelledby="result-ticket16-heading" aria-busy={loading || busy}>
-      <h4 id="result-ticket16-heading">Ticket 16 walk-forward evidence</h4>
+      <h4 id="result-ticket16-heading">Walk-forward evidence</h4>
       <p>Evidence is tied to this exact Search result and the project’s strict development data selection.</p>
       <EvidenceNotice error={error} />
       <p role="status" aria-live="polite" aria-atomic="true">
-        {busy ? "Updating the Ticket 16 job…" : loading ? "Checking for a saved Ticket 16 job…" : job ? `Ticket 16 job status: ${job.status} · ${job.phase} · ${job.progress}%` : ""}
+        {busy ? "Updating walk-forward job…" : loading ? "Checking for a saved walk-forward job…" : job ? `Walk-forward job status: ${job.status} · ${job.phase} · ${job.progress}%` : ""}
       </p>
-      {!loading && !job && !error && <p>No Ticket 16 job is recorded for this Search result.</p>}
+      {!loading && !job && !error && <p>No walk-forward job is recorded for this Search result.</p>}
       {job && (
         <>
-          <progress value={job.progress} max={100} aria-label="Ticket 16 job progress" />
+          <progress value={job.progress} max={100} aria-label="Walk-forward job progress" />
           {job.error && <p className="blocker">{job.error}</p>}
           {job.cancellation_requested && <p>Cancellation requested; the job will stop at its next safe checkpoint.</p>}
-          <dl className="identity-grid" aria-label="Ticket 16 candidate job identities">
+          <dl className="identity-grid" aria-label="Walk-forward candidate job identities">
             <div><dt>Job ID</dt><dd className="tnum">{job.id}</dd></div>
             <div><dt>Search family</dt><dd className="tnum">{job.identity.search_family_identity}</dd></div>
             <div><dt>Development dataset</dt><dd className="tnum">{job.identity.source_dataset_identity}</dd></div>
@@ -1463,16 +1462,16 @@ function Ticket16EvidenceJob({
         <button type="button" className="button button--primary" disabled={busy} onClick={onRun}>{action}</button>
       )}
       {active && !job?.cancellation_requested && !blockActions && (
-        <button type="button" className="button button--ghost" disabled={busy} onClick={onCancel}>Cancel Ticket 16 job</button>
+        <button type="button" className="button button--ghost" disabled={busy} onClick={onCancel}>Cancel walk-forward job</button>
       )}
       {active && !error && (
         <button type="button" className="button button--ghost" disabled={busy} onClick={onRefresh}>
-          Refresh Ticket 16 status
+          Refresh walk-forward status
         </button>
       )}
       {error && !loading && (
         <button type="button" className="button button--ghost" disabled={busy} onClick={onRefresh}>
-          Retry Ticket 16 status
+          Retry walk-forward status
         </button>
       )}
     </section>
@@ -1526,7 +1525,7 @@ function RobustnessEvidence({
         <h3 id="result-robustness-heading">Robustness</h3>
         {qualificationSelector}
         <p role="status" aria-live="polite" aria-atomic="true" className="muted">
-          {error ? "" : "Loading the Ticket 17 evidence bound to this candidate…"}
+          {error ? "" : "Loading robustness evidence bound to this candidate…"}
         </p>
         <EvidenceNotice error={error} />
       </section>
@@ -1553,7 +1552,7 @@ function RobustnessEvidence({
       <h3 id="result-robustness-heading">Robustness</h3>
       {qualificationSelector}
       <p role="status" aria-live="polite" aria-atomic="true" className="muted">
-        {busy ? "Updating Ticket 17 evidence…" : refreshing ? "Refreshing Ticket 17 evidence…" : ""}
+        {busy ? "Updating robustness evidence…" : refreshing ? "Refreshing robustness evidence…" : ""}
       </p>
       <p className="result-section__status">{ROBUSTNESS_STATUS_LABEL[robustness.status] ?? robustness.status}</p>
       <p>{robustness.reason}</p>
@@ -1572,7 +1571,7 @@ function RobustnessEvidence({
         )}
       </dl>
       {artifactIdentities.length > 0 && (
-        <dl className="identity-grid" aria-label="Ticket 17 artifact identities">
+        <dl className="identity-grid" aria-label="Robustness artifact identities">
           {artifactIdentities.map(([key, value]) => (
             <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd className="tnum">{textValue(value)}</dd></div>
           ))}
@@ -1589,15 +1588,15 @@ function RobustnessEvidence({
       {canSubmit && (
         <button type="button" className="button button--primary" disabled={busy || refreshing} onClick={onSubmit}>
           {robustness.status === "not_submitted"
-            ? "Submit durable Ticket 17 evidence"
+            ? "Submit robustness job"
             : robustness.status === "resumable"
-              ? "Resume durable Ticket 17 evidence"
-              : "Resubmit durable Ticket 17 evidence"}
+              ? "Resume robustness job"
+              : "Retry robustness job"}
         </button>
       )}
       {inFlight && (
         <div role="status" aria-live="polite">
-          <progress value={robustness.progress ?? 0} max={100} aria-label="Ticket 17 job progress" />
+          <progress value={robustness.progress ?? 0} max={100} aria-label="Robustness job progress" />
           <p>{robustness.progress ?? 0}% · {robustness.phase ?? "Waiting"} · job {robustness.job_id}</p>
           <button type="button" className="button button--ghost" disabled={busy || refreshing} onClick={onRefresh}>Refresh job status</button>
         </div>
@@ -1605,7 +1604,7 @@ function RobustnessEvidence({
       {robustness.status === "stale" && (
         <div className="message-card__actions">
           <button type="button" className="button button--ghost" disabled={busy || refreshing} onClick={onRefresh}>
-            Refresh stale Ticket 17 evidence
+            Refresh stale robustness evidence
           </button>
           <a className="button button--primary" href={researchHref}>
             Return to Research for current candidate inputs
@@ -1630,11 +1629,11 @@ function RobustnessEvidence({
           </p>
           <dl className="result-card__facts">
             <div><dt>Evidence scope</dt><dd>{textValue(evidenceScope.classification)}</dd></div>
-            <div><dt>Final promotion</dt><dd>{evidenceScope.final_promotion_status === "NOT_EVALUATED" ? "Not evaluated" : "Not verified"}</dd></div>
+            <div><dt>Final promotion</dt><dd>{backendStatusValue(evidenceScope.final_promotion_status)}</dd></div>
             <div><dt>Unverified sections</dt><dd>{(robustness.unverified_sections ?? []).join(", ") || "None"}</dd></div>
             <div><dt>Populated regime cells</dt><dd>{textValue(robustness.populated_cells)} of {textValue(robustness.total_cells)}</dd></div>
-            <div><dt>Proposed-symbol day coverage</dt><dd>{proposedCoverage.passed === true ? "Sufficient" : "Insufficient or not evaluated"}</dd></div>
-            <div><dt>Panel day coverage</dt><dd>{panelCoverage.passed === true ? "Sufficient" : "Insufficient or not evaluated"}</dd></div>
+            <div><dt>Proposed-symbol day coverage</dt><dd>{evidencePassOutcome(proposedCoverage.passed)}</dd></div>
+            <div><dt>Panel day coverage</dt><dd>{evidencePassOutcome(panelCoverage.passed)}</dd></div>
             <div><dt>Calendar coverage complete</dt><dd>{robustness.calendar_coverage_complete ? "Yes" : "No"}</dd></div>
           </dl>
           <ul className="result-gates" aria-label="Robustness gate matrix">
@@ -1693,7 +1692,7 @@ function CandidateIdentityEvidence({
     ["Range", binding?.range_identity],
     ["Producer", binding?.producer_identity],
     ["Panel cache key", evidence.panel_cache_key],
-    ["Ticket 17 job", evidence.robustness.job_id],
+    ["Robustness job", evidence.robustness.job_id],
     ["Submitted", evidence.robustness.submitted_at],
     ["Last updated", evidence.robustness.updated_at],
     ["Reused from cache", evidence.robustness.cache_hit ? "Yes" : "No"],
@@ -1701,7 +1700,7 @@ function CandidateIdentityEvidence({
   ];
   return (
     <section className="result-section" aria-labelledby="result-evidence-binding-heading">
-      <h4 id="result-evidence-binding-heading">Ticket 17 binding and identities</h4>
+      <h4 id="result-evidence-binding-heading">Robustness binding and identities</h4>
       <EvidenceNotice error={error} />
       <dl className="identity-grid">
         {rows.filter(([, value]) => value).map(([label, value]) => (

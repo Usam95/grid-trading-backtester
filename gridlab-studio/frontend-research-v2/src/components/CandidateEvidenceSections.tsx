@@ -2,13 +2,11 @@ import type {
   ResearchCandidateEvidence,
   ResearchEvidenceAuditRecord,
 } from "../research/port";
+import {
+  evidencePassOutcome,
+  evidenceValue as textValue,
+} from "../research/evidenceDisplay";
 import { AuditRecordLink } from "./CandidateEvidenceAudit";
-
-function textValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "Unavailable";
-  if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(4);
-  return String(value);
-}
 
 function recordValue(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -38,7 +36,7 @@ export function CandidateCalendarReadinessEvidence({
   if (!readiness) return null;
   return (
     <section className="result-section" aria-labelledby="candidate-calendar-readiness-heading">
-      <h4 id="candidate-calendar-readiness-heading">Ticket 17 calendar readiness</h4>
+      <h4 id="candidate-calendar-readiness-heading">Candidate calendar readiness</h4>
       <p role={readiness.status === "blocked" ? "alert" : "status"}>
         {readiness.status === "ready" ? "Ready" : "Blocked"}: {readiness.reason}
       </p>
@@ -338,8 +336,8 @@ export function PanelBreadthEvidence({
             <tr key={textValue(item.symbol)}>
               <th scope="row">{textValue(item.symbol)}</th>
               <td><AuditedValue value={`${textValue(item.calendar_months)} of ${textValue(item.required_months)} months`} records={auditRecords} recordKey={`panel_symbol_${textValue(item.symbol)}`} hrefForKey={auditHref} label={`${textValue(item.symbol)} coverage`} /></td>
-              <td><AuditedValue value={item.rolling_passed === true ? "Passed" : item.rolling_passed === false ? "Failed" : "Unavailable"} records={auditRecords} recordKey={`panel_symbol_${textValue(item.symbol)}`} hrefForKey={auditHref} label={`${textValue(item.symbol)} rolling-primary outcome`} /></td>
-              <td><AuditedValue value={item.expanding_passed === true ? "Passed" : item.expanding_passed === false ? "Failed" : "Unavailable"} records={auditRecords} recordKey={`panel_symbol_${textValue(item.symbol)}`} hrefForKey={auditHref} label={`${textValue(item.symbol)} expanding-sensitivity outcome`} /></td>
+              <td><AuditedValue value={evidencePassOutcome(item.rolling_passed)} records={auditRecords} recordKey={`panel_symbol_${textValue(item.symbol)}`} hrefForKey={auditHref} label={`${textValue(item.symbol)} rolling-primary outcome`} /></td>
+              <td><AuditedValue value={evidencePassOutcome(item.expanding_passed)} records={auditRecords} recordKey={`panel_symbol_${textValue(item.symbol)}`} hrefForKey={auditHref} label={`${textValue(item.symbol)} expanding-sensitivity outcome`} /></td>
               <td><AuditedValue value={item.flow_adjusted_return} records={auditRecords} recordKey={`panel_symbol_${textValue(item.symbol)}`} hrefForKey={auditHref} label={`${textValue(item.symbol)} return`} /></td>
               <td><AuditedValue value={item.reason} records={auditRecords} recordKey={`panel_symbol_${textValue(item.symbol)}`} hrefForKey={auditHref} label={`${textValue(item.symbol)} failure reason`} /></td>
               <td>
@@ -433,9 +431,9 @@ export function RobustnessAuditEvidence({
         {invariantEntries.map(([name, value]) => {
           const invariant = recordValue(value);
           return (
-            <li key={name} data-gate-status={invariant.passed === true ? "PASSED" : invariant.passed === false ? "FAILED" : "MISSING"}>
+            <li key={name} data-gate-status={invariant.passed === true ? "PASSED" : invariant.passed === false ? "FAILED" : invariant.passed === null ? "NOT_EVALUATED" : "NOT_REPORTED"}>
               <strong>{name.replaceAll("_", " ")}</strong>
-              <span>{invariant.passed === true ? "Passed" : invariant.passed === false ? "Failed" : "Not evaluated"}</span>
+              <span>{evidencePassOutcome(invariant.passed)}</span>
               <small>{textValue(invariant.checked)}</small>
               <AuditRecordLink records={auditRecords} recordKey={`invariant_${name}`} hrefForKey={auditHref}>Review {name.replaceAll("_", " ")} evidence</AuditRecordLink>
             </li>
@@ -546,7 +544,7 @@ export function RegimeAdaptationEvidence({
       <p role="note">Final promotion is not evaluated here. The reserved holdout was not read.</p>
       <p className="muted">Regime cells classify observed UTC test dates. Dates with zero exposure count; source gaps, duplicate dates, and unclassified dates do not count. Adaptation states remain separate from the nine regime cells.</p>
       <h4>Proposed-symbol coverage minimums</h4>
-      <p>{textValue(proposedCoverage.symbol)} · {proposedCoverage.passed === true ? "All proposed-symbol day minimums passed" : "One or more minimums are insufficient; this is not a negative performance result"}</p>
+      <p>{textValue(proposedCoverage.symbol)} · coverage {evidencePassOutcome(proposedCoverage.passed)}; this is separate from strategy performance.</p>
       <table className="regime-table">
         <caption>Trend and volatility class coverage for the proposed symbol</caption>
         <thead><tr><th scope="col">Classification</th><th scope="col">Class</th><th scope="col">Observed days</th><th scope="col">Required days</th><th scope="col">Coverage</th></tr></thead>
@@ -557,7 +555,7 @@ export function RegimeAdaptationEvidence({
               <td>{textValue(item.className)}</td>
               <td>{textValue(item.classifiedDays)}</td>
               <td>{textValue(item.requiredDays)}</td>
-              <td>{item.passed === true ? "Sufficient" : "Insufficient"}</td>
+              <td>{evidencePassOutcome(item.passed)}</td>
             </tr>
           ))}
         </tbody>
@@ -571,14 +569,14 @@ export function RegimeAdaptationEvidence({
               <th scope="row">{textValue(cell.cell)}</th>
               <td>{textValue(cell.classified_days)}</td>
               <td>{textValue(cell.required_days)}</td>
-              <td>{cell.passed === true ? "Sufficient" : "Insufficient"}</td>
+              <td>{evidencePassOutcome(cell.passed)}</td>
               <td>{stringList(cell.folds).join(", ") || "None"}</td>
             </tr>
           ))}
         </tbody>
       </table>
       <h4>Cross-symbol panel coverage</h4>
-      <p>{panelCoverage.passed === true ? "All panel day minimums passed" : "Panel coverage is insufficient; the breadth result is not a negative performance result"}</p>
+      <p>Panel coverage · {evidencePassOutcome(panelCoverage.passed)}; breadth is separate from strategy performance.</p>
       <table className="regime-table">
         <caption>Distinct symbol-days across the configured panel</caption>
         <thead><tr><th scope="col">Regime cell</th><th scope="col">Symbol-days</th><th scope="col">Symbols</th><th scope="col">Test folds</th><th scope="col">Coverage</th></tr></thead>
@@ -589,7 +587,7 @@ export function RegimeAdaptationEvidence({
               <td>{textValue(cell.symbol_days)} of {textValue(cell.required_symbol_days)}</td>
               <td>{textValue(cell.symbol_count)} of {textValue(cell.required_symbols)} · {stringList(cell.symbols).join(", ")}</td>
               <td>{textValue(cell.fold_count)} of {textValue(cell.required_folds)} · {stringList(cell.folds).join(", ")}</td>
-              <td>{cell.passed === true ? "Sufficient" : "Insufficient"}</td>
+              <td>{evidencePassOutcome(cell.passed)}</td>
             </tr>
           ))}
         </tbody>

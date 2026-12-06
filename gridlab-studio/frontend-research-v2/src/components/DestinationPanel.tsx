@@ -51,7 +51,7 @@ export function DestinationPanel({
               {state.action}
             </button>
             <p id="destination-pending" className="destination__pending muted">
-              This capability arrives in a later ticket. Nothing here is assumed to exist yet.
+              This view is unavailable in the current workspace.
             </p>
           </>
         )}

@@ -1229,7 +1229,6 @@ def build_search_trial_result(
     limitations = [
         *warnings,
         "Candidate eligibility is backend-owned; this record is only a finalist when its sealed trial says so.",
-        "Interactive grid/trade exploration and composed robustness evidence are unavailable until later tickets.",
     ]
     interval_evidence = _mapping(result.get("interval_evidence")) or _mapping(
         _mapping(result.get("dataset")).get("interval_evidence")
@@ -1350,7 +1349,7 @@ def build_search_trial_result(
             key="robustness",
             label="Robustness",
             status="unavailable",
-            reason="Robustness composition is intentionally deferred to Ticket 59.",
+            reason="Review this candidate's robustness evidence in the candidate evidence panel.",
         ),
         ResearchResultSectionState(
             key="evidence_and_audit",
