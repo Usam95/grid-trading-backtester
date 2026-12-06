@@ -1563,30 +1563,139 @@ def _search_metadata_source(
                 "Search summary migration is pending; inventory did not read result payloads"
             )
             return []
-        rows = connection.execute(
-            """SELECT m.job_id, m.project_id,
-                      json_extract(s.summary_json, '$.status'),
-                      json_extract(s.summary_json, '$.planned_trials'),
-                      json_extract(s.summary_json, '$.identity'),
-                      json_extract(s.summary_json, '$.preview.family_identity'),
-                      json_extract(t.value, '$.ordinal'),
-                      json_extract(t.value, '$.status'),
-                      json_extract(t.value, '$.execution_state'),
-                      json_extract(t.value, '$.configuration_identity'),
-                      json_extract(t.value, '$.result_id'),
-                      json_extract(t.value, '$.artifact_id'),
-                      json_extract(t.value, '$.execution_identity'),
-                      json_extract(t.value, '$.artifact_digest'),
-                      json_extract(t.value, '$.reused_from_job_id'),
-                      json_extract(t.value, '$.reused_from_trial_ordinal')
-               FROM studio_research_search_jobs AS m
-               JOIN studio_research_search_job_summaries AS s ON m.job_id=s.job_id
-               LEFT JOIN json_each(s.summary_json, '$.trials') AS t
-               WHERE (? IS NULL OR m.project_id = ?)
-               ORDER BY m.job_id, json_extract(t.value, '$.ordinal')
-               LIMIT ?""",
-            (project_id, project_id, MAX_INVENTORY_ROWS + 1),
-        ).fetchall()
+        normalized_trials = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='studio_research_search_job_trials'"
+        ).fetchone()
+        lifecycle_exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='studio_research_search_job_lifecycle'"
+        ).fetchone()
+        if normalized_trials:
+            lifecycle_join = (
+                "LEFT JOIN studio_research_search_job_lifecycle AS l "
+                "ON l.job_id = m.job_id"
+                if lifecycle_exists
+                else ""
+            )
+            planned_count = (
+                "COALESCE(l.planned_trials, "
+                "json_extract(s.summary_json, '$.planned_trials'), 0)"
+                if lifecycle_exists
+                else "COALESCE(json_extract(s.summary_json, '$.planned_trials'), 0)"
+            )
+            expected_count = (
+                "COALESCE(json_extract(s.summary_json, "
+                "'$._normalized_trial_count'), "
+                "CASE WHEN COALESCE(json_array_length(s.summary_json, '$.trials'), 0) > 0 "
+                "THEN json_array_length(s.summary_json, '$.trials') "
+                f"ELSE MAX({planned_count}, "
+                "COALESCE(json_extract(s.summary_json, "
+                "'$.preview.generated_trial_count'), 0)) END)"
+            )
+            incomplete = connection.execute(
+                f"""SELECT m.job_id
+                    FROM studio_research_search_jobs AS m
+                    JOIN studio_research_search_job_summaries AS s
+                      ON s.job_id = m.job_id
+                    {lifecycle_join}
+                    LEFT JOIN studio_research_search_job_trials AS n
+                      ON n.job_id = m.job_id
+                    WHERE (? IS NULL OR m.project_id = ?)
+                    GROUP BY m.job_id
+                    HAVING (
+                        COUNT(n.trial_ordinal) > 0
+                        AND (
+                            COUNT(n.trial_ordinal) <> ({expected_count})
+                            OR MIN(n.trial_ordinal) <> 0
+                            OR MAX(n.trial_ordinal) <> ({expected_count}) - 1
+                        )
+                    ) OR (
+                        COUNT(n.trial_ordinal) = 0
+                        AND COALESCE(json_array_length(s.summary_json, '$.trials'), 0) = 0
+                        AND ({expected_count}) > 0
+                    )
+                    LIMIT 1""",
+                (project_id, project_id),
+            ).fetchone()
+            if incomplete is not None:
+                errors.append(
+                    f"Search normalized trial ledger is incomplete for job {incomplete[0]}"
+                )
+                return []
+            status_projection = (
+                "COALESCE(l.status, json_extract(s.summary_json, '$.status'))"
+                if lifecycle_exists
+                else "json_extract(s.summary_json, '$.status')"
+            )
+            planned_projection = (
+                "COALESCE(l.planned_trials, "
+                "json_extract(s.summary_json, '$.planned_trials'))"
+                if lifecycle_exists
+                else "json_extract(s.summary_json, '$.planned_trials')"
+            )
+            rows = connection.execute(
+                f"""WITH trial_rows AS (
+                       SELECT job_id, trial_json AS value
+                       FROM studio_research_search_job_trials
+                       UNION ALL
+                       SELECT s.job_id, t.value
+                       FROM studio_research_search_job_summaries AS s
+                       JOIN json_each(s.summary_json, '$.trials') AS t
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM studio_research_search_job_trials AS n
+                           WHERE n.job_id = s.job_id
+                       )
+                   )
+                   SELECT m.job_id, m.project_id,
+                          {status_projection}, {planned_projection},
+                          json_extract(s.summary_json, '$.identity'),
+                          json_extract(s.summary_json, '$.preview.family_identity'),
+                          json_extract(t.value, '$.ordinal'),
+                          json_extract(t.value, '$.status'),
+                          json_extract(t.value, '$.execution_state'),
+                          json_extract(t.value, '$.configuration_identity'),
+                          json_extract(t.value, '$.result_id'),
+                          json_extract(t.value, '$.artifact_id'),
+                          json_extract(t.value, '$.execution_identity'),
+                          json_extract(t.value, '$.artifact_digest'),
+                          json_extract(t.value, '$.reused_from_job_id'),
+                          json_extract(t.value, '$.reused_from_trial_ordinal')
+                   FROM studio_research_search_jobs AS m
+                   JOIN studio_research_search_job_summaries AS s
+                     ON m.job_id=s.job_id
+                   {lifecycle_join}
+                   LEFT JOIN trial_rows AS t ON t.job_id=m.job_id
+                   WHERE (? IS NULL OR m.project_id = ?)
+                   ORDER BY m.job_id, json_extract(t.value, '$.ordinal')
+                   LIMIT ?""",
+                (project_id, project_id, MAX_INVENTORY_ROWS + 1),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """SELECT m.job_id, m.project_id,
+                          json_extract(s.summary_json, '$.status'),
+                          json_extract(s.summary_json, '$.planned_trials'),
+                          json_extract(s.summary_json, '$.identity'),
+                          json_extract(s.summary_json, '$.preview.family_identity'),
+                          json_extract(t.value, '$.ordinal'),
+                          json_extract(t.value, '$.status'),
+                          json_extract(t.value, '$.execution_state'),
+                          json_extract(t.value, '$.configuration_identity'),
+                          json_extract(t.value, '$.result_id'),
+                          json_extract(t.value, '$.artifact_id'),
+                          json_extract(t.value, '$.execution_identity'),
+                          json_extract(t.value, '$.artifact_digest'),
+                          json_extract(t.value, '$.reused_from_job_id'),
+                          json_extract(t.value, '$.reused_from_trial_ordinal')
+                   FROM studio_research_search_jobs AS m
+                   JOIN studio_research_search_job_summaries AS s ON m.job_id=s.job_id
+                   LEFT JOIN json_each(s.summary_json, '$.trials') AS t
+                   WHERE (? IS NULL OR m.project_id = ?)
+                   ORDER BY m.job_id, json_extract(t.value, '$.ordinal')
+                   LIMIT ?""",
+                (project_id, project_id, MAX_INVENTORY_ROWS + 1),
+            ).fetchall()
         if len(rows) > MAX_INVENTORY_ROWS:
             errors.append(
                 f"Search metadata exceeded the {MAX_INVENTORY_ROWS} row inspection budget"

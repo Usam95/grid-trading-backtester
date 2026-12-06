@@ -63,6 +63,15 @@ from backend.research_timing import ResearchTimingRecorder
 
 
 _SEARCH_LIFECYCLE_TABLE = "studio_research_search_job_lifecycle"
+_SEARCH_TRIAL_LEDGER_TABLE = "studio_research_search_job_trials"
+_SEARCH_TRIAL_LEDGER_SCHEMA_VERSION = "research-search-trial-ledger/v1"
+_SEARCH_TRIAL_LEDGER_MIGRATION_ID = "ticket-159-research-search-trial-ledger-v1"
+_SEARCH_TRIAL_LEDGER_MIGRATION_CHECKSUM = (
+    "sha256:"
+    + hashlib.sha256(
+        b"ticket-159-research-search-trial-ledger-v1:normalized-trial-rows"
+    ).hexdigest()
+)
 _SEARCH_LIFECYCLE_SCHEMA_VERSION = "research-search-lifecycle/v1"
 _SEARCH_LIFECYCLE_MIGRATION_ID = "ticket-72-research-search-lifecycle-v1"
 _SEARCH_LIFECYCLE_MIGRATION_CHECKSUM = (
@@ -473,6 +482,9 @@ class SqliteStudioRunStore:
         # idempotent bootstrap below exactly once, then takes this read-only
         # fast path thereafter.
         if self._schema_is_initialized():
+            if not self._search_trial_ledger_schema_is_initialized():
+                self._ensure_search_trial_ledger_schema()
+                self._connection.commit()
             return
         self._connection.execute(
             """
@@ -957,6 +969,7 @@ class SqliteStudioRunStore:
         self._ensure_search_lifecycle_schema()
         self._ensure_search_artifact_schema()
         self._ensure_search_artifact_identity_schema()
+        self._ensure_search_trial_ledger_schema()
         self._backfill_search_lifecycle_rows()
         self._ensure_ticket16_candidate_jobs_schema()
         self._connection.commit()
@@ -1141,6 +1154,88 @@ class SqliteStudioRunStore:
             and parallel_migration is not None
             and artifact_identity_migration is not None
         )
+
+    def _search_trial_ledger_schema_is_initialized(self) -> bool:
+        table = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (_SEARCH_TRIAL_LEDGER_TABLE,),
+        ).fetchone()
+        if table is None:
+            return False
+        columns = tuple(
+            str(info[1])
+            for info in self._connection.execute(
+                f"PRAGMA table_info({_SEARCH_TRIAL_LEDGER_TABLE})"
+            ).fetchall()
+        )
+        if columns != ("job_id", "trial_ordinal", "trial_json", "result_json"):
+            raise RuntimeError("research-search trial ledger schema shape is incompatible")
+        migration = self._connection.execute(
+            f"SELECT source_version, target_version, checksum "
+            f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
+            (_SEARCH_TRIAL_LEDGER_MIGRATION_ID,),
+        ).fetchone()
+        if migration is None:
+            return False
+        expected = (
+            _SEARCH_ARTIFACT_IDENTITY_SCHEMA_VERSION,
+            _SEARCH_TRIAL_LEDGER_SCHEMA_VERSION,
+            _SEARCH_TRIAL_LEDGER_MIGRATION_CHECKSUM,
+        )
+        if migration != expected:
+            raise RuntimeError("research-search trial ledger migration checksum mismatch")
+        return True
+
+    def _ensure_search_trial_ledger_schema(self) -> None:
+        """Add the per-ordinal Search ledger without rebuilding existing job rows."""
+        self._connection.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_SEARCH_TRIAL_LEDGER_TABLE} (
+                job_id TEXT NOT NULL,
+                trial_ordinal INTEGER NOT NULL CHECK (trial_ordinal >= 0),
+                trial_json TEXT NOT NULL,
+                result_json TEXT,
+                PRIMARY KEY (job_id, trial_ordinal)
+            )
+            """
+        )
+        columns = tuple(
+            str(info[1])
+            for info in self._connection.execute(
+                f"PRAGMA table_info({_SEARCH_TRIAL_LEDGER_TABLE})"
+            ).fetchall()
+        )
+        if columns != ("job_id", "trial_ordinal", "trial_json", "result_json"):
+            raise RuntimeError("research-search trial ledger schema shape is incompatible")
+        migration = self._connection.execute(
+            f"SELECT source_version, target_version, checksum "
+            f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
+            (_SEARCH_TRIAL_LEDGER_MIGRATION_ID,),
+        ).fetchone()
+        expected = (
+            _SEARCH_ARTIFACT_IDENTITY_SCHEMA_VERSION,
+            _SEARCH_TRIAL_LEDGER_SCHEMA_VERSION,
+            _SEARCH_TRIAL_LEDGER_MIGRATION_CHECKSUM,
+        )
+        if migration is not None and migration != expected:
+            raise RuntimeError("research-search trial ledger migration checksum mismatch")
+        if migration is None:
+            self._connection.execute(
+                f"""
+                INSERT INTO {_SCHEMA_MIGRATIONS_TABLE}
+                    (migration_id, sequence, source_version, target_version,
+                     checksum, applied_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _SEARCH_TRIAL_LEDGER_MIGRATION_ID,
+                    159,
+                    _SEARCH_ARTIFACT_IDENTITY_SCHEMA_VERSION,
+                    _SEARCH_TRIAL_LEDGER_SCHEMA_VERSION,
+                    _SEARCH_TRIAL_LEDGER_MIGRATION_CHECKSUM,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
 
     def _ensure_search_lifecycle_schema(self) -> None:
         """Record the additive lifecycle schema and migrate older expansions."""
@@ -2095,7 +2190,8 @@ class SqliteStudioRunStore:
             (job_id,),
         ).fetchone()
         if row is not None:
-            return ResearchSearchJob.model_validate_json(row[0])
+            summary = ResearchSearchJob.model_validate_json(row[0])
+            return self._overlay_search_trial_rows_in_transaction(summary)
         row = self._connection.execute(
             "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
             (job_id,),
@@ -2106,8 +2202,8 @@ class SqliteStudioRunStore:
         if summary_payload is None:
             return None
         summary = ResearchSearchJob.model_validate_json(summary_payload)
-        self._upsert_summary("studio_research_search_job_summaries", summary)
-        return summary
+        self._write_search_summary_in_transaction(summary)
+        return self._overlay_search_trial_rows_in_transaction(summary)
 
     def _result_free_search_job_payload_in_transaction(self, job_id: str) -> str | None:
         """Remove only trial result members inside SQLite for legacy reads.
@@ -2138,7 +2234,239 @@ class SqliteStudioRunStore:
         return None if result is None else str(result[0])
 
     def _write_search_summary_in_transaction(self, job: ResearchSearchJob) -> None:
-        self._upsert_summary("studio_research_search_job_summaries", job)
+        summary_payload = json.loads(
+            _summary_json(job.model_copy(update={"trials": []}))
+        )
+        summary_payload["_normalized_trial_count"] = len(job.trials)
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_research_search_job_summaries "
+            "(job_id, updated_at, summary_json) VALUES (?, ?, ?)",
+            (
+                job.id,
+                job.updated_at.isoformat(),
+                json.dumps(summary_payload, separators=(",", ":")),
+            ),
+        )
+        self._replace_search_trial_rows_in_transaction(job)
+
+    def _search_trial_row_values(
+        self, job: ResearchSearchJob, trial: ResearchSearchTrial
+    ) -> tuple[str, str | None]:
+        compact = _compact_search_trial(job, trial)
+        result_json = (
+            json.dumps(
+                trial.result,
+                default=_exact_json_default,
+                separators=(",", ":"),
+            )
+            if job.result_storage == "embedded"
+            and isinstance(trial.result, dict)
+            and trial.result
+            else None
+        )
+        return compact.model_dump_json(), result_json
+
+    def _write_search_trial_in_transaction(
+        self, job: ResearchSearchJob, trial: ResearchSearchTrial
+    ) -> None:
+        trial_json, result_json = self._search_trial_row_values(job, trial)
+        if job.result_storage == "embedded" and result_json is None:
+            existing = self._connection.execute(
+                f"SELECT result_json FROM {_SEARCH_TRIAL_LEDGER_TABLE} "
+                "WHERE job_id = ? AND trial_ordinal = ?",
+                (job.id, trial.ordinal),
+            ).fetchone()
+            if existing is not None:
+                result_json = existing[0]
+        self._connection.execute(
+            f"INSERT OR REPLACE INTO {_SEARCH_TRIAL_LEDGER_TABLE} "
+            "(job_id, trial_ordinal, trial_json, result_json) VALUES (?, ?, ?, ?)",
+            (job.id, trial.ordinal, trial_json, result_json),
+        )
+
+    def _ensure_search_trial_rows_in_transaction(
+        self, job: ResearchSearchJob
+    ) -> None:
+        existing = {
+            int(row[0])
+            for row in self._connection.execute(
+                f"SELECT trial_ordinal FROM {_SEARCH_TRIAL_LEDGER_TABLE} "
+                "WHERE job_id = ?",
+                (job.id,),
+            ).fetchall()
+        }
+        for trial in job.trials:
+            if trial.ordinal in existing:
+                continue
+            trial_json, result_json = self._search_trial_row_values(job, trial)
+            self._connection.execute(
+                f"INSERT OR IGNORE INTO {_SEARCH_TRIAL_LEDGER_TABLE} "
+                "(job_id, trial_ordinal, trial_json, result_json) "
+                "VALUES (?, ?, ?, ?)",
+                (job.id, trial.ordinal, trial_json, result_json),
+            )
+
+    def _replace_search_trial_rows_in_transaction(
+        self, job: ResearchSearchJob
+    ) -> None:
+        trial_ordinals = {trial.ordinal for trial in job.trials}
+        existing_ordinals = {
+            int(row[0])
+            for row in self._connection.execute(
+                f"SELECT trial_ordinal FROM {_SEARCH_TRIAL_LEDGER_TABLE} "
+                "WHERE job_id = ?",
+                (job.id,),
+            ).fetchall()
+        }
+        for stale_ordinal in existing_ordinals - trial_ordinals:
+            self._connection.execute(
+                f"DELETE FROM {_SEARCH_TRIAL_LEDGER_TABLE} "
+                "WHERE job_id = ? AND trial_ordinal = ?",
+                (job.id, stale_ordinal),
+            )
+        for trial in job.trials:
+            self._write_search_trial_in_transaction(job, trial)
+
+    def _overlay_search_trial_rows_in_transaction(
+        self, job: ResearchSearchJob
+    ) -> ResearchSearchJob:
+        rows = self._connection.execute(
+            f"SELECT trial_json FROM {_SEARCH_TRIAL_LEDGER_TABLE} "
+            "WHERE job_id = ? ORDER BY trial_ordinal",
+            (job.id,),
+        ).fetchall()
+        count_row = self._connection.execute(
+            "SELECT json_extract(summary_json, '$._normalized_trial_count') "
+            "FROM studio_research_search_job_summaries WHERE job_id = ?",
+            (job.id,),
+        ).fetchone()
+        stored_trial_count = (
+            None if count_row is None or count_row[0] is None else int(count_row[0])
+        )
+        if not rows:
+            expected_count = (
+                stored_trial_count
+                if stored_trial_count is not None
+                else max(job.planned_trials, job.preview.generated_trial_count)
+            )
+            if not job.trials and expected_count > 0:
+                raise ResultArtifactIntegrityError(
+                    f"normalized Search trial ledger is missing: {job.id}"
+                )
+            return job
+        normalized = [ResearchSearchTrial.model_validate_json(row[0]) for row in rows]
+        normalized_ordinals = {trial.ordinal for trial in normalized}
+        if stored_trial_count is not None:
+            expected_ordinals = set(range(max(0, stored_trial_count)))
+        elif job.trials:
+            expected_ordinals = {trial.ordinal for trial in job.trials}
+        else:
+            expected_count = max(
+                job.planned_trials, job.preview.generated_trial_count
+            )
+            expected_ordinals = set(range(expected_count))
+        if normalized_ordinals != expected_ordinals:
+            raise ResultArtifactIntegrityError(
+                f"normalized Search trial ledger is incomplete: "
+                f"{job.id} has ordinals {sorted(normalized_ordinals)}; "
+                f"expected {sorted(expected_ordinals)}"
+            )
+        by_ordinal = {trial.ordinal: trial for trial in normalized}
+        seen: set[int] = set()
+        trials = []
+        for trial in job.trials:
+            current = by_ordinal.get(trial.ordinal, trial)
+            trials.append(current)
+            seen.add(current.ordinal)
+        trials.extend(trial for trial in normalized if trial.ordinal not in seen)
+        return job.model_copy(update={"trials": trials})
+
+    def _search_trial_ledger_read_state_in_transaction(
+        self, job_id: str
+    ) -> tuple[bool, int]:
+        """Validate normalized ledger coverage without loading every trial row."""
+        summary = self._connection.execute(
+            "SELECT json_extract(summary_json, '$._normalized_trial_count'), "
+            "json_array_length(summary_json, '$.trials'), "
+            "json_extract(summary_json, '$.planned_trials'), "
+            "json_extract(summary_json, '$.preview.generated_trial_count') "
+            "FROM studio_research_search_job_summaries WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if summary is None:
+            summary = self._connection.execute(
+                "SELECT NULL, json_array_length(payload_json, '$.trials'), "
+                "json_extract(payload_json, '$.planned_trials'), "
+                "json_extract(payload_json, '$.preview.generated_trial_count') "
+                "FROM studio_research_search_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+        stored_count = (
+            None if summary is None or summary[0] is None else int(summary[0])
+        )
+        legacy_count = int(summary[1] or 0) if summary is not None else 0
+        planned_count = int(summary[2] or 0) if summary is not None else 0
+        generated_count = int(summary[3] or 0) if summary is not None else 0
+        expected_count = (
+            stored_count
+            if stored_count is not None
+            else legacy_count or max(planned_count, generated_count)
+        )
+        ledger = self._connection.execute(
+            f"SELECT COUNT(*), MIN(trial_ordinal), MAX(trial_ordinal) "
+            f"FROM {_SEARCH_TRIAL_LEDGER_TABLE} WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        normalized_count = int(ledger[0] or 0)
+        if normalized_count:
+            if (
+                normalized_count != expected_count
+                or int(ledger[1]) != 0
+                or int(ledger[2]) != expected_count - 1
+            ):
+                raise ResultArtifactIntegrityError(
+                    f"normalized Search trial ledger is incomplete: {job_id} "
+                    f"has {normalized_count} of {expected_count} rows"
+                )
+            return True, normalized_count
+        if stored_count is not None:
+            if stored_count > 0:
+                raise ResultArtifactIntegrityError(
+                    f"normalized Search trial ledger is missing: {job_id}"
+                )
+            return True, 0
+        if legacy_count:
+            return False, legacy_count
+        if expected_count > 0:
+            raise ResultArtifactIntegrityError(
+                f"normalized Search trial ledger is missing: {job_id}"
+            )
+        return False, 0
+
+    def _overlay_search_trial_results_in_transaction(
+        self, job: ResearchSearchJob
+    ) -> ResearchSearchJob:
+        rows = self._connection.execute(
+            f"SELECT trial_ordinal, result_json FROM {_SEARCH_TRIAL_LEDGER_TABLE} "
+            "WHERE job_id = ? AND result_json IS NOT NULL",
+            (job.id,),
+        ).fetchall()
+        if not rows:
+            return job
+        results = {
+            int(ordinal): json.loads(result_json)
+            for ordinal, result_json in rows
+        }
+        return job.model_copy(
+            update={
+                "trials": [
+                    trial.model_copy(update={"result": results[trial.ordinal]})
+                    if trial.ordinal in results
+                    else trial
+                    for trial in job.trials
+                ]
+            }
+        )
 
     def save(self, run: StudioBacktestRun) -> None:
         self._connection.execute(
@@ -4259,7 +4587,7 @@ class SqliteStudioRunStore:
                     job.model_dump_json(),
                 ),
             )
-            self._upsert_summary("studio_research_search_job_summaries", job)
+            self._write_search_summary_in_transaction(job)
             self._write_search_lifecycle_in_transaction(self._lifecycle_from_job(job))
             self._connection.commit()
         except Exception:
@@ -4372,7 +4700,13 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        return None if row is None else ResearchSearchJob.model_validate_json(row[0])
+        if row is None:
+            return None
+        job = ResearchSearchJob.model_validate_json(row[0])
+        summary = self._read_search_summary_in_transaction(job_id)
+        if summary is not None:
+            job = self._merge_search_trial_ledger(job, summary)
+        return self._overlay_search_trial_results_in_transaction(job)
 
     def _read_search_job_status_in_transaction(
         self, job_id: str
@@ -4453,6 +4787,18 @@ class SqliteStudioRunStore:
         """Read only one compact ordinal page; never validates the full ledger."""
         offset = max(0, int(offset))
         limit = max(0, min(int(limit), SEARCH_STATUS_TRIAL_PREVIEW_LIMIT))
+        normalized, trial_count = self._search_trial_ledger_read_state_in_transaction(
+            job_id
+        )
+        if normalized:
+            if limit == 0:
+                return [], trial_count
+            rows = self._connection.execute(
+                f"SELECT trial_json FROM {_SEARCH_TRIAL_LEDGER_TABLE} "
+                "WHERE job_id = ? ORDER BY trial_ordinal LIMIT ? OFFSET ?",
+                (job_id, limit, offset),
+            ).fetchall()
+            return [ResearchSearchTrial.model_validate_json(row[0]) for row in rows], trial_count
         summary_table = self._connection.execute(
             "SELECT summary_json FROM studio_research_search_job_summaries "
             "WHERE job_id = ?",
@@ -4464,14 +4810,8 @@ class SqliteStudioRunStore:
         else:
             source_table = "studio_research_search_jobs"
             source_json = "payload_json"
-        count_row = self._connection.execute(
-            f"SELECT json_array_length({source_json}, '$.trials') "
-            f"FROM {source_table} WHERE job_id = ?",
-            (job_id,),
-        ).fetchone()
-        count = int(count_row[0] or 0) if count_row is not None else 0
-        if limit == 0 or count == 0:
-            return [], count
+        if limit == 0 or trial_count == 0:
+            return [], trial_count
         rows = self._connection.execute(
             f"""
             SELECT json_remove(trial.value, '$.result')
@@ -4484,12 +4824,26 @@ class SqliteStudioRunStore:
             """,
             (job_id, offset, limit),
         ).fetchall()
-        return [ResearchSearchTrial.model_validate_json(row[0]) for row in rows], count
+        return [ResearchSearchTrial.model_validate_json(row[0]) for row in rows], trial_count
 
     def _read_search_trial_in_transaction(
         self, job_id: str, ordinal: int
     ) -> Any | None:
         """Read one compact trial by ordinal for result navigation."""
+        normalized_ledger, _trial_count = (
+            self._search_trial_ledger_read_state_in_transaction(job_id)
+        )
+        if normalized_ledger:
+            normalized = self._connection.execute(
+                f"SELECT trial_json FROM {_SEARCH_TRIAL_LEDGER_TABLE} "
+                "WHERE job_id = ? AND trial_ordinal = ?",
+                (job_id, ordinal),
+            ).fetchone()
+            return (
+                None
+                if normalized is None
+                else ResearchSearchTrial.model_validate_json(normalized[0])
+            )
         summary_table = self._connection.execute(
             "SELECT summary_json FROM studio_research_search_job_summaries "
             "WHERE job_id = ?",
@@ -4659,7 +5013,7 @@ class SqliteStudioRunStore:
                 job.model_dump_json(),
             ),
         )
-        self._upsert_summary("studio_research_search_job_summaries", job)
+        self._write_search_summary_in_transaction(job)
 
     def _call_research_migration_hook(
         self, stage: str, job_id: str, ordinal: int | None = None
@@ -5805,23 +6159,57 @@ class SqliteStudioRunStore:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact source job is missing: {job_id}"
             )
-        detailed_trial_row = self._connection.execute(
-            """
-            SELECT trial.value
-            FROM studio_research_search_jobs AS source
-            JOIN json_each(source.payload_json, '$.trials') AS trial
-            WHERE source.job_id = ?
-              AND CAST(json_extract(trial.value, '$.ordinal') AS INTEGER) = ?
-            LIMIT 1
-            """,
+        normalized_trial_row = self._connection.execute(
+            f"SELECT trial_json, result_json FROM {_SEARCH_TRIAL_LEDGER_TABLE} "
+            "WHERE job_id = ? AND trial_ordinal = ?",
             (job_id, ordinal),
         ).fetchone()
         try:
-            if detailed_trial_row is None:
-                raise ValueError("trial is missing")
-            detailed_trial = ResearchSearchTrial.model_validate_json(
-                detailed_trial_row[0]
-            )
+            if normalized_trial_row is not None:
+                detailed_trial = ResearchSearchTrial.model_validate_json(
+                    normalized_trial_row[0]
+                )
+                if normalized_trial_row[1] is not None:
+                    detailed_trial = detailed_trial.model_copy(
+                        update={"result": json.loads(normalized_trial_row[1])}
+                    )
+                else:
+                    legacy_trial_row = self._connection.execute(
+                        """
+                        SELECT trial.value
+                        FROM studio_research_search_jobs AS source
+                        JOIN json_each(source.payload_json, '$.trials') AS trial
+                        WHERE source.job_id = ?
+                          AND CAST(json_extract(trial.value, '$.ordinal') AS INTEGER) = ?
+                        LIMIT 1
+                        """,
+                        (job_id, ordinal),
+                    ).fetchone()
+                    if legacy_trial_row is not None:
+                        legacy_trial = ResearchSearchTrial.model_validate_json(
+                            legacy_trial_row[0]
+                        )
+                        if isinstance(legacy_trial.result, dict) and legacy_trial.result:
+                            detailed_trial = detailed_trial.model_copy(
+                                update={"result": legacy_trial.result}
+                            )
+            else:
+                detailed_trial_row = self._connection.execute(
+                    """
+                    SELECT trial.value
+                    FROM studio_research_search_jobs AS source
+                    JOIN json_each(source.payload_json, '$.trials') AS trial
+                    WHERE source.job_id = ?
+                      AND CAST(json_extract(trial.value, '$.ordinal') AS INTEGER) = ?
+                    LIMIT 1
+                    """,
+                    (job_id, ordinal),
+                ).fetchone()
+                if detailed_trial_row is None:
+                    raise ValueError("trial is missing")
+                detailed_trial = ResearchSearchTrial.model_validate_json(
+                    detailed_trial_row[0]
+                )
         except (TypeError, ValueError) as exc:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact source ledger is invalid: {job_id}:{ordinal}"
@@ -6319,6 +6707,13 @@ class SqliteStudioRunStore:
             + (" WHERE s.job_id = ?" if job_id is not None else ""),
             params,
         ).fetchone()[0]
+        trial_ledger = self._connection.execute(
+            f"SELECT COALESCE(SUM(length(trial_json) "
+            f"+ length(COALESCE(result_json, ''))), 0) "
+            f"FROM {_SEARCH_TRIAL_LEDGER_TABLE}"
+            + (" WHERE job_id = ?" if job_id is not None else ""),
+            params,
+        ).fetchone()[0]
         detailed = self._connection.execute(
             "SELECT COALESCE(SUM(length(payload_blob)), 0) "
             "FROM studio_research_trial_artifact_sections "
@@ -6398,6 +6793,7 @@ class SqliteStudioRunStore:
             "database": str(self.database),
             "job_row_bytes": int(job_row or 0),
             "summary_bytes": int(summary or 0),
+            "trial_ledger_bytes": int(trial_ledger or 0),
             "detailed_artifact_bytes": int(detailed or 0) + int(exact_bar_chunks or 0),
             "preserved_legacy_source_bytes": int(legacy_source or 0),
             "index_bytes": int(index or 0),
@@ -6552,6 +6948,7 @@ class SqliteStudioRunStore:
             ):
                 self._connection.commit()
                 return None
+            self._ensure_search_trial_rows_in_transaction(current)
             trial = current.trials[ordinal]
             if trial.status in {
                 "COMPLETED",
@@ -6583,7 +6980,7 @@ class SqliteStudioRunStore:
                 }
             )
             claimed = claimed.model_copy(update=self._search_counts(claimed))
-            self._write_search_summary_in_transaction(claimed)
+            self._write_search_trial_in_transaction(claimed, claimed.trials[ordinal])
             self._write_search_lifecycle_in_transaction(
                 self._lifecycle_from_job(claimed)
             )
@@ -6766,6 +7163,7 @@ class SqliteStudioRunStore:
             }:
                 self._connection.commit()
                 return current
+            self._ensure_search_trial_rows_in_transaction(current)
             persisted_trial = trial
             if current.result_storage == "artifacts":
                 result = trial.result
@@ -6863,39 +7261,18 @@ class SqliteStudioRunStore:
                 summary_base.model_copy(update=counts),
                 lifecycle_updated,
             )
-            if current.result_storage == "artifacts":
-                self._write_search_summary_in_transaction(summary_updated)
-                self._write_search_lifecycle_in_transaction(lifecycle_updated)
-                self._connection.commit()
-                return summary_updated
-            payload_row = self._connection.execute(
-                "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
-                (job_id,),
-            ).fetchone()
-            if payload_row is None:
-                self._connection.commit()
-                return None
-            detailed = ResearchSearchJob.model_validate_json(payload_row[0])
-            detailed_trials = list(detailed.trials)
-            if ordinal >= len(detailed_trials):
-                self._connection.commit()
-                return None
-            detailed_trials[ordinal] = persisted_trial
-            detailed_base = detailed.model_copy(update={"trials": detailed_trials})
-            if cancelling:
-                detailed_base = self._cancel_unfinished_search_trials(detailed_base)
-                detailed_base = detailed_base.model_copy(
-                    update={"diagnostics": summary_base.diagnostics}
-                )
-            detailed_updated = self._merge_search_lifecycle(
-                detailed_base,
-                lifecycle_updated,
-            )
-            self._write_search_job_in_transaction(detailed_updated)
-            self._write_search_summary_in_transaction(summary_updated)
+            for updated_trial in summary_updated.trials:
+                if updated_trial != current.trials[updated_trial.ordinal]:
+                    self._write_search_trial_in_transaction(
+                        summary_updated, updated_trial
+                    )
             self._write_search_lifecycle_in_transaction(lifecycle_updated)
             self._connection.commit()
-            return detailed_updated
+            return (
+                summary_updated
+                if current.result_storage == "artifacts"
+                else self.get_research_search_job(job_id)
+            )
         except Exception:
             self._connection.rollback()
             raise
@@ -6932,6 +7309,7 @@ class SqliteStudioRunStore:
             ):
                 self._connection.commit()
                 return None
+            self._ensure_search_trial_rows_in_transaction(summary)
             trial = summary.trials[ordinal].model_copy(
                 update={"diagnostics": dict(diagnostics)}
             )
@@ -6956,34 +7334,14 @@ class SqliteStudioRunStore:
             merged_summary = self._merge_search_lifecycle(
                 summary_updated, lifecycle_updated
             )
-            if summary.result_storage == "artifacts":
-                self._write_search_summary_in_transaction(merged_summary)
-                self._write_search_lifecycle_in_transaction(lifecycle_updated)
-                self._connection.commit()
-                return merged_summary
-            payload_row = self._connection.execute(
-                "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
-                (job_id,),
-            ).fetchone()
-            if payload_row is None:
-                self._connection.commit()
-                return None
-            detailed = ResearchSearchJob.model_validate_json(payload_row[0])
-            detailed_trials = list(detailed.trials)
-            detailed_trials[ordinal] = detailed_trials[ordinal].model_copy(
-                update={"diagnostics": dict(diagnostics)}
-            )
-            detailed_updated = self._merge_search_lifecycle(
-                detailed.model_copy(
-                    update={"trials": detailed_trials, "diagnostics": job_diagnostics}
-                ),
-                lifecycle_updated,
-            )
-            self._write_search_job_in_transaction(detailed_updated)
-            self._write_search_summary_in_transaction(merged_summary)
+            self._write_search_trial_in_transaction(merged_summary, trial)
             self._write_search_lifecycle_in_transaction(lifecycle_updated)
             self._connection.commit()
-            return detailed_updated
+            return (
+                merged_summary
+                if summary.result_storage == "artifacts"
+                else self.get_research_search_job(job_id)
+            )
         except Exception:
             self._connection.rollback()
             raise
@@ -7372,6 +7730,7 @@ class SqliteStudioRunStore:
         summary = self._read_search_summary_in_transaction(job_id)
         if summary is not None:
             detailed = self._merge_search_trial_ledger(detailed, summary)
+        detailed = self._overlay_search_trial_results_in_transaction(detailed)
         return (
             self._merge_search_lifecycle(detailed, lifecycle)
             if lifecycle is not None
@@ -7433,6 +7792,7 @@ class SqliteStudioRunStore:
             summary = self._read_search_summary_in_transaction(detailed.id)
             if summary is not None:
                 detailed = self._merge_search_trial_ledger(detailed, summary)
+            detailed = self._overlay_search_trial_results_in_transaction(detailed)
             lifecycle = self._read_search_lifecycle_in_transaction(detailed.id)
             yield (
                 self._merge_search_lifecycle(detailed, lifecycle)
@@ -7465,7 +7825,7 @@ class SqliteStudioRunStore:
             if payload is None:
                 continue
             summary = ResearchSearchJob.model_validate_json(payload)
-            self._upsert_summary("studio_research_search_job_summaries", summary)
+            self._write_search_summary_in_transaction(summary)
         if missing:
             self._connection.commit()
         if project_id is None:
@@ -7481,7 +7841,12 @@ class SqliteStudioRunStore:
                 "WHERE m.project_id = ? ORDER BY s.updated_at DESC",
                 (project_id,),
             ).fetchall()
-        summaries = [ResearchSearchJob.model_validate_json(row[0]) for row in rows]
+        summaries = [
+            self._overlay_search_trial_rows_in_transaction(
+                ResearchSearchJob.model_validate_json(row[0])
+            )
+            for row in rows
+        ]
         return [
             self.attach_heavy_job_capacity(
                 (
@@ -7666,7 +8031,7 @@ class SqliteStudioRunStore:
                         job.model_dump_json(),
                     ),
                 )
-                self._upsert_summary("studio_research_search_job_summaries", job)
+                self._write_search_summary_in_transaction(job)
                 self._write_search_lifecycle_in_transaction(
                     self._lifecycle_from_job(job)
                 )
