@@ -7229,15 +7229,32 @@ class SqliteStudioRunStore:
         return [(str(job_id), str(status)) for job_id, status in rows]
 
     def research_results_catalogue_token(self, project_id: str) -> str:
-        """Return a cheap token that changes whenever project results change."""
+        """Return a project-scoped token for catalogue-visible state changes.
+
+        Heartbeat fields such as ``updated_at``, progress, and last activity are
+        intentionally excluded so active jobs do not rebuild the catalogue on
+        every progress write.
+        """
+        self._backfill_missing_search_lifecycle_rows()
         search_rows = self._connection.execute(
-            "SELECT job_id, updated_at, status FROM studio_research_search_jobs "
+            f"SELECT job_id, status, phase, completed_at, attempted_trials, "
+            "completed_trials, failed_trials, planned_trials, invalid_trials, "
+            "duplicate_trials, rejected_trials, cancellation_requested, "
+            f"winner_eligible, error FROM {_SEARCH_LIFECYCLE_TABLE} "
             "WHERE project_id = ? ORDER BY job_id",
             (project_id,),
         ).fetchall()
         benchmark_rows = self._connection.execute(
-            "SELECT job_id, updated_at, status FROM studio_research_benchmark_jobs "
-            "ORDER BY job_id"
+            "SELECT job_id, status, "
+            "json_extract(payload_json, '$.phase'), "
+            "json_extract(payload_json, '$.started_at'), "
+            "json_extract(payload_json, '$.completed_at'), "
+            "json_extract(payload_json, '$.error'), "
+            "json_extract(payload_json, '$.artifact.artifact_id') "
+            "FROM studio_research_benchmark_jobs "
+            "WHERE json_extract(payload_json, '$.request.project_id') = ? "
+            "ORDER BY job_id",
+            (project_id,),
         ).fetchall()
         return json.dumps(
             {

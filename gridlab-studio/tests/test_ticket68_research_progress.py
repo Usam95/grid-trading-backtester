@@ -202,19 +202,19 @@ def test_search_status_api_omits_immutable_trial_evidence(tmp_path) -> None:
         assert streamed[0].trials[0].result == evidence
         token = store.research_results_catalogue_token(project.id)
         store.save_research_results_catalogue_cache(project.id, token, '{"items":[]}')
-        assert store.get_research_results_catalogue_cache(project.id, token) == '{"items":[]}'
+        assert (
+            store.get_research_results_catalogue_cache(project.id, token)
+            == '{"items":[]}'
+        )
         project_revision_update = project.model_copy(
             update={"updated_at": project.updated_at + timedelta(seconds=1)}
         )
         store.save_project(project_revision_update)
         assert store.research_results_catalogue_token(project.id) == token
-        changed = completed_job.model_copy(
-            update={"updated_at": completed_job.updated_at + timedelta(seconds=1)}
+        assert (
+            store.get_research_results_catalogue_cache(project.id, token)
+            == '{"items":[]}'
         )
-        store.save_research_search_job(changed)
-        assert store.get_research_results_catalogue_cache(
-            project.id, store.research_results_catalogue_token(project.id)
-        ) is None
 
     def override_store():
         with SqliteStudioRunStore(database) as store:

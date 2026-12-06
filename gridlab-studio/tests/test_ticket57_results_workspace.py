@@ -305,6 +305,196 @@ def test_catalogue_preserves_job_families_terminal_states_and_project_scope(tmp_
     assert "legacy_adaptive_research_job" in catalogue.unsupported_job_families
 
 
+def test_results_catalogue_token_tracks_material_project_changes_only(tmp_path: Path):
+    database = tmp_path / "studio.sqlite3"
+    project = _project()
+    other_project = _project("other-project")
+    pending = _completed_trial().model_copy(
+        update={"status": "PENDING", "result": None}
+    )
+    search = _search_job(
+        project.id,
+        job_id="search-token",
+        status="QUEUED",
+        trials=[pending],
+        winner_eligible=False,
+    )
+    resumable = _search_job(
+        project.id, job_id="search-resumable-token", status="RUNNING"
+    )
+    cancellation = _search_job(
+        project.id, job_id="search-cancel-token", status="QUEUED"
+    )
+    foreign_search = _search_job(
+        other_project.id, job_id="foreign-search-token", status="RUNNING"
+    )
+    worker_id = "ticket-139-worker"
+
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_project(other_project)
+        for job in (search, resumable, cancellation, foreign_search):
+            store.save_research_search_job(job)
+
+        claimed = store.claim_research_search_job(
+            search.id, worker_id=worker_id, now=NOW
+        )
+        assert claimed is not None
+        claimed = store.claim_research_search_trial(
+            search.id, 0, worker_id=worker_id, now=NOW + timedelta(seconds=1)
+        )
+        assert claimed is not None
+        token = store.research_results_catalogue_token(project.id)
+        store.save_research_results_catalogue_cache(project.id, token, '{"items":[]}')
+
+        other_token = store.research_results_catalogue_token(other_project.id)
+        foreign_resumable = store.transition_research_search_job(
+            foreign_search.id,
+            status="RESUMABLE",
+            updates={"phase": "INTERRUPTED"},
+        )
+        assert foreign_resumable is not None
+        assert store.research_results_catalogue_token(project.id) == token
+
+        current = store.get_research_search_job_status(search.id)
+        assert current is not None
+        heartbeat = store.heartbeat_research_search_job(
+            search.id,
+            worker_id=worker_id,
+            work_completed=10,
+            work_total=100,
+            phase=current.phase,
+            checkpoint="heartbeat-only-progress",
+            now=NOW + timedelta(seconds=20),
+        )
+        assert heartbeat is not None
+        assert store.research_results_catalogue_token(project.id) == token
+        assert (
+            store.get_research_results_catalogue_cache(project.id, token)
+            == '{"items":[]}'
+        )
+
+        store.save_benchmark_job(
+            _benchmark_job("other-project", job_id="foreign-benchmark-token")
+        )
+        assert store.research_results_catalogue_token(project.id) == token
+        other_token = store.research_results_catalogue_token(other_project.id)
+
+        store.save_benchmark_job(
+            _benchmark_job(
+                project.id, job_id="project-benchmark-token", status="RUNNING"
+            )
+        )
+        benchmark_token = store.research_results_catalogue_token(project.id)
+        assert benchmark_token != token
+        running_benchmark = store.get_benchmark_job("project-benchmark-token")
+        assert running_benchmark is not None
+        store.save_benchmark_job(
+            running_benchmark.model_copy(
+                update={
+                    "updated_at": NOW + timedelta(seconds=10),
+                    "progress": 50,
+                }
+            )
+        )
+        assert store.research_results_catalogue_token(project.id) == benchmark_token
+        assert store.research_results_catalogue_token(other_project.id) == other_token
+
+        store.save_benchmark_job(
+            _benchmark_job(project.id, job_id="project-benchmark-token")
+        )
+        completed_benchmark_token = store.research_results_catalogue_token(project.id)
+        assert completed_benchmark_token != benchmark_token
+        assert store.research_results_catalogue_token(other_project.id) == other_token
+
+        before_resumable = completed_benchmark_token
+        changed = store.transition_research_search_job(
+            resumable.id,
+            status="RESUMABLE",
+            updates={"phase": "INTERRUPTED"},
+        )
+        assert changed is not None
+        resumable_token = store.research_results_catalogue_token(project.id)
+        assert resumable_token != before_resumable
+        assert store.research_results_catalogue_token(other_project.id) == other_token
+
+        before_cancel = resumable_token
+        cancelled = store.cancel_research_search_job(
+            cancellation.id, now=NOW + timedelta(seconds=30)
+        )
+        assert cancelled is not None
+        cancel_token = store.research_results_catalogue_token(project.id)
+        assert cancel_token != before_cancel
+        assert store.research_results_catalogue_token(other_project.id) == other_token
+
+        before_trial = cancel_token
+        completed_trial = pending.model_copy(update={"status": "COMPLETED"})
+        sealed = store.seal_research_search_trial(
+            search.id,
+            0,
+            completed_trial,
+            worker_id=worker_id,
+            now=NOW + timedelta(seconds=40),
+        )
+        assert sealed is not None
+        trial_token = store.research_results_catalogue_token(project.id)
+        assert trial_token != before_trial
+        assert store.research_results_catalogue_token(other_project.id) == other_token
+
+        finalized = store.finalize_research_search_job(
+            search.id, worker_id=worker_id, now=NOW + timedelta(seconds=50)
+        )
+        assert finalized is not None
+        assert store.research_results_catalogue_token(project.id) != trial_token
+        assert store.research_results_catalogue_token(other_project.id) == other_token
+
+
+def test_results_catalogue_http_refreshes_after_search_lifecycle_transition(
+    tmp_path: Path,
+):
+    database = tmp_path / "studio.sqlite3"
+    project = _project()
+    search = _search_job(
+        project.id,
+        job_id="search-http-resumable",
+        status="RESUMABLE",
+        winner_eligible=False,
+    )
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(search)
+
+    def override_store():
+        with SqliteStudioRunStore(database) as store:
+            yield store
+
+    app.dependency_overrides[studio_run_store] = override_store
+    try:
+        with TestClient(app) as client:
+            first = client.get(
+                f"/api/studio/research/projects/{project.id}/results/catalogue"
+            )
+            assert first.status_code == 200, first.text
+            assert first.json()["items"][0]["lifecycle"] == "interrupted"
+
+            with SqliteStudioRunStore(database) as store:
+                resumed = store.transition_research_search_job(
+                    search.id,
+                    status="RUNNING",
+                    updates={"phase": "EXECUTING"},
+                    now=NOW + timedelta(seconds=1),
+                )
+                assert resumed is not None
+
+            second = client.get(
+                f"/api/studio/research/projects/{project.id}/results/catalogue"
+            )
+            assert second.status_code == 200, second.text
+            assert second.json()["items"][0]["lifecycle"] == "running"
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_completed_job_without_immutable_result_is_stale(tmp_path: Path):
     database = tmp_path / "studio.sqlite3"
     project = _project()

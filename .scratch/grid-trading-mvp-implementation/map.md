@@ -13,6 +13,8 @@ active branches, and worktrees before reserving a number.
 
 - Ticket 150 — resolved on `codex/ticket-150-research-studio-accessibility`. Research Studio now has one main landmark, a keyboard skip link, stable modal focus and keyboard containment, accessible chart controls/data, and audit deep-link focus after delayed evidence. Focused Vitest, typecheck/build, and three browser checks passed; the unit tests used a temporary uncommitted Testing Library resolver. No Search job was submitted. See [Ticket 150](issues/150-research-studio-accessibility.md).
 
+- Ticket 139 — resolved on `codex/ticket-139-results-catalogue-token`. Results cache identity now uses project-scoped lifecycle and benchmark content while ignoring heartbeat-only writes. Focused Ticket 57/68 checks passed; no Search job was submitted. See [Ticket 139](issues/139-results-catalogue-token.md).
+
 - Ticket 129 — resolved on `codex/ticket-129-bind-real-panel-evidence-to-candidate-decisions`: preserve the separate strict-minute and resampled-daily evidence identities and bind them through a verified per-symbol source/calendar contract. The reduced real-producer route test passed without erroneous identity rejection; synthetic policy economics do not imply profitability. See [Ticket 129](issues/129-bind-real-panel-evidence-to-candidate-decisions.md) and [ADR 002](../../docs/adr/002-bind-distinct-development-evidence.md).
 
 - Ticket 133 — resolved: Ticket 17 candidate gates now consume independently executed rolling primary test-fold evidence with unique classified-day coverage; whole-development replay remains diagnostic. See [Ticket 133](issues/133-bind-ticket17-gates-to-rolling-test-evidence.md). This unblocks Ticket 134; Ticket 135 remains a separate policy decision.
