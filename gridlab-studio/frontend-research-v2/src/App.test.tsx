@@ -263,13 +263,19 @@ describe("Research Studio V2 shell", () => {
     expect(screen.queryByLabelText("Rename project")).toBeNull();
     expect(screen.queryByLabelText("Lifecycle state")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Manage project" }));
+    const manageButton = screen.getByRole("button", { name: "Manage project" });
+    fireEvent.click(manageButton);
     const dialog = await screen.findByRole("dialog");
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Rename project"));
     expect(within(dialog).getByLabelText("Rename project")).toBeTruthy();
     expect(within(dialog).getByLabelText("Lifecycle state")).toBeTruthy();
 
+    fireEvent.change(within(dialog).getByLabelText("Rename project"), { target: { value: "Subordinate updated" } });
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Rename project"));
+
     fireEvent.click(within(dialog).getByRole("button", { name: "Close manage project" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(manageButton);
   });
 
   it("renames a project from the dialog and closes on success", async () => {
@@ -301,7 +307,8 @@ describe("Research Studio V2 shell", () => {
     expect(screen.getByLabelText("Lifecycle state")).toBeTruthy();
     // Landmarks.
     expect(screen.getByRole("banner")).toBeTruthy();
-    expect(screen.getByRole("main")).toBeTruthy();
+    expect(screen.getAllByRole("main")).toHaveLength(1);
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(screen.getByRole("navigation", { name: "Research workflow" })).toBeTruthy();
   });
 

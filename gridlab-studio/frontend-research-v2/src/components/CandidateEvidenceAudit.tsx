@@ -34,14 +34,15 @@ export function EvidenceAuditRecords({
     if (!selectedKey) return;
     const target = document.getElementById(`evidence-artifact-record-${selectedKey}`);
     target?.scrollIntoView?.({ block: "start" });
-  }, [records, selectedKey]);
+    target?.focus({ preventScroll: true });
+  }, [selectedKey]);
 
   if (records.length === 0) return null;
   return (
     <section className="result-section" aria-labelledby="upstream-artifact-records-heading">
       <h4 id="upstream-artifact-records-heading">Exact upstream artifact records</h4>
       {records.map((record) => (
-        <article key={record.key} id={`evidence-artifact-record-${record.key}`} className="result-section">
+        <article key={record.key} id={`evidence-artifact-record-${record.key}`} className="result-section" tabIndex={-1}>
           <h5>{record.label}</h5>
           <dl className="identity-grid">
             <div><dt>Artifact identity</dt><dd className="tnum">{record.artifact_identity ?? "Unavailable"}</dd></div>

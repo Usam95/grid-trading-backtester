@@ -59,6 +59,7 @@ export function App({ port }: { port: ResearchProjectPort }) {
         port={port}
         projectId={route.kind === "project" ? route.projectId : undefined}
       />
+      <main id="main-content" className="app-main">
       {route.kind === "project" ? (
         <ProjectWorkspace
           port={port}
@@ -72,6 +73,7 @@ export function App({ port }: { port: ResearchProjectPort }) {
       ) : (
         <ProjectsLanding port={port} />
       )}
+      </main>
       <footer className="app-footer">
         <p>
           Research Studio V2 · research evidence stays backend-owned. Operations

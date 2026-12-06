@@ -68,7 +68,7 @@ export function ProjectsLanding({ port }: { port: ResearchProjectPort }) {
   const disabled = createState === "busy" || !name.trim();
 
   return (
-    <main className="workspace" aria-labelledby="projects-heading">
+    <div className="workspace" aria-labelledby="projects-heading">
       <div className="page-head">
         <div>
           <p className="eyebrow">Projects</p>
@@ -149,6 +149,6 @@ export function ProjectsLanding({ port }: { port: ResearchProjectPort }) {
           )}
         </section>
       </div>
-    </main>
+    </div>
   );
 }

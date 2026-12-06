@@ -11,6 +11,8 @@ active branches, and worktrees before reserving a number.
 
 ## Decisions so far
 
+- Ticket 150 — implementation complete on `codex/ticket-150-research-studio-accessibility`, pending coordinator review and integration. A single main landmark, stable dialog focus, keyboard-exposed chart controls/data, and focused audit destinations are covered by targeted behavior assertions. GridTradeExplorer's 13 tests passed; App and ResultsWorkspace tests were blocked by Vite's unresolved Testing Library setup import. See [Ticket 150](issues/150-research-studio-accessibility.md).
+
 - Ticket 129 — resolved on `codex/ticket-129-bind-real-panel-evidence-to-candidate-decisions`: preserve the separate strict-minute and resampled-daily evidence identities and bind them through a verified per-symbol source/calendar contract. The reduced real-producer route test passed without erroneous identity rejection; synthetic policy economics do not imply profitability. See [Ticket 129](issues/129-bind-real-panel-evidence-to-candidate-decisions.md) and [ADR 002](../../docs/adr/002-bind-distinct-development-evidence.md).
 
 - Ticket 133 — resolved: Ticket 17 candidate gates now consume independently executed rolling primary test-fold evidence with unique classified-day coverage; whole-development replay remains diagnostic. See [Ticket 133](issues/133-bind-ticket17-gates-to-rolling-test-evidence.md). This unblocks Ticket 134; Ticket 135 remains a separate policy decision.

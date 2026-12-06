@@ -432,8 +432,7 @@ export function GridTradeEvidence({
         <svg
           ref={chartRef}
           viewBox={`0 0 ${WIDTH} 410`}
-          role="img"
-          aria-label={`Evidence chart with ${visiblePoints.length} points, ${markers.length} visible fills`}
+          focusable="false"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}

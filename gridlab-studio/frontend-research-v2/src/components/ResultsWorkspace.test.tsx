@@ -890,6 +890,7 @@ describe("ResultsWorkspace", () => {
 
     const record = await screen.findByRole("heading", { name: "Regime cell · UPTREND:HIGH" });
     expect(record.closest("article")?.querySelector("details")?.open).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(record.closest("article")));
     expect(screen.getByText(/artifact-regime-57/)).toBeTruthy();
     expect(screen.getByText(/development-dataset-57/)).toBeTruthy();
   });

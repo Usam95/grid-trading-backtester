@@ -11,7 +11,7 @@ import {
 import { evidenceFixture, exactBarsFor, withAggregatePoint } from "../test/gridTradeFixture";
 
 function chart() {
-  return within(screen.getByRole("img", { name: /Evidence chart/ }));
+  return within(screen.getByRole("group", { name: /Price, volume, and grid evidence chart/ }));
 }
 
 describe("GridTradeEvidence explorer", () => {
@@ -36,6 +36,13 @@ describe("GridTradeEvidence explorer", () => {
     expect(within(inspector).getByText(/Unavailable: The canonical fill records a fee amount without an asset/, { selector: "dd" })).toBeTruthy();
     expect(within(inspector).getByText("Withheld without a proven fee asset", { selector: "dd" })).toBeTruthy();
     expect(within(inspector).getByText("fill-event:2", { selector: "dd" })).toBeTruthy();
+  });
+
+  it("keeps SVG event markers exposed as keyboard-operable controls outside the decorative drawing", () => {
+    render(<GridTradeEvidence section={evidenceFixture()} />);
+    const chartGroup = screen.getByRole("group", { name: /Price, volume, and grid evidence chart/ });
+    expect(within(chartGroup).getByRole("button", { name: /Buy fill 1 of order o1/ })).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
   });
 
   it("merges only bounded, contiguous, fully covered ranges into exact points", () => {

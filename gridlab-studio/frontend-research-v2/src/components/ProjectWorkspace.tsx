@@ -163,9 +163,9 @@ export function ProjectWorkspace({
 
   if (status === "loading") {
     return (
-      <main className="workspace" aria-busy="true">
+      <div className="workspace" aria-busy="true">
         <p className="muted" role="status">Loading project…</p>
-      </main>
+      </div>
     );
   }
 
@@ -215,7 +215,7 @@ export function ProjectWorkspace({
   const activeDestination: WorkflowDestination = destination ?? project.resume_step;
 
   return (
-    <main className="workspace" aria-labelledby="project-heading">
+    <div className="workspace" aria-labelledby="project-heading">
       <div className="project-bar">
         <div className="project-bar__identity">
           <p className="eyebrow">Project</p>
@@ -295,7 +295,7 @@ export function ProjectWorkspace({
           onClose={() => setManageOpen(false)}
         />
       )}
-    </main>
+    </div>
   );
 }
 
@@ -309,7 +309,7 @@ function ProjectMessage({
   onRetry?: () => void;
 }) {
   return (
-    <main className="workspace" aria-labelledby="message-heading">
+    <div className="workspace" aria-labelledby="message-heading">
       <section className="card message-card">
         <h1 id="message-heading">{title}</h1>
         <p>{body}</p>
@@ -322,6 +322,6 @@ function ProjectMessage({
           )}
         </div>
       </section>
-    </main>
+    </div>
   );
 }

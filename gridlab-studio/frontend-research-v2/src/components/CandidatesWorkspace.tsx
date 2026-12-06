@@ -117,29 +117,29 @@ export function CandidatesWorkspace({
   };
 
   if (state === "loading") {
-    return <main className="workspace" aria-busy="true"><p role="status" className="muted">Loading candidate review…</p></main>;
+    return <div className="workspace" aria-busy="true"><p role="status" className="muted">Loading candidate review…</p></div>;
   }
 
   if (state === "error" || !view) {
     return (
-      <main className="workspace" aria-labelledby="candidate-error-heading">
+      <div className="workspace" aria-labelledby="candidate-error-heading">
         <section className="card message-card">
-          <h1 id="candidate-error-heading">Candidate review unavailable</h1>
+          <h2 id="candidate-error-heading">Candidate review unavailable</h2>
           <p role="alert">{loadError ?? "The backend did not return candidate decision evidence."}</p>
           <button type="button" className="button button--primary" onClick={() => void load()}>Reload review</button>
         </section>
-      </main>
+      </div>
     );
   }
 
   const selectedKey = view.selection ? referenceKey(view.selection.candidate) : "";
 
   return (
-    <main className="workspace candidates-workspace" aria-labelledby="candidates-heading">
+    <div className="workspace candidates-workspace" aria-labelledby="candidates-heading">
       <header className="workspace-heading">
         <div>
           <p className="eyebrow">Candidates</p>
-          <h1 id="candidates-heading">Review the search family</h1>
+        <h2 id="candidates-heading">Review the search family</h2>
           <p>Review backend-ranked candidates, record one decision, and prepare its immutable handoff manifest.</p>
         </div>
         <button type="button" className="button button--ghost" onClick={() => void load()} disabled={busy}>Refresh review</button>
@@ -266,7 +266,7 @@ export function CandidatesWorkspace({
           </>
         )}
       </section>
-    </main>
+    </div>
   );
 }
 
