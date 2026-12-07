@@ -43,6 +43,8 @@ BINANCE_AGGREGATE_TRADES_MAX_PAGE_SIZE = 1000
 BINANCE_AGGREGATE_TRADES_REQUEST_WEIGHT = 4
 BINANCE_REST_WEIGHT_WINDOW_SECONDS = 60.0
 BINANCE_DEPTH_MAX_SNAPSHOT_LEVELS = 1000
+# The tracked book includes post-snapshot price levels learned from sequence-valid diffs.
+BINANCE_DEPTH_MAX_TRACKED_LEVELS = 4096
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -1569,7 +1571,7 @@ class BinanceDepthDerivedBBOBook:
                 "snapshot_identity": self._snapshot_identity,
                 "policy_identity": self.policy.identity,
                 "max_dedupe_entries": self.max_dedupe_entries,
-                "max_tracked_levels_per_side": BINANCE_DEPTH_MAX_SNAPSHOT_LEVELS,
+                "max_tracked_levels_per_side": BINANCE_DEPTH_MAX_TRACKED_LEVELS,
             },
         )
         self._last_update_id = snapshot.last_update_id
@@ -1712,8 +1714,8 @@ class BinanceDepthDerivedBBOBook:
         if not bids or not asks:
             return self._invalidate("depth diff exhausted known levels on one side")
         if (
-            len(bids) > BINANCE_DEPTH_MAX_SNAPSHOT_LEVELS
-            or len(asks) > BINANCE_DEPTH_MAX_SNAPSHOT_LEVELS
+            len(bids) > BINANCE_DEPTH_MAX_TRACKED_LEVELS
+            or len(asks) > BINANCE_DEPTH_MAX_TRACKED_LEVELS
         ):
             return self._invalidate("depth book exceeded the supported tracked-level bound")
         best_bid = max(bids)

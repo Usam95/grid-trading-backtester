@@ -12,6 +12,7 @@ import urllib.request
 
 import pytest
 
+import gridlab.runtime.binance_public as binance_public
 from gridlab.canonical.events import DomainTime
 from gridlab.runtime.binance_public import (
     BinanceAggregateTradeReconciliationPolicy,
@@ -2438,6 +2439,72 @@ def test_depth_book_invalidates_when_known_coverage_is_exhausted(
     assert outcome.observation is None
 
 
+def test_depth_book_tracks_new_levels_within_an_explicit_fixed_bound(monkeypatch) -> None:
+    monkeypatch.setattr(binance_public, "BINANCE_DEPTH_MAX_TRACKED_LEVELS", 3)
+    generation_identity = "depth-generation-bounded-levels"
+    config = BinancePublicMarketDataConfig(symbol="BTCUSDT")
+    book = _depth_book()
+    book.install_snapshot(
+        _depth_snapshot_record(
+            generation_identity=generation_identity,
+            limit=2,
+        ),
+        now=_RECEIVED,
+    )
+
+    first = normalize_binance_public_message(
+        _combined(
+            "btcusdt@depth@100ms",
+            {
+                "e": "depthUpdate",
+                "E": 1796166000200,
+                "s": "BTCUSDT",
+                "U": 101,
+                "u": 101,
+                "b": [["0.1005", "1.00"]],
+                "a": [["0.1995", "1.00"]],
+            },
+        ),
+        config=config,
+        received_time=DomainTime(_RECEIVED.value + timedelta(milliseconds=300)),
+        generation_identity=generation_identity,
+    )
+    within_bound = book.apply_diff(
+        first,
+        now=DomainTime(_RECEIVED.value + timedelta(milliseconds=400)),
+    )
+
+    second = normalize_binance_public_message(
+        _combined(
+            "btcusdt@depth@100ms",
+            {
+                "e": "depthUpdate",
+                "E": 1796166000300,
+                "s": "BTCUSDT",
+                "U": 102,
+                "u": 102,
+                "b": [["0.1006", "1.00"]],
+                "a": [["0.1994", "1.00"]],
+            },
+        ),
+        config=config,
+        received_time=DomainTime(_RECEIVED.value + timedelta(milliseconds=400)),
+        generation_identity=generation_identity,
+    )
+    over_bound = book.apply_diff(
+        second,
+        now=DomainTime(_RECEIVED.value + timedelta(milliseconds=500)),
+    )
+
+    assert within_bound.state is BinanceDepthDerivedBBOState.READY
+    assert within_bound.observation is not None
+    assert within_bound.observation.bid_price == "0.1005"
+    assert within_bound.observation.ask_price == "0.1995"
+    assert over_bound.state is BinanceDepthDerivedBBOState.INVALIDATED
+    assert over_bound.observation is None
+    assert over_bound.detail == "depth book exceeded the supported tracked-level bound"
+
+
 @pytest.mark.parametrize(
     ("policy_changes", "event_time_ms", "receive_offset_ms", "now_offset_ms"),
     [
@@ -2643,11 +2710,22 @@ def test_depth_book_rejects_malformed_snapshot_levels(
     assert outcome.observation is None
 
 
-def test_depth_book_invalidates_when_tracked_levels_exceed_the_supported_bound() -> None:
+@pytest.mark.parametrize(
+    ("additional_levels", "expected_state"),
+    [
+        (binance_public.BINANCE_DEPTH_MAX_TRACKED_LEVELS - 1, BinanceDepthDerivedBBOState.READY),
+        (binance_public.BINANCE_DEPTH_MAX_TRACKED_LEVELS, BinanceDepthDerivedBBOState.INVALIDATED),
+    ],
+    ids=["exactly-at-bound", "one-over-bound"],
+)
+def test_depth_book_enforces_the_tracked_level_bound(
+    additional_levels: int,
+    expected_state: BinanceDepthDerivedBBOState,
+) -> None:
     generation_identity = "depth-generation-1"
     config = BinancePublicMarketDataConfig(symbol="BTCUSDT")
     received_time = DomainTime(_RECEIVED.value + timedelta(milliseconds=300))
-    added_levels = [[f"0.{10000 + index:05d}", "1.00"] for index in range(1, 1001)]
+    added_levels = [[f"0.{10000 + index:05d}", "1.00"] for index in range(1, additional_levels + 1)]
     diff = normalize_binance_public_message(
         _combined(
             "btcusdt@depth@100ms",
@@ -2682,8 +2760,13 @@ def test_depth_book_invalidates_when_tracked_levels_exceed_the_supported_bound()
         now=DomainTime(received_time.value + timedelta(milliseconds=100)),
     )
 
-    assert outcome.state is BinanceDepthDerivedBBOState.INVALIDATED
-    assert outcome.observation is None
+    assert outcome.state is expected_state
+    if expected_state is BinanceDepthDerivedBBOState.INVALIDATED:
+        assert outcome.observation is None
+        assert outcome.detail == "depth book exceeded the supported tracked-level bound"
+    else:
+        assert outcome.observation is not None
+        assert outcome.observation.bid_price == added_levels[-1][0]
 
 
 def test_depth_generation_identity_binds_the_freshness_policy() -> None:

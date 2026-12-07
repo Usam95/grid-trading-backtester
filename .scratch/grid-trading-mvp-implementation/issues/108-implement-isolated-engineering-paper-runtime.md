@@ -580,3 +580,27 @@ report and this ticket's `Answer`.
 - A Paper profile test asserts the 1,000-level snapshot and unchanged 256-frame,
   2 MiB queue and 2 MiB snapshot bounds. Public startup and the shakedown remain
   pending; no runtime or Paper economic effect has started from this checkpoint.
+
+### Separate snapshot and tracked-book bounds — 2026-12-07
+
+- The next public startup attempt, at source revision `3904dd0`, used the
+  1,000-level snapshot request but stopped during warmup when sequence-valid
+  updates expanded the in-range book beyond 1,000 tracked levels on a side.
+  The retained startup report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-d16a3de8e69357f5.json`.
+  The earlier implementation incorrectly reused the REST snapshot maximum as
+  the dynamic book-state maximum, so ordinary new levels inside known price
+  coverage exhausted the storage bound.
+- The connector now keeps the REST snapshot cap at 1,000 levels and gives the
+  continuously updated book a separate fixed limit of 4,096 levels per side.
+  Its identity binds that tracked-level limit. The book still refuses to emit a
+  BBO outside the original snapshot's known price coverage and fails closed if
+  4,096 tracked levels are reached; it neither trims unknown levels nor
+  invents replacements.
+- Deterministic regressions prove that a new bid and ask inside known coverage
+  are admitted through a reduced test cap, that exactly 4,096 levels per side
+  remain valid, and that level 4,097 fails closed. The full public connector
+  test module passes (117 tests); the combined runtime/Paper/accounting/recovery
+  set passed 562 tests before the additional maximum-boundary assertion.
+  Public startup and the shakedown remain pending; no runtime or Paper economic
+  effect has started from this checkpoint.
