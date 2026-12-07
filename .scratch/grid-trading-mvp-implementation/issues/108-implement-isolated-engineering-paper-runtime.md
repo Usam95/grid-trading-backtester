@@ -861,3 +861,26 @@ report and this ticket's `Answer`.
   the complete gate is not claimed as passed. The source change is committed
   before a new 30-minute public-data Paper shakedown. No new Paper session has
   started from this checkpoint, and no acceptance checkbox is changed.
+
+### Short Paper diagnostic — 2026-12-07
+
+- The first 60-second diagnostic stopped during public-data warmup, before
+  runtime initialization. Binance's frame queue reached its 1,024-frame count
+  cap at 196,898 bytes, below the unchanged 2 MiB byte cap. The report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-f723530b90d2a23c.json`;
+  the launch log is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-diagnostic-2026-12-07-90872da.log`.
+  No SQLite run database, Paper order, fill, fee, or real order was created.
+- Raise only the Engineering Paper frame-count ceiling to 8,192 while retaining
+  the independent existing byte cap. The 256 KiB
+  single-frame cap, 2 MiB total-byte cap, freshness policy, clock-skew policy,
+  and depth/aggregate validation remain unchanged. The focused configuration
+  regression failed at 1,024 and passes at 8,192; Ruff and formatting checks
+  for the changed source/test pass.
+- The failed report was produced by the pinned venv's installed package and
+  landed under `.venv`; it has been copied into the report directory above. The
+  next local diagnostic will set `PYTHONPATH=gridlab/src` so it executes the
+  committed worktree source and writes evidence under the repository root.
+  Next: commit this one measured bound adjustment, then retry one 60-second
+  diagnostic. Do not start the final 30-minute session until warmup and the
+  active runtime both pass.
