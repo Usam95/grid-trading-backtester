@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import math
 import platform
@@ -18,6 +19,9 @@ import sys
 import threading
 import time
 import uuid
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -56,8 +60,10 @@ from gridlab.canonical.safety import (
 from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime.binance_ingress import BinancePublicMarketDataRuntimeIngress
 from gridlab.runtime.binance_public import (
+    BINANCE_PUBLIC_REST_ENDPOINT,
     BinanceAggregateTradeObservationRecord,
     BinanceAggregateTradeReconciliationPolicy,
+    BinanceHttpResponse,
     BinanceConnectorIncident,
     BinanceDepthDerivedBBOObservationRecord,
     BinanceDepthSnapshotRecord,
@@ -66,11 +72,15 @@ from gridlab.runtime.binance_public import (
     BinancePublicMarketDataConfig,
     BinancePublicMarketDataConnector,
     BinancePublicMarketEvent,
+    BinancePublicProtocolError,
+    BinancePublicTransportError,
+    _RejectBinancePublicRestRedirect,
 )
 from gridlab.runtime.binance_runner import BinancePublicRuntimeRunner, BinanceRunnerResult
 from gridlab.runtime.binance_safety_source import (
     BinanceSafetySourceCollector,
     BinanceSafetySourcePolicyV1,
+    BinanceServerTimeEvidenceV1,
     UrllibBinanceSafetyRestTransport,
 )
 from gridlab.runtime.contracts import RuntimeSeed
@@ -85,7 +95,7 @@ from gridlab.runtime.isolated import (
     SQLiteModeIsolatedRuntime,
     make_engineering_allocation_ingress_item,
 )
-from gridlab.runtime.market_data import CaptureQuality, MarketDataGeneration, MarketKline
+from gridlab.runtime.market_data import MarketDataGeneration, MarketKline
 from gridlab.runtime.paper import PaperModeAdapter
 from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
 from gridlab.runtime.paper_clock_venue import production_venue_rules_from_exchange_info
@@ -101,9 +111,9 @@ DEFAULT_SHAKEDOWN_SECONDS = 30 * 60
 MAX_SHAKEDOWN_SECONDS = 30 * 60
 MIN_SHAKEDOWN_SECONDS = 60
 MAX_RUN_RECORDS = 500_000
-MAX_WARMUP_RECORDS = 150_000
-MAX_WARMUP_SECONDS = 10 * 60
-MAX_BUFFERED_MARKET_FRAMES = 8192
+MAX_LIVE_KLINE_HANDOFF_SECONDS = 90
+MAX_INITIAL_KLINE_RESPONSE_BYTES = 64 * 1024
+MAX_BUFFERED_MARKET_FRAMES = 1024
 MAX_BUFFERED_MARKET_BYTES = 2 * 1024 * 1024
 ADAPTATION_CANDLE_COUNT = 5
 SHAKEDOWN_CAPITAL = ExactDecimal.parse("500", kind="quote_quantity")
@@ -137,6 +147,29 @@ class EngineeringPaperLaunchResult:
     evidence_path: Path
     runner_result: BinanceRunnerResult
     evidence: dict[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class _InitialKlineHistory:
+    """Exact public REST candle history used only to seed initial adaptation."""
+
+    source_identity: str
+    endpoint: str
+    symbol: str
+    interval: str
+    request_started_at: DomainTime
+    response_received_at: DomainTime
+    request_duration_seconds: float
+    server_time_evidence: BinanceServerTimeEvidenceV1
+    response_payload: str
+    response_payload_sha256: str
+    candles: tuple[MarketKline, ...]
+    row_payloads: tuple[str, ...]
+    row_payload_sha256: tuple[str, ...]
+
+    @property
+    def latest_sequence(self) -> int:
+        return self.candles[-1].source_sequence
 
 
 def validate_shakedown_duration(duration_seconds: object) -> int:
@@ -347,6 +380,7 @@ def launch_local_engineering_paper(
         },
     )
     launch_started_at = _utc_now()
+    launch_started_monotonic = time.monotonic()
     launch_attempt_identity = content_identity(
         "engineering-paper-launch-attempt/v1",
         {
@@ -359,16 +393,14 @@ def launch_local_engineering_paper(
     market_policy = _market_policy()
     safety_policy = _safety_source_policy()
     connector_config = _market_data_config(market_policy)
-    warmup_connector = BinancePublicMarketDataConnector(connector_config)
     safety_collector = BinanceSafetySourceCollector(
         transport=UrllibBinanceSafetyRestTransport(),
         policy=safety_policy,
     )
     stop_event = threading.Event()
-    warmup_stop_event = threading.Event()
-    warmup_records = iter(warmup_connector.records(stop_event=warmup_stop_event, max_reconnects=0))
     runtime: SQLiteModeIsolatedRuntime | None = None
     runtime_options: dict[str, object] | None = None
+    active_records_iterator: Iterator[object] | None = None
     runner_result: BinanceRunnerResult | None = None
     active_runtime_started_at: DomainTime | None = None
     active_runtime_ended_at: DomainTime | None = None
@@ -379,16 +411,16 @@ def launch_local_engineering_paper(
     profile: EngineeringPaperProfile | None = None
     context: EngineeringPaperRunContext | None = None
     capital_policy: PaperCapitalSafetyPolicy | None = None
-    warmup_generation: MarketDataGeneration | None = None
-    warmup_generation_close: BinanceGenerationClosed | None = None
-    initial_kline_records: tuple[BinancePublicMarketEvent, ...] = ()
+    initial_candle_history: _InitialKlineHistory | None = None
+    live_generation: MarketDataGeneration | None = None
+    initial_live_kline: BinancePublicMarketEvent | None = None
     active_generation_identity: str | None = None
-    warmup_records_seen = 0
-    warmup_non_kline_records_not_admitted = 0
-    warmup_kline_records_discarded_after_plan = 0
+    pre_start_records_discarded = 0
+    live_kline_handoff_seconds: float | None = None
+    startup_preparation_seconds: float | None = None
     database_path: Path | None = None
     evidence_path: Path | None = None
-    failure_stage = "public_warmup"
+    failure_stage = "public_rest_kline_history"
     startup_failure_path = (
         root
         / "analysis-reports"
@@ -398,35 +430,19 @@ def launch_local_engineering_paper(
     )
 
     try:
-        (
-            warmup_generation,
-            initial_kline_records,
-            warmup_records_seen,
-            warmup_non_kline_records_not_admitted,
-        ) = _await_initial_generation_and_candles(
-            warmup_records,
-            stop_event=warmup_stop_event,
-        )
-        (
-            warmup_generation_close,
-            handoff_records_seen,
-            warmup_kline_records_discarded_after_plan,
-            handoff_non_kline_records_not_admitted,
-        ) = _finish_warmup_generation(
-            warmup_records,
-            expected_generation=warmup_generation,
-            stop_event=warmup_stop_event,
-        )
-        warmup_records_seen += handoff_records_seen
-        warmup_non_kline_records_not_admitted += handoff_non_kline_records_not_admitted
         failure_stage = "public_safety_and_plan"
-        safety_collector.collect_server_time()
         exchange_info = safety_collector.collect_exchange_info(symbol=PAPER_SYMBOL)
+        initial_candle_history = _fetch_initial_kline_history(
+            symbol=PAPER_SYMBOL,
+            safety_collector=safety_collector,
+            adaptation_policy=engineering_paper_shakedown_adaptation_policy(),
+            maximum_response_seconds=market_policy.max_rest_response_duration_seconds,
+        )
         venue_rules = production_venue_rules_from_exchange_info(exchange_info)
         plan = build_engineering_paper_shakedown_plan(
-            candles=tuple(record.closed_kline for record in initial_kline_records),
+            candles=initial_candle_history.candles,
             decision_time=_utc_now(),
-            generation_identity=warmup_generation.source_identity,
+            generation_identity=initial_candle_history.source_identity,
             venue_rules=venue_rules,
         )
         epoch = plan.activation.epoch
@@ -441,7 +457,7 @@ def launch_local_engineering_paper(
             "engineering-paper-active-market-generation/v1",
             {
                 "symbol": PAPER_SYMBOL,
-                "warmup_generation_identity": warmup_generation.source_identity,
+                "initial_kline_history_identity": initial_candle_history.source_identity,
                 "launch_nonce": uuid.uuid4().hex,
             },
         )
@@ -626,6 +642,23 @@ def launch_local_engineering_paper(
             connector_config,
             generation_identity_factory=lambda: active_generation_identity,
         )
+        active_records_iterator = iter(
+            active_connector.records(stop_event=stop_event, max_reconnects=0)
+        )
+        assert initial_candle_history is not None
+        (
+            live_generation,
+            initial_live_kline,
+            active_records_iterator,
+            pre_start_records_discarded,
+            live_kline_handoff_seconds,
+        ) = _await_live_kline_handoff(
+            active_records_iterator,
+            expected_generation_identity=active_generation_identity,
+            expected_sequence=initial_candle_history.latest_sequence + 60_000,
+            stop_event=stop_event,
+        )
+        startup_preparation_seconds = time.monotonic() - launch_started_monotonic
         runner = BinancePublicRuntimeRunner(
             connector=active_connector,
             ingress=ingress,
@@ -639,11 +672,14 @@ def launch_local_engineering_paper(
         active_runtime_started_at = _utc_now()
         active_runtime_monotonic_started_at = time.monotonic()
         try:
+            assert initial_live_kline is not None and live_generation is not None
             runner_result = runner.run(
                 operator_start_confirmed=True,
                 stop_event=stop_event,
                 max_records=MAX_RUN_RECORDS,
                 max_seconds=duration,
+                records=_prepend_record(initial_live_kline, active_records_iterator),
+                initial_generation=live_generation,
                 start_after_initial_baseline=confirm_start_after_baseline,
             )
         finally:
@@ -654,15 +690,10 @@ def launch_local_engineering_paper(
     except Exception as exc:
         failure = f"{type(exc).__name__}: {exc}"
         stop_event.set()
-        warmup_stop_event.set()
-        if warmup_generation_close is None:
-            try:
-                _close_failed_warmup_records(
-                    warmup_records,
-                    stop_event=warmup_stop_event,
-                )
-            except Exception as close_exc:
-                failure += f"; warmup close failed: {type(close_exc).__name__}: {close_exc}"
+        if active_records_iterator is not None:
+            close = getattr(active_records_iterator, "close", None)
+            if callable(close):
+                close()
         if runtime is not None:
             try:
                 runtime.recover(recovered_at=_utc_now())
@@ -683,8 +714,7 @@ def launch_local_engineering_paper(
                 connector_config=connector_config,
                 requested_duration_seconds=duration,
                 database_path=database_path,
-                warmup_generation=warmup_generation,
-                warmup_generation_close=warmup_generation_close,
+                initial_candle_history=initial_candle_history,
             )
             _write_json_atomically(startup_failure_path, startup_failure)
             raise RuntimeError(
@@ -693,15 +723,10 @@ def launch_local_engineering_paper(
             ) from exc
     finally:
         stop_event.set()
-        warmup_stop_event.set()
-        if warmup_generation_close is None:
-            try:
-                _close_failed_warmup_records(
-                    warmup_records,
-                    stop_event=warmup_stop_event,
-                )
-            except Exception:
-                pass
+        if active_records_iterator is not None:
+            close = getattr(active_records_iterator, "close", None)
+            if callable(close):
+                close()
 
     if (
         runtime is None
@@ -710,7 +735,7 @@ def launch_local_engineering_paper(
         or profile is None
         or context is None
         or capital_policy is None
-        or warmup_generation is None
+        or initial_candle_history is None
         or active_generation_identity is None
         or database_path is None
         or evidence_path is None
@@ -725,9 +750,12 @@ def launch_local_engineering_paper(
         profile=profile,
         context=context,
         market_data_generation_identity=active_generation_identity,
-        warmup_generation=warmup_generation,
-        warmup_generation_close=warmup_generation_close,
-        initial_kline_records=initial_kline_records,
+        initial_candle_history=initial_candle_history,
+        live_generation=live_generation,
+        initial_live_kline=initial_live_kline,
+        pre_start_records_discarded=pre_start_records_discarded,
+        live_kline_handoff_seconds=live_kline_handoff_seconds,
+        startup_preparation_seconds=startup_preparation_seconds,
         execution_policy=plan.execution_policy,
         runner_result=runner_result,
         active_runtime_started_at=active_runtime_started_at,
@@ -736,9 +764,6 @@ def launch_local_engineering_paper(
         plan=plan,
         requested_duration_seconds=duration,
         failure=failure,
-        warmup_records_seen=warmup_records_seen,
-        warmup_non_kline_records_not_admitted=warmup_non_kline_records_not_admitted,
-        warmup_kline_records_discarded_after_plan=warmup_kline_records_discarded_after_plan,
     )
     _write_json_atomically(evidence_path, evidence)
     if runner_result is None:
@@ -815,157 +840,299 @@ def _market_data_config(
     )
 
 
-def _await_initial_generation_and_candles(
+def _fetch_initial_kline_history(
+    *,
+    symbol: str,
+    safety_collector: BinanceSafetySourceCollector,
+    adaptation_policy: AdaptationPolicy,
+    maximum_response_seconds: float,
+) -> _InitialKlineHistory:
+    """Fetch exact, closed public 1m candles without starting the market stream."""
+    if not isinstance(safety_collector, BinanceSafetySourceCollector):
+        raise TypeError("initial candle fetch requires validated Binance server-time evidence")
+    if not isinstance(adaptation_policy, AdaptationPolicy):
+        raise TypeError("initial candle fetch requires the canonical adaptation policy")
+    if not math.isfinite(maximum_response_seconds) or maximum_response_seconds <= 0:
+        raise ValueError("initial candle response deadline must be positive")
+    if symbol != PAPER_SYMBOL:
+        raise ValueError("initial candle fetch symbol differs from the fixed Paper preset")
+
+    server_time_evidence = safety_collector.collect_server_time()
+    request_started_at = _utc_now()
+    if not server_time_evidence.is_fresh_at(request_started_at, policy=safety_collector.policy):
+        raise BinancePublicProtocolError("server-time evidence expired before candle fetch")
+    endpoint = f"{BINANCE_PUBLIC_REST_ENDPOINT}/api/v3/klines"
+    query = urllib.parse.urlencode(
+        {"symbol": symbol, "interval": "1m", "limit": ADAPTATION_CANDLE_COUNT + 1}
+    )
+    request_url = f"{endpoint}?{query}"
+    request = urllib.request.Request(
+        request_url,
+        method="GET",
+        headers={"Accept": "application/json"},
+    )
+    started_monotonic = time.monotonic()
+    try:
+        opener = urllib.request.build_opener(_RejectBinancePublicRestRedirect("klines"))
+        with opener.open(request, timeout=maximum_response_seconds) as response:
+            body = response.read(MAX_INITIAL_KLINE_RESPONSE_BYTES + 1)
+            response_url = response.geturl()
+            status_code = int(response.status)
+    except urllib.error.HTTPError as exc:
+        raise BinancePublicTransportError(
+            f"public Binance kline endpoint returned HTTP {exc.code}", status_code=exc.code
+        ) from exc
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        ConnectionError,
+        OSError,
+    ) as exc:
+        raise BinancePublicTransportError("public Binance kline request failed") from exc
+    response_received_at = _utc_now()
+    request_duration_seconds = time.monotonic() - started_monotonic
+    parsed_url = urllib.parse.urlsplit(response_url)
+    expected_url = urllib.parse.urlsplit(request_url)
+    if (
+        parsed_url.scheme != "https"
+        or parsed_url.netloc.lower() != "data-api.binance.vision"
+        or parsed_url.path != "/api/v3/klines"
+        or parsed_url.query != expected_url.query
+        or parsed_url.fragment
+    ):
+        raise BinancePublicTransportError(
+            "public Binance kline endpoint escaped the fixed market-data route"
+        )
+    response = BinanceHttpResponse(status_code, {}, body)
+    return _parse_initial_kline_history(
+        response=response,
+        symbol=symbol,
+        request_started_at=request_started_at,
+        response_received_at=response_received_at,
+        request_duration_seconds=request_duration_seconds,
+        server_time_evidence=server_time_evidence,
+        adaptation_policy=adaptation_policy,
+        safety_policy=safety_collector.policy,
+        maximum_response_seconds=maximum_response_seconds,
+    )
+
+
+def _parse_initial_kline_history(
+    *,
+    response: BinanceHttpResponse,
+    symbol: str,
+    request_started_at: DomainTime,
+    response_received_at: DomainTime,
+    request_duration_seconds: float,
+    server_time_evidence: BinanceServerTimeEvidenceV1,
+    adaptation_policy: AdaptationPolicy,
+    safety_policy: BinanceSafetySourcePolicyV1,
+    maximum_response_seconds: float,
+) -> _InitialKlineHistory:
+    if response.status_code != 200:
+        raise BinancePublicTransportError(
+            f"public Binance kline endpoint returned HTTP {response.status_code}",
+            status_code=response.status_code,
+        )
+    if len(response.body) > MAX_INITIAL_KLINE_RESPONSE_BYTES:
+        raise BinancePublicProtocolError("public Binance kline response exceeded its byte limit")
+    if (
+        response_received_at.value < request_started_at.value
+        or request_duration_seconds < 0
+        or not math.isfinite(request_duration_seconds)
+        or request_duration_seconds > maximum_response_seconds
+    ):
+        raise BinancePublicProtocolError("public Binance kline response exceeded its deadline")
+    if not server_time_evidence.is_fresh_at(request_started_at, policy=safety_policy):
+        raise BinancePublicProtocolError("initial candle server-time evidence is stale")
+    if server_time_evidence.measured_clock_skew > safety_policy.max_clock_skew:
+        raise BinancePublicProtocolError(
+            "initial candle server-time evidence exceeds clock-skew policy"
+        )
+    try:
+        payload = response.body.decode("utf-8")
+        rows = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BinancePublicProtocolError(
+            "public Binance kline response is not valid UTF-8 JSON"
+        ) from exc
+    if not isinstance(rows, list) or len(rows) < ADAPTATION_CANDLE_COUNT:
+        raise BinancePublicProtocolError("public Binance returned too few initial Kline rows")
+
+    server_time = server_time_evidence.server_time.value
+    server_epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    server_delta = server_time - server_epoch
+    server_time_ms = (
+        server_delta.days * 86_400_000
+        + server_delta.seconds * 1000
+        + server_delta.microseconds // 1000
+    )
+    parsed_rows: list[tuple[list[object], str, str]] = []
+    previous_open_time: int | None = None
+    for row in rows:
+        if (
+            not isinstance(row, list)
+            or len(row) != 12
+            or type(row[0]) is not int
+            or type(row[6]) is not int
+            or type(row[8]) is not int
+            or any(type(value) is not str for value in (*row[1:6], row[7], *row[9:12]))
+        ):
+            raise BinancePublicProtocolError("public Binance Kline row has an invalid shape")
+        open_time_ms, close_time_ms = row[0], row[6]
+        if (
+            open_time_ms <= 0
+            or open_time_ms % 60_000 != 0
+            or close_time_ms != open_time_ms + 59_999
+            or (previous_open_time is not None and open_time_ms <= previous_open_time)
+        ):
+            raise BinancePublicProtocolError("public Binance Kline rows are unordered or malformed")
+        previous_open_time = open_time_ms
+        row_payload = json.dumps(row, separators=(",", ":"), ensure_ascii=False)
+        row_hash = hashlib.sha256(row_payload.encode("utf-8")).hexdigest()
+        parsed_rows.append((row, row_payload, row_hash))
+
+    closed_rows = [item for item in parsed_rows if item[0][6] < server_time_ms]
+    if len(closed_rows) < ADAPTATION_CANDLE_COUNT:
+        raise BinancePublicProtocolError(
+            "public Binance history has fewer than five closed candles"
+        )
+    selected_rows = closed_rows[-ADAPTATION_CANDLE_COUNT:]
+    selected_open_times = tuple(item[0][0] for item in selected_rows)
+    if any(
+        right - left != 60_000 for left, right in zip(selected_open_times, selected_open_times[1:])
+    ):
+        raise BinancePublicProtocolError("public Binance closed candle history contains a gap")
+    latest_close_age_seconds = (server_time_ms - selected_rows[-1][0][6] - 1) / 1000
+    if (
+        latest_close_age_seconds < 0
+        or latest_close_age_seconds > adaptation_policy.maximum_observation_age.total_seconds()
+    ):
+        raise BinancePublicProtocolError(
+            "latest closed Binance candle exceeds adaptation freshness"
+        )
+
+    candles = tuple(
+        MarketKline(
+            schema_version="market-kline/v1",
+            source_event_key=(f"binance-spot:{symbol}:kline:1m:{row[0]}"),
+            source_sequence=row[0],
+            symbol=symbol,
+            interval="1m",
+            open_time_ms=row[0],
+            close_time_ms=row[6],
+            event_time=DomainTime(server_epoch + timedelta(milliseconds=row[6])),
+            received_time=response_received_at,
+            open=row[1],
+            high=row[2],
+            low=row[3],
+            close=row[4],
+            volume=row[5],
+        )
+        for row, _, _ in selected_rows
+    )
+    endpoint = f"{BINANCE_PUBLIC_REST_ENDPOINT}/api/v3/klines"
+    response_hash = hashlib.sha256(response.body).hexdigest()
+    source_identity = content_identity(
+        "engineering-paper-rest-kline-history/v1",
+        {
+            "endpoint": endpoint,
+            "symbol": symbol,
+            "interval": "1m",
+            "response_payload_sha256": response_hash,
+            "server_time_evidence_identity": server_time_evidence.identity,
+            "selected_sequences": tuple(candle.source_sequence for candle in candles),
+        },
+    )
+    return _InitialKlineHistory(
+        source_identity=source_identity,
+        endpoint=endpoint,
+        symbol=symbol,
+        interval="1m",
+        request_started_at=request_started_at,
+        response_received_at=response_received_at,
+        request_duration_seconds=request_duration_seconds,
+        server_time_evidence=server_time_evidence,
+        response_payload=payload,
+        response_payload_sha256=response_hash,
+        candles=candles,
+        row_payloads=tuple(item[1] for item in selected_rows),
+        row_payload_sha256=tuple(item[2] for item in selected_rows),
+    )
+
+
+def _await_live_kline_handoff(
     records: Iterator[object],
     *,
+    expected_generation_identity: str,
+    expected_sequence: int,
     stop_event: threading.Event,
-) -> tuple[MarketDataGeneration, tuple[BinancePublicMarketEvent, ...], int, int]:
+) -> tuple[MarketDataGeneration, BinancePublicMarketEvent, Iterator[object], int, float]:
+    """Require the first live closed Kline to immediately follow the REST history."""
     started = time.monotonic()
-    generation: MarketDataGeneration | None = None
-    candle_records: list[BinancePublicMarketEvent] = []
-    last_sequence: int | None = None
-    warmup_records_seen = 0
-    warmup_non_kline_records_not_admitted = 0
-    for _ in range(MAX_WARMUP_RECORDS):
+    iterator = iter(records)
+    try:
+        first_record = next(iterator)
+    except StopIteration as exc:
+        raise RuntimeError("Binance connector ended before live generation startup") from exc
+    if not isinstance(first_record, BinanceGenerationStarted):
+        raise RuntimeError("Binance connector did not begin with generation evidence")
+    generation = first_record.generation
+    if (
+        generation.source_name != "binance-public"
+        or generation.ended_at is not None
+        or generation.source_identity != expected_generation_identity
+        or f"{PAPER_SYMBOL.lower()}@kline_1m" not in generation.subscriptions
+    ):
+        raise ValueError("active generation does not match the REST-to-WebSocket handoff")
+
+    skipped_records = 0
+    for _ in range(MAX_RUN_RECORDS):
         if stop_event.is_set():
-            raise RuntimeError("operator stopped Paper startup warmup")
-        if time.monotonic() - started > MAX_WARMUP_SECONDS:
+            raise RuntimeError("operator stopped before REST-to-WebSocket Kline continuity")
+        if time.monotonic() - started > MAX_LIVE_KLINE_HANDOFF_SECONDS:
             raise TimeoutError(
-                "five contiguous Binance one-minute candles did not arrive in 10 minutes"
+                "next contiguous live Binance Kline did not arrive within 90 seconds"
             )
         try:
-            record = next(records)
+            record = next(iterator)
         except StopIteration as exc:
-            raise RuntimeError("Binance public connector ended during startup warmup") from exc
+            raise RuntimeError("Binance connector ended before the contiguous live Kline") from exc
         if isinstance(record, BinanceConnectorIncident):
             raise RuntimeError(
-                f"Binance connector incident during startup: {record.incident.kind}: "
+                f"Binance connector incident before Paper start: {record.incident.kind}: "
                 f"{record.incident.detail} (generation={record.generation_identity})"
             )
-        if isinstance(record, BinanceGenerationStarted):
-            if generation is not None:
-                raise RuntimeError("startup warmup observed more than one generation")
-            generation = record.generation
-            if generation.source_name != "binance-public" or generation.ended_at is not None:
-                raise ValueError("startup generation is not an open Binance public generation")
-            continue
-        if generation is None:
-            raise RuntimeError("Binance source record arrived before the initial generation")
         if isinstance(record, BinanceGenerationClosed):
-            raise RuntimeError("Binance public generation closed during startup warmup")
-        record_generation_identity = _warmup_record_generation_identity(record)
+            raise RuntimeError("Binance generation closed before REST-to-WebSocket continuity")
+        if isinstance(record, BinanceGenerationStarted):
+            raise RuntimeError("Binance connector changed generation before Paper start")
+        record_generation_identity = _record_generation_identity(record)
         if (
             record_generation_identity is not None
             and record_generation_identity != generation.source_identity
         ):
-            raise ValueError("startup source record is not bound to the initial generation")
-        warmup_records_seen += 1
-        if isinstance(record, BinancePublicMarketEvent):
-            if record.closed_kline is None:
-                warmup_non_kline_records_not_admitted += 1
-                continue
-        elif isinstance(
-            record,
-            (
-                BinanceDepthSnapshotRecord,
-                BinanceAggregateTradeObservationRecord,
-                BinanceDepthDerivedBBOObservationRecord,
-            ),
-        ):
-            warmup_non_kline_records_not_admitted += 1
-            continue
-        else:
-            raise TypeError("startup connector emitted an unsupported record type")
-        candle = record.closed_kline
-        if candle.symbol != PAPER_SYMBOL or candle.interval != "1m":
-            continue
-        if last_sequence is not None and candle.candle_bar.sequence != last_sequence + 1:
-            candle_records.clear()
-        candle_records.append(record)
-        candle_records[:] = candle_records[-ADAPTATION_CANDLE_COUNT:]
-        last_sequence = candle.candle_bar.sequence
-        if generation is not None and len(candle_records) == ADAPTATION_CANDLE_COUNT:
-            return (
-                generation,
-                tuple(candle_records),
-                warmup_records_seen,
-                warmup_non_kline_records_not_admitted,
-            )
-    raise RuntimeError("startup warmup exceeded its bounded record limit")
-
-
-def _finish_warmup_generation(
-    records: Iterator[object],
-    *,
-    expected_generation: MarketDataGeneration | None,
-    stop_event: threading.Event,
-) -> tuple[BinanceGenerationClosed, int, int, int]:
-    """Stop and drain the pre-run feed before slow runtime initialization begins."""
-    stop_event.set()
-    records_seen = 0
-    kline_records_discarded = 0
-    non_kline_records_not_admitted = 0
-    for _ in range(MAX_WARMUP_RECORDS):
-        try:
-            record = next(records)
-        except StopIteration:
-            break
-        if isinstance(record, BinanceConnectorIncident):
-            raise RuntimeError(
-                f"Binance connector incident while closing warmup: {record.incident.kind}: "
-                f"{record.incident.detail}"
-            )
-        if isinstance(record, BinanceGenerationClosed):
-            if expected_generation is not None and (
-                record.generation.source_identity != expected_generation.source_identity
-            ):
-                raise ValueError("warmup close record belongs to a different generation")
-            if record.generation.closure_reason != "STOP_REQUESTED":
-                raise RuntimeError(
-                    "warmup generation did not close on the requested boundary: "
-                    f"{record.generation.closure_reason}"
-                )
-            if record.quality is not CaptureQuality.HEALTHY:
-                raise RuntimeError(
-                    "warmup generation closed without healthy capture quality: "
-                    f"{record.quality.value}"
-                )
-            return (
-                record,
-                records_seen,
-                kline_records_discarded,
-                non_kline_records_not_admitted,
-            )
-        if isinstance(record, BinanceGenerationStarted):
-            raise RuntimeError("warmup source started a second generation before handoff")
-        if expected_generation is not None:
-            record_generation_identity = _warmup_record_generation_identity(record)
-            if (
-                record_generation_identity is not None
-                and record_generation_identity != expected_generation.source_identity
-            ):
-                raise ValueError("warmup buffered record belongs to a different generation")
-        records_seen += 1
+            raise ValueError("pre-start market record belongs to a different generation")
         if isinstance(record, BinancePublicMarketEvent) and record.closed_kline is not None:
-            kline_records_discarded += 1
-        else:
-            non_kline_records_not_admitted += 1
-    raise RuntimeError("warmup generation did not close cleanly within its record bound")
+            candle = record.closed_kline
+            if candle.symbol != PAPER_SYMBOL or candle.interval != "1m":
+                raise ValueError("live handoff Kline differs from the fixed Paper market")
+            if candle.source_sequence != expected_sequence:
+                raise ValueError(
+                    "REST-to-WebSocket Kline sequence is not contiguous: "
+                    f"expected={expected_sequence}, observed={candle.source_sequence}"
+                )
+            return generation, record, iterator, skipped_records, time.monotonic() - started
+        skipped_records += 1
+    raise RuntimeError("live Kline handoff exceeded the bounded record limit")
 
 
-def _close_failed_warmup_records(
-    records: Iterator[object],
-    *,
-    stop_event: threading.Event,
-) -> None:
-    """Cancel an errored connector without draining more buffered market events."""
-    stop_event.set()
-    close = getattr(records, "close", None)
-    if callable(close):
-        close()
+def _prepend_record(first: object, records: Iterator[object]) -> Iterator[object]:
+    yield first
+    yield from records
 
 
-def _warmup_record_generation_identity(record: object) -> str | None:
+def _record_generation_identity(record: object) -> str | None:
     if isinstance(
         record,
         (BinanceAggregateTradeObservationRecord, BinanceDepthDerivedBBOObservationRecord),
@@ -1127,9 +1294,12 @@ def _collect_run_evidence(
     profile: EngineeringPaperProfile,
     context: EngineeringPaperRunContext,
     market_data_generation_identity: str,
-    warmup_generation: MarketDataGeneration,
-    warmup_generation_close: BinanceGenerationClosed | None,
-    initial_kline_records: tuple[BinancePublicMarketEvent, ...],
+    initial_candle_history: _InitialKlineHistory,
+    live_generation: MarketDataGeneration | None,
+    initial_live_kline: BinancePublicMarketEvent | None,
+    pre_start_records_discarded: int,
+    live_kline_handoff_seconds: float | None,
+    startup_preparation_seconds: float | None,
     execution_policy: EngineeringPaperExecutionPolicy,
     runner_result: BinanceRunnerResult | None,
     active_runtime_started_at: DomainTime | None,
@@ -1138,9 +1308,6 @@ def _collect_run_evidence(
     plan: EngineeringPaperShakedownPlan,
     requested_duration_seconds: int,
     failure: str | None,
-    warmup_records_seen: int,
-    warmup_non_kline_records_not_admitted: int,
-    warmup_kline_records_discarded_after_plan: int,
 ) -> dict[str, object]:
     allocation_before_recovery = runtime.allocation_projection()
     projection = runtime.projection()
@@ -1188,17 +1355,8 @@ def _collect_run_evidence(
     generation_matches_context = observed_generation_identity == market_data_generation_identity
     paper_dispatches = runner_result.paper_dispatches if runner_result is not None else None
     measured_runtime_seconds = active_runtime_seconds
-    startup_warmup_seconds = (
-        max(
-            0.0,
-            (
-                warmup_generation_close.generation.ended_at.value
-                - warmup_generation.started_at.value
-            ).total_seconds(),
-        )
-        if warmup_generation_close is not None
-        and warmup_generation_close.generation.ended_at is not None
-        else None
+    startup_warmup_seconds = initial_candle_history.request_duration_seconds + (
+        live_kline_handoff_seconds or 0.0
     )
     integrity = bool(paper_after["integrity_passed"])
     recovery_ok = (
@@ -1223,7 +1381,7 @@ def _collect_run_evidence(
     )
     run_state = "BOUNDED_PAPER_RUN_COMPLETED" if bounded_completion else "PAPER_RUN_REQUIRES_REVIEW"
     return {
-        "schema_version": "engineering-paper-shakedown-report/v1",
+        "schema_version": "engineering-paper-shakedown-report/v2",
         "run_state": run_state,
         "profile_kind": "ENGINEERING_PAPER",
         "evidence_authority": "NON_QUALIFYING",
@@ -1328,64 +1486,32 @@ def _collect_run_evidence(
                 "ticket108-aggregate-endpoint-comparison-2026-12-07.json"
             ),
             "subscriptions": list(
-                observed_generation.subscriptions
-                if observed_generation is not None
+                live_generation.subscriptions
+                if live_generation is not None
                 else _market_data_config(plan.market_policy).stream_names
             ),
-            "warmup_generation": {
-                "identity": warmup_generation.source_identity,
-                "started_at": warmup_generation.started_at.value.isoformat(),
-                "closure_reason": (
-                    warmup_generation_close.generation.closure_reason
-                    if warmup_generation_close is not None
+            "initial_kline_history": _initial_kline_history_evidence(initial_candle_history),
+            "live_kline_handoff": {
+                "expected_next_sequence": initial_candle_history.latest_sequence + 60_000,
+                "observed_sequence": (
+                    initial_live_kline.closed_kline.source_sequence
+                    if initial_live_kline is not None
+                    and initial_live_kline.closed_kline is not None
                     else None
                 ),
-                "ended_at": (
-                    warmup_generation_close.generation.ended_at.value.isoformat()
-                    if warmup_generation_close is not None
-                    and warmup_generation_close.generation.ended_at is not None
-                    else None
+                "generation_identity": (
+                    live_generation.source_identity if live_generation is not None else None
                 ),
-                "quality": (
-                    warmup_generation_close.quality.value
-                    if warmup_generation_close is not None
-                    else None
+                "gap_free": (
+                    initial_live_kline is not None
+                    and initial_live_kline.closed_kline is not None
+                    and initial_live_kline.closed_kline.source_sequence
+                    == initial_candle_history.latest_sequence + 60_000
                 ),
-                "depth_decision": (
-                    warmup_generation_close.depth_decision.value
-                    if warmup_generation_close is not None
-                    else None
-                ),
-                "metrics": (
-                    asdict(warmup_generation_close.metrics)
-                    if warmup_generation_close is not None
-                    else None
-                ),
+                "wait_seconds": live_kline_handoff_seconds,
+                "pre_start_records_discarded": pre_start_records_discarded,
             },
-            "initial_adaptation_candles": [
-                {
-                    "generation_identity": record.generation_identity,
-                    "source_event_key": record.source_event_key,
-                    "source_sequence_scope": record.source_sequence_scope,
-                    "source_sequence": record.source_sequence,
-                    "event_time": record.closed_kline.event_time.value.isoformat(),
-                    "received_time": record.closed_kline.received_time.value.isoformat(),
-                    "source_payload_sha256": record.source_payload_sha256,
-                    "source_payload": record.source_payload,
-                }
-                for record in initial_kline_records
-                if record.closed_kline is not None
-            ],
-            "warmup_records_seen_before_runtime": warmup_records_seen,
-            "warmup_non_kline_records_not_admitted": (warmup_non_kline_records_not_admitted),
-            "warmup_kline_records_discarded_after_plan": (
-                warmup_kline_records_discarded_after_plan
-            ),
-            "warmup_scope": (
-                "a separate pre-run public generation supplies the five exact closed Klines "
-                "for the initial adaptation observation, then closes before runtime setup; "
-                "the active Paper run opens a fresh generation after runtime setup"
-            ),
+            "startup_market_data_preparation_seconds": startup_warmup_seconds,
             "source_limitation": (
                 "REST-observed aggregate trades and sequence-validated bounded depth; "
                 "not proof of complete raw-trade delivery"
@@ -1430,7 +1556,9 @@ def _collect_run_evidence(
         },
         "operation": {
             "requested_duration_seconds": requested_duration_seconds,
-            "startup_warmup_duration_seconds": startup_warmup_seconds,
+            "startup_market_data_preparation_seconds": startup_warmup_seconds,
+            "startup_preparation_duration_seconds": startup_preparation_seconds,
+            "live_kline_handoff_max_seconds": MAX_LIVE_KLINE_HANDOFF_SECONDS,
             "active_runtime_started_at": (
                 active_runtime_started_at.value.isoformat()
                 if active_runtime_started_at is not None
@@ -1448,8 +1576,6 @@ def _collect_run_evidence(
             ),
             "maximum_duration_seconds": MAX_SHAKEDOWN_SECONDS,
             "maximum_runtime_records": MAX_RUN_RECORDS,
-            "maximum_warmup_seconds": MAX_WARMUP_SECONDS,
-            "maximum_warmup_records": MAX_WARMUP_RECORDS,
             "maximum_reconnects": 0,
             "safety_source_refresh_interval_seconds": 30,
             "runner_stop_reason": runner_result.stop_reason if runner_result else None,
@@ -1478,6 +1604,50 @@ def _collect_run_evidence(
     }
 
 
+def _initial_kline_history_evidence(history: _InitialKlineHistory) -> dict[str, object]:
+    return {
+        "source_identity": history.source_identity,
+        "endpoint": history.endpoint,
+        "symbol": history.symbol,
+        "interval": history.interval,
+        "request_started_at": history.request_started_at.value.isoformat(),
+        "response_received_at": history.response_received_at.value.isoformat(),
+        "request_duration_seconds": history.request_duration_seconds,
+        "response_payload_sha256": history.response_payload_sha256,
+        "response_payload": history.response_payload,
+        "server_time_evidence": {
+            "identity": history.server_time_evidence.identity,
+            "endpoint": history.server_time_evidence.endpoint,
+            "received_at": history.server_time_evidence.received_at.value.isoformat(),
+            "server_time": history.server_time_evidence.server_time.value.isoformat(),
+            "measured_clock_skew_seconds": (
+                history.server_time_evidence.measured_clock_skew.total_seconds()
+            ),
+            "payload_sha256": history.server_time_evidence.payload_sha256,
+            "raw_payload": history.server_time_evidence.raw_payload.decode("utf-8"),
+        },
+        "selected_candles": [
+            {
+                "source_event_key": candle.source_event_key,
+                "source_sequence_scope": f"{history.symbol.lower()}@kline_1m:REST",
+                "source_sequence": candle.source_sequence,
+                "open_time_ms": candle.open_time_ms,
+                "close_time_ms": candle.close_time_ms,
+                "event_time": candle.event_time.value.isoformat(),
+                "received_time": candle.received_time.value.isoformat(),
+                "source_row_payload_sha256": row_hash,
+                "source_row_payload": row_payload,
+            }
+            for candle, row_payload, row_hash in zip(
+                history.candles,
+                history.row_payloads,
+                history.row_payload_sha256,
+                strict=True,
+            )
+        ],
+    }
+
+
 def _startup_failure_report(
     *,
     attempt_identity: str,
@@ -1493,12 +1663,11 @@ def _startup_failure_report(
     connector_config: BinancePublicMarketDataConfig,
     requested_duration_seconds: int,
     database_path: Path | None,
-    warmup_generation: MarketDataGeneration | None,
-    warmup_generation_close: BinanceGenerationClosed | None,
+    initial_candle_history: _InitialKlineHistory | None,
 ) -> dict[str, object]:
     """Preserve a failed pre-runtime attempt without implying any Paper effects."""
     return {
-        "schema_version": "engineering-paper-startup-failure/v1",
+        "schema_version": "engineering-paper-startup-failure/v2",
         "run_state": "STARTUP_ABORTED_BEFORE_RUNTIME",
         "launch_attempt_identity": attempt_identity,
         "started_at": started_at.value.isoformat(),
@@ -1537,25 +1706,16 @@ def _startup_failure_report(
                 "REST-observed aggregate trades and sequence-validated bounded depth; "
                 "not proof of complete raw-trade delivery"
             ),
-            "warmup_generation_identity": (
-                warmup_generation.source_identity if warmup_generation is not None else None
-            ),
-            "warmup_generation_close": (
-                {
-                    "generation_identity": (warmup_generation_close.generation.source_identity),
-                    "closure_reason": warmup_generation_close.generation.closure_reason,
-                    "quality": warmup_generation_close.quality.value,
-                    "metrics": asdict(warmup_generation_close.metrics),
-                }
-                if warmup_generation_close is not None
+            "initial_kline_history": (
+                _initial_kline_history_evidence(initial_candle_history)
+                if initial_candle_history is not None
                 else None
             ),
         },
         "operation": {
             "requested_duration_seconds": requested_duration_seconds,
             "maximum_runtime_records": MAX_RUN_RECORDS,
-            "maximum_warmup_seconds": MAX_WARMUP_SECONDS,
-            "maximum_warmup_records": MAX_WARMUP_RECORDS,
+            "maximum_live_kline_handoff_seconds": MAX_LIVE_KLINE_HANDOFF_SECONDS,
             "maximum_reconnects": 0,
             "runtime_initialized": False,
             "operator_start_confirmed": operator_start_confirmed,

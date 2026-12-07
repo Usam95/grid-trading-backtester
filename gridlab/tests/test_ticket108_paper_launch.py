@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -15,16 +16,14 @@ from gridlab.canonical.candle_simulation import CandleBar
 from gridlab.canonical._identity import content_identity
 from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
 from gridlab.runtime.paper_launch import (
+    MAX_LIVE_KLINE_HANDOFF_SECONDS,
     MAX_RUN_RECORDS,
-    MAX_WARMUP_RECORDS,
-    MAX_WARMUP_SECONDS,
     SHAKEDOWN_CAPITAL,
     SHAKEDOWN_FEE_RESERVE,
     _market_data_config,
     _market_policy,
-    _await_initial_generation_and_candles,
-    _close_failed_warmup_records,
-    _finish_warmup_generation,
+    _await_live_kline_handoff,
+    _parse_initial_kline_history,
     _runtime_seed,
     _safety_source_policy,
     _startup_failure_report,
@@ -36,14 +35,16 @@ from gridlab.runtime.paper_launch import (
     _runtime_ingress_progress,
 )
 from gridlab.runtime.binance_public import (
-    BinanceCaptureMetrics,
-    BinanceGenerationClosed,
+    BINANCE_PUBLIC_REST_ENDPOINT,
+    BinanceHttpResponse,
     BinanceGenerationStarted,
     BinancePublicMarketDataConfig,
+    BinancePublicProtocolError,
     BinanceSourceTimeError,
     normalize_binance_public_message,
 )
-from gridlab.runtime.market_data import CaptureQuality, DepthDecision, MarketDataGeneration
+from gridlab.runtime.binance_safety_source import BinanceServerTimeEvidenceV1
+from gridlab.runtime.market_data import MarketDataGeneration
 
 
 UTC = timezone.utc
@@ -267,212 +268,148 @@ def test_initial_epoch_accepts_the_connectors_transport_generation_identity():
     assert activation.epoch is not None
 
 
-def test_startup_warmup_uses_generation_from_kline_event_record():
-    generation_identity = "binance-spot-public:BTCUSDT:fixture-generation"
-    generation = MarketDataGeneration(
+def _binance_server_time_evidence(server_time: datetime) -> BinanceServerTimeEvidenceV1:
+    started_at = DomainTime(server_time - timedelta(seconds=1))
+    received_at = DomainTime(server_time - timedelta(milliseconds=800))
+    server_time_domain = DomainTime(server_time)
+    raw_payload = json.dumps(
+        {"serverTime": int(server_time.timestamp() * 1000)}, separators=(",", ":")
+    ).encode("utf-8")
+    return BinanceServerTimeEvidenceV1(
+        policy_identity=_safety_source_policy().identity,
+        endpoint="https://api.binance.com/api/v3/time",
+        request_started_at=started_at,
+        received_at=received_at,
+        server_time=server_time_domain,
+        raw_payload=raw_payload,
+        payload_sha256=hashlib.sha256(raw_payload).hexdigest(),
+    )
+
+
+def _rest_kline_row(open_time: datetime) -> list[object]:
+    open_time_ms = int(open_time.timestamp() * 1000)
+    return [
+        open_time_ms,
+        "100.0100",
+        "100.0200",
+        "99.9900",
+        "100.0000",
+        "0.2500",
+        open_time_ms + 59_999,
+        "25.0000",
+        1,
+        "0.1250",
+        "12.5000",
+        "0",
+    ]
+
+
+def _history_response(rows: list[list[object]], *, server_time: datetime = AT):
+    server_evidence = _binance_server_time_evidence(server_time)
+    request_started = DomainTime(server_time + timedelta(milliseconds=100))
+    response_received = DomainTime(server_time + timedelta(milliseconds=250))
+    response_payload = json.dumps(rows, separators=(",", ":")).encode("utf-8")
+    return _parse_initial_kline_history(
+        response=BinanceHttpResponse(200, {}, response_payload),
+        symbol="BTCUSDT",
+        request_started_at=request_started,
+        response_received_at=response_received,
+        request_duration_seconds=0.15,
+        server_time_evidence=server_evidence,
+        adaptation_policy=engineering_paper_shakedown_adaptation_policy(),
+        safety_policy=_safety_source_policy(),
+        maximum_response_seconds=3.0,
+    )
+
+
+def test_rest_initial_history_uses_exact_recent_closed_candles():
+    rows = [_rest_kline_row(AT - timedelta(minutes=5 - minute)) for minute in range(6)]
+
+    history = _history_response(rows)
+
+    assert history.endpoint == f"{BINANCE_PUBLIC_REST_ENDPOINT}/api/v3/klines"
+    assert history.source_identity.startswith("sha256:")
+    assert len(history.candles) == 5
+    assert history.candles[-1].open_time_ms == int((AT - timedelta(minutes=1)).timestamp() * 1000)
+    assert history.candles[-1].close == "100.0000"
+    assert (
+        history.row_payload_sha256[-1]
+        == hashlib.sha256(history.row_payloads[-1].encode("utf-8")).hexdigest()
+    )
+
+
+def test_rest_initial_history_rejects_a_gap_in_the_selected_closed_candles():
+    row_minutes = (0, 1, 3, 4, 5, 6)
+    rows = [_rest_kline_row(AT - timedelta(minutes=5 - minute)) for minute in row_minutes]
+
+    with pytest.raises(BinancePublicProtocolError, match="contains a gap"):
+        _history_response(rows, server_time=AT + timedelta(minutes=2))
+
+
+def test_rest_initial_history_rejects_stale_closed_candles():
+    rows = [_rest_kline_row(AT - timedelta(minutes=5 - minute)) for minute in range(6)]
+
+    with pytest.raises(BinancePublicProtocolError, match="exceeds adaptation freshness"):
+        _history_response(rows, server_time=AT + timedelta(minutes=10))
+
+
+def _live_generation(generation_identity: str) -> MarketDataGeneration:
+    return MarketDataGeneration(
         schema_version="market-data-generation/v1",
         source_name="binance-public",
         endpoint="wss://data-stream.binance.vision",
-        subscriptions=("btcusdt@kline_1m",),
+        subscriptions=("btcusdt@bookTicker", "btcusdt@depth@100ms", "btcusdt@kline_1m"),
         source_identity=generation_identity,
         predecessor_identity=None,
         continuity="new",
         closure_reason=None,
-        started_at=DomainTime(AT - timedelta(minutes=6)),
+        started_at=DomainTime(AT - timedelta(minutes=1)),
         ended_at=None,
     )
-    records = [BinanceGenerationStarted(generation), _book_ticker_event(generation_identity)]
-    records.extend(
-        _closed_kline_event(
-            datetime(2026, 12, 7, 12, minute, tzinfo=UTC),
-            generation_identity,
-        )
-        for minute in range(0, 5)
-    )
 
-    actual_generation, candles, warmup_records_seen, ignored_non_kline_records = (
-        _await_initial_generation_and_candles(
-            iter(records),
-            stop_event=threading.Event(),
-        )
+
+def test_live_handoff_requires_and_returns_the_next_contiguous_kline():
+    generation_identity = "binance-spot-public:BTCUSDT:active-fixture"
+    generation = _live_generation(generation_identity)
+    next_open = AT
+    first_kline = _closed_kline_event(next_open, generation_identity)
+
+    actual_generation, actual_kline, remaining, skipped, _elapsed = _await_live_kline_handoff(
+        iter(
+            (
+                BinanceGenerationStarted(generation),
+                _book_ticker_event(generation_identity),
+                first_kline,
+            )
+        ),
+        expected_generation_identity=generation_identity,
+        expected_sequence=int(next_open.timestamp() * 1000),
+        stop_event=threading.Event(),
     )
 
     assert actual_generation == generation
-    assert len(candles) == 5
-    assert all(record.generation_identity == generation_identity for record in candles)
-    assert warmup_records_seen == 6
-    assert ignored_non_kline_records == 1
+    assert actual_kline == first_kline
+    assert skipped == 1
+    with pytest.raises(StopIteration):
+        next(remaining)
 
 
-def test_startup_warmup_rejects_a_kline_from_a_different_generation():
-    generation_identity = "binance-spot-public:BTCUSDT:fixture-generation"
-    generation = MarketDataGeneration(
-        schema_version="market-data-generation/v1",
-        source_name="binance-public",
-        endpoint="wss://data-stream.binance.vision",
-        subscriptions=("btcusdt@kline_1m",),
-        source_identity=generation_identity,
-        predecessor_identity=None,
-        continuity="new",
-        closure_reason=None,
-        started_at=DomainTime(AT - timedelta(minutes=6)),
-        ended_at=None,
-    )
+def test_live_handoff_fails_closed_when_the_first_kline_skips_a_minute():
+    generation_identity = "binance-spot-public:BTCUSDT:active-fixture"
+    generation = _live_generation(generation_identity)
 
-    with pytest.raises(
-        ValueError, match="startup source record is not bound to the initial generation"
-    ):
-        _await_initial_generation_and_candles(
+    with pytest.raises(ValueError, match="sequence is not contiguous"):
+        _await_live_kline_handoff(
             iter(
                 (
                     BinanceGenerationStarted(generation),
-                    _closed_kline_event(
-                        datetime(2026, 12, 7, 12, 0, tzinfo=UTC),
-                        "binance-spot-public:BTCUSDT:other-generation",
-                    ),
+                    _closed_kline_event(AT + timedelta(minutes=1), generation_identity),
                 )
             ),
+            expected_generation_identity=generation_identity,
+            expected_sequence=int(AT.timestamp() * 1000),
             stop_event=threading.Event(),
         )
-
-
-def test_warmup_connector_is_stopped_and_closed_before_runtime_setup():
-    generation = MarketDataGeneration(
-        schema_version="market-data-generation/v1",
-        source_name="binance-public",
-        endpoint="wss://data-stream.binance.vision",
-        subscriptions=("btcusdt@kline_1m",),
-        source_identity="binance-spot-public:BTCUSDT:warmup-generation",
-        predecessor_identity=None,
-        continuity="new",
-        closure_reason=None,
-        started_at=DomainTime(AT - timedelta(minutes=6)),
-        ended_at=None,
-    )
-    closed_generation = MarketDataGeneration(
-        schema_version=generation.schema_version,
-        source_name=generation.source_name,
-        endpoint=generation.endpoint,
-        subscriptions=generation.subscriptions,
-        source_identity=generation.source_identity,
-        predecessor_identity=None,
-        continuity="new",
-        closure_reason="STOP_REQUESTED",
-        started_at=generation.started_at,
-        ended_at=DomainTime(AT),
-    )
-    metrics = BinanceCaptureMetrics(
-        observed_frames=0,
-        retained_events=0,
-        deduplicated_events=0,
-        anomalies=0,
-        source_bytes_retained=0,
-        maximum_buffered_frames=0,
-        maximum_buffered_bytes=0,
-        maximum_queue_age_milliseconds=0,
-    )
-    closed = BinanceGenerationClosed(
-        generation=closed_generation,
-        depth_decision=DepthDecision.ACCEPT,
-        quality=CaptureQuality.HEALTHY,
-        metrics=metrics,
-    )
-    stop_event = threading.Event()
-
-    actual, records_seen, discarded_klines, unadmitted_non_klines = _finish_warmup_generation(
-        iter(
-            (
-                _book_ticker_event(generation.source_identity),
-                _closed_kline_event(
-                    datetime(2026, 12, 7, 12, 0, tzinfo=UTC),
-                    generation.source_identity,
-                ),
-                closed,
-            )
-        ),
-        expected_generation=generation,
-        stop_event=stop_event,
-    )
-
-    assert stop_event.is_set()
-    assert actual == closed
-    assert records_seen == 2
-    assert discarded_klines == 1
-    assert unadmitted_non_klines == 1
-
-    degraded = replace(closed, quality=CaptureQuality.DEGRADED)
-    with pytest.raises(RuntimeError, match="without healthy capture quality: DEGRADED"):
-        _finish_warmup_generation(
-            iter((degraded,)),
-            expected_generation=generation,
-            stop_event=threading.Event(),
-        )
-
-
-def test_warmup_generation_shutdown_fails_closed_without_its_close_record():
-    generation = MarketDataGeneration(
-        schema_version="market-data-generation/v1",
-        source_name="binance-public",
-        endpoint="wss://data-stream.binance.vision",
-        subscriptions=("btcusdt@kline_1m",),
-        source_identity="binance-spot-public:BTCUSDT:warmup-generation",
-        predecessor_identity=None,
-        continuity="new",
-        closure_reason=None,
-        started_at=DomainTime(AT - timedelta(minutes=6)),
-        ended_at=None,
-    )
-    stop_event = threading.Event()
-
-    with pytest.raises(RuntimeError, match="did not close cleanly"):
-        _finish_warmup_generation(
-            iter(()),
-            expected_generation=generation,
-            stop_event=stop_event,
-        )
-
-
-def test_warmup_handoff_rejects_a_buffered_event_from_another_generation():
-    generation = MarketDataGeneration(
-        schema_version="market-data-generation/v1",
-        source_name="binance-public",
-        endpoint="wss://data-stream.binance.vision",
-        subscriptions=("btcusdt@kline_1m",),
-        source_identity="binance-spot-public:BTCUSDT:warmup-generation",
-        predecessor_identity=None,
-        continuity="new",
-        closure_reason=None,
-        started_at=DomainTime(AT - timedelta(minutes=6)),
-        ended_at=None,
-    )
-    stop_event = threading.Event()
-
-    with pytest.raises(ValueError, match="buffered record belongs to a different generation"):
-        _finish_warmup_generation(
-            iter((_book_ticker_event("binance-spot-public:BTCUSDT:other-generation"),)),
-            expected_generation=generation,
-            stop_event=stop_event,
-        )
-
-
-def test_failed_warmup_closes_connector_without_draining_more_records():
-    closed = []
-
-    def records():
-        try:
-            yield "buffered-event"
-            raise AssertionError("failed warmup cleanup must not drain buffered records")
-        finally:
-            closed.append(True)
-
-    iterator = records()
-    assert next(iterator) == "buffered-event"
-    stop_event = threading.Event()
-
-    _close_failed_warmup_records(iterator, stop_event=stop_event)
-
-    assert stop_event.is_set()
-    assert closed == [True]
 
 
 def test_pre_runtime_failure_report_is_nonqualifying_and_records_zero_effects():
@@ -481,7 +418,7 @@ def test_pre_runtime_failure_report_is_nonqualifying_and_records_zero_effects():
         attempt_identity="sha256:attempt",
         started_at=DomainTime(AT),
         failed_at=DomainTime(AT + timedelta(seconds=1)),
-        failure_stage="public_warmup",
+        failure_stage="public_rest_kline_history",
         failure="AGGREGATE_RECONCILIATION_STALE: REST trade age exceeded limit",
         source_revision="a" * 40,
         source_identity="sha256:source",
@@ -491,8 +428,7 @@ def test_pre_runtime_failure_report_is_nonqualifying_and_records_zero_effects():
         connector_config=_market_data_config(policy),
         requested_duration_seconds=1800,
         database_path=None,
-        warmup_generation=None,
-        warmup_generation_close=None,
+        initial_candle_history=None,
     )
 
     assert report["run_state"] == "STARTUP_ABORTED_BEFORE_RUNTIME"
@@ -514,9 +450,8 @@ def test_shakedown_execution_policy_leaves_canonical_order_headroom():
     assert policy.initial_roles == ("BUY",)
 
 
-def test_shakedown_record_caps_cover_the_bounded_warmup_and_runtime():
-    assert MAX_WARMUP_SECONDS == 600
-    assert MAX_WARMUP_RECORDS == 150_000
+def test_shakedown_caps_bound_live_handoff_and_runtime_records():
+    assert MAX_LIVE_KLINE_HANDOFF_SECONDS == 90
     assert MAX_RUN_RECORDS == 500_000
 
 
@@ -653,7 +588,7 @@ def test_live_freshness_policies_share_the_validated_clock_skew_bound():
     assert "btcusdt@aggTrade" in connector_config.stream_names
     assert "btcusdt@depth@100ms" in connector_config.stream_names
     assert "btcusdt@kline_1m" in connector_config.stream_names
-    assert connector_config.max_buffered_frames == 8192
+    assert connector_config.max_buffered_frames == 1024
     assert connector_config.max_buffered_bytes == 2 * 1024 * 1024
     assert connector_config.max_snapshot_bytes == 2 * 1024 * 1024
 
