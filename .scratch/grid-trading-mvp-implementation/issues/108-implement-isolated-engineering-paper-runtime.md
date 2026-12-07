@@ -650,3 +650,26 @@ report and this ticket's `Answer`.
 - The one-millisecond boundary and confirmation-report regressions are covered
   by focused tests. Another bounded public warmup is required before runtime
   start and Paper evidence can be evaluated.
+
+### Keep the live market-frame queue bounded under measured load — 2026-12-07
+
+- The next launch attempt, at source revision `439d997`, ran for 56.1 seconds
+  before startup failed closed on `BACKPRESSURE_OVERFLOW`. The preserved report
+  is `analysis-reports/engineering-paper/reports/ticket108-paper-startup-a9ecc52d6a2aea17.json`.
+  The receiver observed 11,511 frames; the 256-frame count cap filled at
+  55,502 queued bytes, well below the independent 2 MiB byte cap. No runtime,
+  dispatch, managed order, or fill was created. The corrected report also
+  confirms `operator_start_confirmed=true`.
+- Raise only the Engineering Paper launcher's frame-count limit to 1,024. The
+  2 MiB total queue cap, 256 KiB single-message cap, three-second event/receive
+  freshness gates, sequence validation, and aggregate reconciliation remain
+  unchanged. At the observed average of about 205 frames per second, the larger
+  count cap provides roughly five seconds of burst headroom; any stale records
+  still fail the existing source-freshness checks before admission/effects.
+  Held depth frames are rechecked against monotonic receive age before they can
+  establish the snapshot bridge or be replayed, including snapshot-covered
+  frames.
+- A focused configuration regression failed at 256 and passes at 1,024. This
+  bounded queue adjustment does not establish that the consumer can sustain
+  Binance peak load; the next live attempt must demonstrate warmup and the
+  bounded runtime without overflow or stale-source refusals.

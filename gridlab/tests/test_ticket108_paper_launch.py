@@ -480,7 +480,7 @@ def test_live_freshness_policies_share_the_validated_clock_skew_bound():
         == market_policy.max_exchange_future_skew_seconds
     )
     assert connector_config.depth_snapshot_limit == 1000
-    assert connector_config.max_buffered_frames == 256
+    assert connector_config.max_buffered_frames == 1024
     assert connector_config.max_buffered_bytes == 2 * 1024 * 1024
     assert connector_config.max_snapshot_bytes == 2 * 1024 * 1024
 
