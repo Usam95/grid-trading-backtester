@@ -537,3 +537,27 @@ report and this ticket's `Answer`.
   connector and Paper launcher test modules also pass.
 - Another public warmup attempt and final Ticket 108 acceptance remain pending.
   No runtime or Paper economic effect has started from this checkpoint.
+
+### Preserve WebSocket receive monotonic provenance — 2026-12-07
+
+- The next public startup attempt, at source revision `b082479`, also aborted
+  before runtime initialization. Its retained report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-33781e7e95a418bd.json`.
+  The aggregate reconciler failed closed with
+  `AGGREGATE_RECONCILIATION_UNVERIFIED: aggregate-trade monotonic observation
+  time regressed`; no orders or economic effects were created.
+- The connector captured each frame's monotonic receive time, but the
+  aggregate observation pipeline discarded it and timestamped the event when
+  the consumer processed it. Because the REST poll runs asynchronously, a REST
+  response can complete before a buffered WebSocket frame is processed. Mixing
+  the later consumer time with the earlier REST response time made valid source
+  chronology appear regressed.
+- The internal generation event now preserves the exact frame receive
+  monotonic sample and passes it into aggregate reconciliation. This does not
+  clamp clocks or relax the regression check: a genuinely newer pending frame
+  than a REST response still fails closed. A deterministic regression covers
+  a frame received at monotonic 2.0, processed at 3.0, and a REST response at
+  2.5; reconciliation remains locally ready only when checked against the
+  actual receive sample.
+- Public startup and the bounded engineering shakedown remain pending. No
+  runtime or Paper economic effect has started from this checkpoint.

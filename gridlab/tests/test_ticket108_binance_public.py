@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from queue import Empty, Queue
@@ -33,6 +34,7 @@ from gridlab.runtime.binance_public import (
     BinanceConnectorIncident,
     BinanceGenerationClosed,
     BinanceGenerationStarted,
+    _BinanceGenerationObservationPipeline,
     _FrameBuffer,
     _FrameQueueError,
     _ReceivedFrame,
@@ -45,6 +47,7 @@ from gridlab.runtime.binance_public import (
 from gridlab.runtime.market_data import (
     DepthDecision,
     DepthDerivedBBOObservation,
+    MarketDataGeneration,
     MarketEventKind,
 )
 
@@ -402,6 +405,68 @@ class _FakeAggregateTradesRestTransport:
         elif self.delay_seconds:
             time.sleep(self.delay_seconds)
         return self.responses.pop(0)
+
+
+def test_aggregate_pipeline_uses_frame_receive_monotonic_for_pending_event() -> None:
+    policy = _aggregate_trade_policy()
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        aggregate_trade_stream_enabled=True,
+        aggregate_trade_reconciliation_policy=policy,
+    )
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-public",
+        endpoint="wss://data-stream.binance.vision/stream",
+        subscriptions=config.stream_names,
+        source_identity="generation-delayed-observe",
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_RECEIVED,
+        ended_at=None,
+    )
+    now = DomainTime(_RECEIVED.value + timedelta(milliseconds=300))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pipeline = _BinanceGenerationObservationPipeline(
+            generation=generation,
+            config=config,
+            rest_transport=_FakeAggregateTradesRestTransport([]),
+            rest_executor=executor,
+            wall_clock=lambda: now,
+            monotonic_clock=lambda: 3.0,
+        )
+        pipeline._reconciler.apply_rest_page(
+            _aggregate_rest_page(
+                [_aggregate_rest_row(100)],
+                requested_from_id=None,
+                response_received_at=_RECEIVED,
+            ),
+            now=_RECEIVED,
+            monotonic_now=1.5,
+        )
+
+        pipeline.observe_event(
+            _aggregate_event(
+                101,
+                received_time=now,
+                generation_identity=generation.source_identity,
+            ),
+            received_monotonic=2.0,
+        )
+        reconciled = pipeline._reconciler.apply_rest_page(
+            _aggregate_rest_page(
+                [_aggregate_rest_row(100), _aggregate_rest_row(101)],
+                requested_from_id=100,
+                response_received_at=DomainTime(_RECEIVED.value + timedelta(milliseconds=250)),
+            ),
+            now=DomainTime(_RECEIVED.value + timedelta(milliseconds=250)),
+            monotonic_now=2.5,
+        )
+        pipeline._check_aggregate_snapshot(reconciled.snapshot)
+
+        assert reconciled.snapshot.locally_ready
+        assert not pipeline.failed
 
 
 def test_aggregate_trade_keeps_distinct_grouped_fact_identity_across_generations() -> None:

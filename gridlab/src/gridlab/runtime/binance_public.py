@@ -1941,6 +1941,7 @@ class _GenerationConnectionReady:
 class _GenerationMarketEvent:
     event: BinancePublicMarketEvent
     received_order: int
+    received_monotonic: float
 
 
 _WORKER_DONE = object()
@@ -3971,6 +3972,8 @@ class _BinanceGenerationObservationPipeline:
     def observe_event(
         self,
         event: BinancePublicMarketEvent,
+        *,
+        received_monotonic: float,
     ) -> tuple[BinanceConnectorRecord, ...]:
         if self._failure is not None:
             return self._take_failure()
@@ -3980,7 +3983,7 @@ class _BinanceGenerationObservationPipeline:
                 result = self._reconciler.observe_websocket(
                     event,
                     now=self._wall_clock(),
-                    monotonic_now=self._monotonic(),
+                    monotonic_now=received_monotonic,
                 )
             except ValueError as exc:
                 self._fail(
@@ -4520,7 +4523,10 @@ class BinancePublicMarketDataConnector:
                             )
                             continue
                     pipeline_records = (
-                        observation_pipeline.observe_event(item.event)
+                        observation_pipeline.observe_event(
+                            item.event,
+                            received_monotonic=item.received_monotonic,
+                        )
                         if observation_pipeline is not None
                         else ()
                     )
@@ -5602,7 +5608,11 @@ class BinancePublicMarketDataConnector:
                             last_depth_update_id = event.source_sequence
                         capture_stats.retained_events += 1
                         capture_stats.source_bytes_retained += frame.byte_count
-                        yield _GenerationMarketEvent(event, frame.arrival_order)
+                        yield _GenerationMarketEvent(
+                            event,
+                            frame.arrival_order,
+                            frame.received_monotonic,
+                        )
                 if not fatal and closure_reason == "WEBSOCKET_CLOSED":
                     fatal = True
                     depth_decision = DepthDecision.FAIL
@@ -5810,7 +5820,11 @@ class BinancePublicMarketDataConnector:
                 tracker.remember(event)
                 capture_stats.retained_events += 1
                 capture_stats.source_bytes_retained += frame.byte_count
-                return _GenerationMarketEvent(event, frame.arrival_order)
+                return _GenerationMarketEvent(
+                    event,
+                    frame.arrival_order,
+                    frame.received_monotonic,
+                )
             finally:
                 if held_for_replay and not keep_for_replay:
                     buffer.release_held(frame)
