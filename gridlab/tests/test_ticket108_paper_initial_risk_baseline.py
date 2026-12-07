@@ -14,7 +14,10 @@ from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
 from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime.engineering_profile import EngineeringPaperProfile
 from gridlab.runtime.isolated import (
+    DecisionReadiness,
     RuntimeCrashBoundary,
+    RuntimePhase,
+    SafetyPosture,
     SQLiteModeIsolatedRuntime,
     _encode_ingress_item,
     make_engineering_allocation_ingress_item,
@@ -237,6 +240,196 @@ def test_initial_risk_baseline_commits_once_with_source_provenance_and_survives_
     recovered = reopened.recover(recovered_at=DomainTime(AT.value + timedelta(seconds=4)))
     assert recovered.paper_initial_risk_baseline is not None
     assert recovered.paper_initial_risk_baseline.identity == baseline.identity
+
+
+def test_non_aggregate_market_observation_does_not_freeze_order_admission(tmp_path) -> None:
+    runtime, _, _, context, _ = _configured_runtime(tmp_path / "paper-non-aggregate-safety.sqlite")
+    _commit_allocation(runtime, context)
+    _admit_depth(runtime)
+    baseline_entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    assert baseline_entry is not None
+    assert runtime.projection().paper_initial_risk_baseline is not None
+
+    with runtime._connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        operating = replace(
+            runtime._projection(connection),
+            runtime_phase=RuntimePhase.OPERATING,
+            safety_posture=SafetyPosture.NORMAL,
+            decision_readiness=DecisionReadiness.READY,
+            dispatch_interlock_active=False,
+        )
+        runtime._write_projection(connection, operating)
+        connection.commit()
+
+    next_depth = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=2, milliseconds=500)),
+        received_time=DomainTime(AT.value + timedelta(seconds=2, milliseconds=600)),
+        source_sequence=1003,
+    )
+    receipt = runtime.admit_transport_observation(
+        next_depth,
+        committed_at=DomainTime(AT.value + timedelta(seconds=2, milliseconds=700)),
+    )
+    assert receipt.admitted
+
+    entry = runtime.process_next(
+        committed_at=DomainTime(AT.value + timedelta(seconds=2, milliseconds=800))
+    )
+
+    assert entry is not None
+    assert runtime.projection().runtime_phase is RuntimePhase.OPERATING
+    assert runtime.projection().safety_posture is SafetyPosture.NORMAL
+    assert not runtime.projection().dispatch_interlock_active
+    with runtime._connect() as connection:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM runtime_journal "
+                "WHERE json_extract(transition_json, '$.kind') = 'paper-canonical-order-decision/v1'"
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_market_ingress_and_runtime_batches_preserve_order_and_durable_rows(tmp_path) -> None:
+    runtime, _, _, context, _ = _configured_runtime(tmp_path / "paper-market-batch.sqlite")
+    _commit_allocation(runtime, context)
+    first = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=1)),
+        received_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=20)),
+        source_sequence=1003,
+    )
+    second = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=100)),
+        received_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=120)),
+        source_sequence=1004,
+    )
+    admission_times = iter(
+        (
+            DomainTime(AT.value + timedelta(seconds=1, milliseconds=30)),
+            DomainTime(AT.value + timedelta(seconds=1, milliseconds=130)),
+        )
+    )
+
+    receipts = runtime.admit_transport_observation_batch(
+        (first, second), clock=lambda: next(admission_times)
+    )
+
+    assert [receipt.admitted for receipt in receipts] == [True, True]
+    assert receipts[0].ingress_sequence < receipts[1].ingress_sequence
+    commit_times = iter(
+        (
+            DomainTime(AT.value + timedelta(seconds=2)),
+            DomainTime(AT.value + timedelta(seconds=2, milliseconds=100)),
+        )
+    )
+    entries = runtime.process_next_batch(max_items=2, clock=lambda: next(commit_times))
+
+    assert [entry.ingress_sequence for entry in entries] == [
+        receipts[0].ingress_sequence,
+        receipts[1].ingress_sequence,
+    ]
+    with runtime._connect() as connection:
+        rows = connection.execute(
+            "SELECT processed, processing_sequence FROM runtime_ingress "
+            "WHERE ingress_sequence IN (?, ?) ORDER BY ingress_sequence",
+            (receipts[0].ingress_sequence, receipts[1].ingress_sequence),
+        ).fetchall()
+    assert [tuple(row) for row in rows] == [(1, 2), (1, 3)]
+
+
+def test_market_ingress_batch_conflict_rolls_back_the_admitted_prefix(tmp_path) -> None:
+    runtime, _, _, context, _ = _configured_runtime(tmp_path / "paper-market-batch-conflict.sqlite")
+    _commit_allocation(runtime, context)
+    first = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=1)),
+        received_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=20)),
+        source_sequence=1003,
+    )
+    conflicting = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=1)),
+        received_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=20)),
+        source_sequence=1003,
+    )
+
+    with pytest.raises(ValueError, match="identity conflicts"):
+        runtime.admit_transport_observation_batch(
+            (first, conflicting), clock=lambda: DomainTime(AT.value + timedelta(seconds=2))
+        )
+
+    assert runtime.pending_ingress() == ()
+
+
+def test_runtime_processing_batch_rolls_back_as_one_recovery_unit(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "paper-market-batch-crash.sqlite"
+    runtime, seed, profile, context, execution_policy = _configured_runtime(path)
+    _commit_allocation(runtime, context)
+    first = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=1)),
+        received_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=20)),
+        source_sequence=1003,
+    )
+    second = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=100)),
+        received_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=120)),
+        source_sequence=1004,
+    )
+    receipts = runtime.admit_transport_observation_batch(
+        (first, second), clock=lambda: DomainTime(AT.value + timedelta(seconds=1, milliseconds=200))
+    )
+    allocation_before = runtime.allocation_projection().fingerprint
+    original_process_next = runtime.process_next
+    calls = 0
+
+    def fail_second_process(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("injected second-item batch crash")
+        return original_process_next(**kwargs)
+
+    monkeypatch.setattr(runtime, "process_next", fail_second_process)
+    with pytest.raises(RuntimeError, match="second-item batch crash"):
+        runtime.process_next_batch(
+            max_items=2,
+            clock=lambda: DomainTime(AT.value + timedelta(seconds=2)),
+        )
+    monkeypatch.undo()
+
+    with runtime._connect() as connection:
+        rows = connection.execute(
+            "SELECT processed FROM runtime_ingress "
+            "WHERE ingress_sequence IN (?, ?) ORDER BY ingress_sequence",
+            (receipts[0].ingress_sequence, receipts[1].ingress_sequence),
+        ).fetchall()
+        assert [int(row[0]) for row in rows] == [0, 0]
+        assert connection.execute("SELECT COUNT(*) FROM runtime_journal").fetchone()[0] == 1
+
+    reopened = SQLiteModeIsolatedRuntime(
+        path,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+        engineering_profile=profile,
+        engineering_run_context=context,
+        engineering_execution_policy=execution_policy,
+        paper_liquidation_cost_policy=_cost_policy(),
+        paper_valuation_maximum_age=timedelta(seconds=4),
+        market_data_generation_identity=GENERATION_ID,
+        paper_market_freshness_policy=_market_policy(),
+    )
+    recovered = reopened.recover(recovered_at=DomainTime(AT.value + timedelta(seconds=3)))
+    assert recovered.runtime_phase is RuntimePhase.FROZEN_READY
+    assert reopened.pending_ingress() == ()
+    assert reopened.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=4))) is None
+    assert reopened.allocation_projection().fingerprint == allocation_before
+    with reopened._connect() as connection:
+        recovered_rows = connection.execute(
+            "SELECT processed FROM runtime_ingress "
+            "WHERE ingress_sequence IN (?, ?) ORDER BY ingress_sequence",
+            (receipts[0].ingress_sequence, receipts[1].ingress_sequence),
+        ).fetchall()
+        assert [int(row[0]) for row in recovered_rows] == [1, 1]
+        assert connection.execute("SELECT COUNT(*) FROM runtime_outbox").fetchone()[0] == 0
 
 
 def test_initial_risk_baseline_accepts_future_exchange_time_within_market_policy(tmp_path) -> None:

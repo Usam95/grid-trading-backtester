@@ -1,0 +1,59 @@
+{
+  "schema_version": "ticket108-binance-endpoint-comparison/v1",
+  "observed_date_utc": "2026-12-07",
+  "request": "GET /api/v3/aggTrades?symbol=BTCUSDT&limit=1",
+  "sample_count_per_host": 5,
+  "method": {
+    "host_order": "alternated across rounds",
+    "http_client": "Python urllib.request",
+    "accept": "application/json",
+    "timeout_seconds": 10,
+    "authentication": false,
+    "clock_mapping": "For each aggTrades request, public /api/v3/time was sampled immediately before and after. Each server-time offset was serverTime minus the local request midpoint; the average offset was applied to the aggTrades response wall time.",
+    "limitations": [
+      "Five sequential samples per host do not establish tail latency.",
+      "The endpoint comparison does not include local runtime admission or SQLite processing."
+    ]
+  },
+  "samples": [
+    {"host":"data-api.binance.vision","status":200,"rtt_ms":1312.0,"aggregate_id":4156656402,"trade_time_ms":1796637612921,"mapped_event_age_ms":549.735},
+    {"host":"api.binance.com","status":200,"rtt_ms":953.0,"aggregate_id":4156656441,"trade_time_ms":1796637615005,"mapped_event_age_ms":731.282},
+    {"host":"api.binance.com","status":200,"rtt_ms":500.0,"aggregate_id":4156656451,"trade_time_ms":1796637616846,"mapped_event_age_ms":665.473},
+    {"host":"data-api.binance.vision","status":200,"rtt_ms":1187.0,"aggregate_id":4156656462,"trade_time_ms":1796637619608,"mapped_event_age_ms":306.424},
+    {"host":"data-api.binance.vision","status":200,"rtt_ms":1250.0,"aggregate_id":4156656518,"trade_time_ms":1796637621937,"mapped_event_age_ms":456.325},
+    {"host":"api.binance.com","status":200,"rtt_ms":562.0,"aggregate_id":4156656525,"trade_time_ms":1796637623613,"mapped_event_age_ms":552.988},
+    {"host":"api.binance.com","status":200,"rtt_ms":437.0,"aggregate_id":4156656565,"trade_time_ms":1796637625755,"mapped_event_age_ms":282.099},
+    {"host":"data-api.binance.vision","status":200,"rtt_ms":1407.0,"aggregate_id":4156656594,"trade_time_ms":1796637628259,"mapped_event_age_ms":584.309},
+    {"host":"data-api.binance.vision","status":200,"rtt_ms":1297.0,"aggregate_id":4156656615,"trade_time_ms":1796637631195,"mapped_event_age_ms":327.936},
+    {"host":"api.binance.com","status":200,"rtt_ms":437.0,"aggregate_id":4156656630,"trade_time_ms":1796637633156,"mapped_event_age_ms":261.589}
+  ],
+  "summary": {
+    "data-api.binance.vision": {
+      "count": 5,
+      "http_200": 5,
+      "rtt_median_ms": 1297.0,
+      "rtt_max_ms": 1407.0,
+      "mapped_event_age_median_ms": 456.325,
+      "mapped_event_age_max_ms": 584.309
+    },
+    "api.binance.com": {
+      "count": 5,
+      "http_200": 5,
+      "rtt_median_ms": 500.0,
+      "rtt_max_ms": 953.0,
+      "mapped_event_age_median_ms": 552.988,
+      "mapped_event_age_max_ms": 731.282
+    }
+  },
+  "decision": {
+    "selected_endpoint": "data-api.binance.vision",
+    "reason": "api.binance.com had lower measured request RTT, but the newest event age was not lower and the samples do not show that endpoint choice alone removes the observed multi-second local queue/admission lag. Keep the public market-data-only host while fixing bounded batch persistence and processing; reconsider only if a fresh end-to-end run isolates REST transport as the remaining cause.",
+    "freshness_policy_changed": false,
+    "clock_skew_policy_changed": false
+  },
+  "side_effects": {
+    "credentials_used": false,
+    "orders_sent": false,
+    "paper_runtime_started": false
+  }
+}

@@ -24,7 +24,11 @@ from gridlab.runtime.binance_safety_source import (
     BinanceSafetySourceCollector,
     BinanceServerTimeEvidenceV1,
 )
-from gridlab.runtime.isolated import RuntimePhase, SQLiteModeIsolatedRuntime
+from gridlab.runtime.isolated import (
+    MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE,
+    RuntimePhase,
+    SQLiteModeIsolatedRuntime,
+)
 from gridlab.runtime.market_data import MarketDataGeneration
 from gridlab.runtime.paper import PaperModeAdapter
 
@@ -190,6 +194,9 @@ class BinancePublicRuntimeRunner:
         last_safety_refresh: DomainTime | None = None
         started_from_frozen = False
         start_confirmed = False
+        pending_market_records: list[
+            BinanceAggregateTradeObservationRecord | BinanceDepthDerivedBBOObservationRecord
+        ] = []
         timer.start()
 
         def drain_paper_outbox() -> None:
@@ -238,6 +245,56 @@ class BinancePublicRuntimeRunner:
             start_confirmed = True
             started_from_frozen = True
 
+        def flush_market_observations() -> None:
+            nonlocal observations_admitted, ingress_items_processed
+            if not pending_market_records:
+                return
+            batch = tuple(pending_market_records)
+            pending_market_records.clear()
+
+            admit_batch = getattr(self._ingress, "admit_batch", None)
+            if callable(admit_batch):
+                receipts = tuple(admit_batch(batch, clock=self._clock))
+            else:
+                receipts = tuple(
+                    self._ingress.admit(record, committed_at=self._clock()) for record in batch
+                )
+            observations_admitted += sum(
+                bool(getattr(receipt, "admitted", True)) for receipt in receipts
+            )
+            refusal = next(
+                (
+                    receipt
+                    for receipt in receipts
+                    if not getattr(receipt, "admitted", True)
+                    and not getattr(receipt, "duplicate", False)
+                ),
+                None,
+            )
+
+            remaining_items = max_records - ingress_items_processed
+            batch_limit = min(len(batch), remaining_items)
+            if batch_limit > 0:
+                process_batch = getattr(self._runtime, "process_next_batch", None)
+                if callable(process_batch):
+                    entries = tuple(process_batch(max_items=batch_limit, clock=self._clock))
+                else:
+                    processed_entries = []
+                    for _ in range(remaining_items):
+                        entry = self._runtime.process_next(committed_at=self._clock())
+                        if entry is None:
+                            break
+                        processed_entries.append(entry)
+                    entries = tuple(processed_entries)
+                ingress_items_processed += len(entries)
+                for _entry in entries:
+                    maybe_start_after_baseline()
+            if refusal is not None:
+                raise RuntimeError(
+                    "Binance market-data ingress batch was refused by runtime backpressure"
+                )
+            drain_paper_outbox()
+
         def refresh_safety_source() -> None:
             nonlocal last_safety_refresh, ingress_items_processed
             collector = self._safety_source_collector
@@ -277,8 +334,17 @@ class BinancePublicRuntimeRunner:
                 try:
                     record = next(record_iterator)
                 except StopIteration:
+                    flush_market_observations()
                     break
                 records_seen += 1
+                if not isinstance(
+                    record,
+                    (
+                        BinanceAggregateTradeObservationRecord,
+                        BinanceDepthDerivedBBOObservationRecord,
+                    ),
+                ):
+                    flush_market_observations()
                 if (
                     generation_bound
                     and self._safety_source_collector is not None
@@ -305,21 +371,9 @@ class BinancePublicRuntimeRunner:
                         BinanceDepthDerivedBBOObservationRecord,
                     ),
                 ):
-                    receipt = self._ingress.admit(record, committed_at=self._clock())
-                    if getattr(receipt, "admitted", True):
-                        observations_admitted += 1
-                    while not stop_event.is_set() and ingress_items_processed < max_records:
-                        entry = self._runtime.process_next(committed_at=self._clock())
-                        if entry is None:
-                            break
-                        ingress_items_processed += 1
-                        maybe_start_after_baseline()
-                    drain_paper_outbox()
-                    if stop_event.is_set():
-                        stop_reason = (
-                            "time_budget" if time_budget_expired.is_set() else "operator_stop"
-                        )
-                        break
+                    pending_market_records.append(record)
+                    if len(pending_market_records) >= MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE:
+                        flush_market_observations()
                 elif (
                     isinstance(record, BinancePublicMarketEvent) and record.closed_kline is not None
                 ):
@@ -363,9 +417,11 @@ class BinancePublicRuntimeRunner:
 
                 if records_seen >= max_records:
                     stop_reason = "record_budget"
+                    flush_market_observations()
                     break
             else:
                 stop_reason = "time_budget" if time_budget_expired.is_set() else "operator_stop"
+            flush_market_observations()
             if stop_event.is_set() and stop_reason == "connector_exhausted":
                 stop_reason = "time_budget" if time_budget_expired.is_set() else "operator_stop"
         finally:

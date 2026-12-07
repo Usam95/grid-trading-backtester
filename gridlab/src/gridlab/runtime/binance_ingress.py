@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Callable
+
 from gridlab.canonical.events import CanonicalEvent, DomainTime
 from gridlab.runtime.binance_public import (
     BinanceAggregateTradeObservationRecord,
@@ -9,7 +11,11 @@ from gridlab.runtime.binance_public import (
     binance_aggregate_trade_event,
     binance_depth_derived_bbo_event,
 )
-from gridlab.runtime.contracts import IngressAdmissionReceipt, make_market_data_ingress_item
+from gridlab.runtime.contracts import (
+    IngressAdmissionReceipt,
+    RuntimeIngressItem,
+    make_market_data_ingress_item,
+)
 from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
 from gridlab.runtime.market_data import MarketDataGeneration
 
@@ -53,6 +59,30 @@ class BinancePublicMarketDataRuntimeIngress:
         *,
         committed_at: DomainTime,
     ) -> IngressAdmissionReceipt:
+        item = self._market_observation_item(record)
+        return self._runtime.admit_transport_observation(
+            item,
+            committed_at=committed_at,
+        )
+
+    def admit_batch(
+        self,
+        records: tuple[
+            BinanceAggregateTradeObservationRecord | BinanceDepthDerivedBBOObservationRecord,
+            ...,
+        ],
+        *,
+        clock: Callable[[], DomainTime],
+    ) -> tuple[IngressAdmissionReceipt, ...]:
+        if not isinstance(records, tuple) or not records:
+            raise TypeError("Binance batch ingress requires a non-empty tuple")
+        items = tuple(self._market_observation_item(record) for record in records)
+        return self._runtime.admit_transport_observation_batch(items, clock=clock)
+
+    def _market_observation_item(
+        self,
+        record: BinanceAggregateTradeObservationRecord | BinanceDepthDerivedBBOObservationRecord,
+    ) -> RuntimeIngressItem:
         if isinstance(record, BinanceAggregateTradeObservationRecord):
             generation = record.generation
             if record.policy_identity != self._policy_identity:
@@ -84,10 +114,7 @@ class BinancePublicMarketDataRuntimeIngress:
                 record if isinstance(record, BinanceAggregateTradeObservationRecord) else None
             ),
         )
-        return self._runtime.admit_transport_observation(
-            item,
-            committed_at=committed_at,
-        )
+        return item
 
     def admit_closed_kline(
         self,

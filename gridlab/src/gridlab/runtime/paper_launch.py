@@ -9,8 +9,10 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import math
 import platform
 import sqlite3
+import statistics
 import subprocess
 import sys
 import threading
@@ -21,7 +23,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, cast
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationObservation
@@ -368,6 +370,9 @@ def launch_local_engineering_paper(
     runtime: SQLiteModeIsolatedRuntime | None = None
     runtime_options: dict[str, object] | None = None
     runner_result: BinanceRunnerResult | None = None
+    active_runtime_started_at: DomainTime | None = None
+    active_runtime_ended_at: DomainTime | None = None
+    active_runtime_seconds: float | None = None
     failure: str | None = None
     plan: EngineeringPaperShakedownPlan | None = None
     seed: RuntimeSeed | None = None
@@ -631,13 +636,21 @@ def launch_local_engineering_paper(
             safety_source_refresh_interval=timedelta(seconds=30),
         )
         failure_stage = "active_runtime"
-        runner_result = runner.run(
-            operator_start_confirmed=True,
-            stop_event=stop_event,
-            max_records=MAX_RUN_RECORDS,
-            max_seconds=duration,
-            start_after_initial_baseline=confirm_start_after_baseline,
-        )
+        active_runtime_started_at = _utc_now()
+        active_runtime_monotonic_started_at = time.monotonic()
+        try:
+            runner_result = runner.run(
+                operator_start_confirmed=True,
+                stop_event=stop_event,
+                max_records=MAX_RUN_RECORDS,
+                max_seconds=duration,
+                start_after_initial_baseline=confirm_start_after_baseline,
+            )
+        finally:
+            active_runtime_ended_at = _utc_now()
+            active_runtime_seconds = max(
+                0.0, time.monotonic() - active_runtime_monotonic_started_at
+            )
     except Exception as exc:
         failure = f"{type(exc).__name__}: {exc}"
         stop_event.set()
@@ -717,6 +730,9 @@ def launch_local_engineering_paper(
         initial_kline_records=initial_kline_records,
         execution_policy=plan.execution_policy,
         runner_result=runner_result,
+        active_runtime_started_at=active_runtime_started_at,
+        active_runtime_ended_at=active_runtime_ended_at,
+        active_runtime_seconds=active_runtime_seconds,
         plan=plan,
         requested_duration_seconds=duration,
         failure=failure,
@@ -1116,6 +1132,9 @@ def _collect_run_evidence(
     initial_kline_records: tuple[BinancePublicMarketEvent, ...],
     execution_policy: EngineeringPaperExecutionPolicy,
     runner_result: BinanceRunnerResult | None,
+    active_runtime_started_at: DomainTime | None,
+    active_runtime_ended_at: DomainTime | None,
+    active_runtime_seconds: float | None,
     plan: EngineeringPaperShakedownPlan,
     requested_duration_seconds: int,
     failure: str | None,
@@ -1149,6 +1168,8 @@ def _collect_run_evidence(
         and paper_after["snapshot_identity"] == paper_before["snapshot_identity"]
     )
     journal, outbox, commands = _sqlite_counts(database_path)
+    ingress_progress = _runtime_ingress_progress(database_path)
+    dispatch_progress = _runtime_dispatch_progress(database_path)
     successful_start = any(
         command.kind is OperatorCommandKind.START
         and command.lifecycle is OperatorCommandLifecycle.APPLIED
@@ -1156,11 +1177,29 @@ def _collect_run_evidence(
     )
     runner_started = runner_result is not None and successful_start
     observed_generation = runner_result.generation if runner_result is not None else None
-    generation_matches_context = (
-        observed_generation is not None
-        and observed_generation.source_identity == market_data_generation_identity
+    durable_generation_identities = cast(list[str], ingress_progress["generation_identities"])
+    observed_generation_identity = (
+        observed_generation.source_identity
+        if observed_generation is not None
+        else durable_generation_identities[0]
+        if len(durable_generation_identities) == 1
+        else None
     )
-    paper_dispatches = runner_result.paper_dispatches if runner_result is not None else 0
+    generation_matches_context = observed_generation_identity == market_data_generation_identity
+    paper_dispatches = runner_result.paper_dispatches if runner_result is not None else None
+    measured_runtime_seconds = active_runtime_seconds
+    startup_warmup_seconds = (
+        max(
+            0.0,
+            (
+                warmup_generation_close.generation.ended_at.value
+                - warmup_generation.started_at.value
+            ).total_seconds(),
+        )
+        if warmup_generation_close is not None
+        and warmup_generation_close.generation.ended_at is not None
+        else None
+    )
     integrity = bool(paper_after["integrity_passed"])
     recovery_ok = (
         recovered.runtime_phase is RuntimePhase.FROZEN_READY
@@ -1175,7 +1214,10 @@ def _collect_run_evidence(
         and runner_result.stop_reason in {"time_budget", "record_budget", "operator_stop"}
         and runner_started
         and generation_matches_context
+        and paper_dispatches is not None
         and paper_dispatches > 0
+        and measured_runtime_seconds is not None
+        and measured_runtime_seconds >= requested_duration_seconds - 1.0
         and integrity
         and recovery_ok
     )
@@ -1277,11 +1319,14 @@ def _collect_run_evidence(
                 "maximum_open_orders": plan.activation.epoch.venue_rules.max_open_orders,
                 "symbol_status": plan.activation.epoch.venue_rules.symbol_status,
             },
-            "generation_identity": (
-                observed_generation.source_identity if observed_generation is not None else None
-            ),
+            "generation_identity": observed_generation_identity,
             "expected_generation_identity": market_data_generation_identity,
             "generation_bound_to_run_context": generation_matches_context,
+            "aggregate_trade_freshness": ingress_progress["aggregate_trade_freshness"],
+            "endpoint_comparison_report": (
+                "analysis-reports/engineering-paper/reports/"
+                "ticket108-aggregate-endpoint-comparison-2026-12-07.json"
+            ),
             "subscriptions": list(
                 observed_generation.subscriptions
                 if observed_generation is not None
@@ -1371,6 +1416,7 @@ def _collect_run_evidence(
             "outbox_lifecycle_counts": outbox,
             "operator_command_counts": commands,
             "ingress_kinds": _ingress_kind_counts(database_path),
+            "runtime_ingress_progress": ingress_progress,
             "transition_kinds": _transition_kind_counts(database_path),
             "allocation_processing_position": allocation_after_recovery.processing_position,
             "allocation_fingerprint": allocation_after_recovery.fingerprint,
@@ -1384,6 +1430,22 @@ def _collect_run_evidence(
         },
         "operation": {
             "requested_duration_seconds": requested_duration_seconds,
+            "startup_warmup_duration_seconds": startup_warmup_seconds,
+            "active_runtime_started_at": (
+                active_runtime_started_at.value.isoformat()
+                if active_runtime_started_at is not None
+                else None
+            ),
+            "active_runtime_ended_at": (
+                active_runtime_ended_at.value.isoformat()
+                if active_runtime_ended_at is not None
+                else None
+            ),
+            "active_runtime_duration_seconds": measured_runtime_seconds,
+            "active_runtime_duration_met_requested": (
+                measured_runtime_seconds is not None
+                and measured_runtime_seconds >= requested_duration_seconds - 1.0
+            ),
             "maximum_duration_seconds": MAX_SHAKEDOWN_SECONDS,
             "maximum_runtime_records": MAX_RUN_RECORDS,
             "maximum_warmup_seconds": MAX_WARMUP_SECONDS,
@@ -1391,18 +1453,21 @@ def _collect_run_evidence(
             "maximum_reconnects": 0,
             "safety_source_refresh_interval_seconds": 30,
             "runner_stop_reason": runner_result.stop_reason if runner_result else None,
-            "observed_generation_identity": (
-                observed_generation.source_identity if observed_generation is not None else None
-            ),
+            "observed_generation_identity": observed_generation_identity,
             "generation_identity_matches_context": generation_matches_context,
-            "records_seen": runner_result.records_seen if runner_result else 0,
-            "market_observations_admitted": runner_result.observations_admitted
-            if runner_result
-            else 0,
-            "runtime_items_processed": runner_result.ingress_items_processed
-            if runner_result
-            else 0,
+            "runner_counters_available": runner_result is not None,
+            "runner_counters_unavailable_reason": (
+                None if runner_result is not None else "runner_did_not_return"
+            ),
+            "records_seen": runner_result.records_seen if runner_result else None,
+            "market_observations_admitted": ingress_progress["market_observations_admitted"],
+            "market_observations_processed": ingress_progress["market_observations_processed"],
+            "runtime_items_admitted": ingress_progress["admitted_items"],
+            "runtime_items_processed": ingress_progress["processed_items"],
+            "runtime_items_pending": ingress_progress["pending_items"],
             "paper_dispatches": paper_dispatches,
+            "paper_dispatch_attempts": dispatch_progress["dispatch_attempts"],
+            "dispatch_lifecycles": dispatch_progress["lifecycle_counts"],
             "durable_start_confirmed": successful_start,
             "startup_risk_baseline_persisted": (projection.paper_initial_risk_baseline is not None),
             "recovered_phase": recovered.runtime_phase.value,
@@ -1577,6 +1642,98 @@ def _ingress_kind_counts(database_path: Path) -> dict[str, int]:
             if (kind := json.loads(payload).get("kind")) is not None
         )
     return dict(sorted(values.items()))
+
+
+def _runtime_ingress_progress(database_path: Path) -> dict[str, object]:
+    """Summarize durable ingress rows without relying on runner return counters."""
+    with sqlite3.connect(database_path) as connection:
+        rows = connection.execute(
+            """SELECT i.item_json, i.processed, i.source_generation_identity,
+                      i.admitted_at, j.committed_at
+               FROM runtime_ingress AS i
+               LEFT JOIN runtime_journal AS j ON j.ingress_sequence = i.ingress_sequence
+               ORDER BY i.ingress_sequence"""
+        ).fetchall()
+
+    admitted = len(rows)
+    processed = sum(bool(row[1]) for row in rows)
+    market_admitted = 0
+    market_processed = 0
+    generations: set[str] = set()
+    aggregate_response_ages: list[float] = []
+    aggregate_ingress_ages: list[float] = []
+    aggregate_commit_ages: list[float] = []
+    for payload, processed_flag, generation_identity, admitted_at, committed_at in rows:
+        item = json.loads(payload)
+        is_market_event = item.get("kind") == "MARKET_EVENT"
+        if is_market_event:
+            market_admitted += 1
+            market_processed += bool(processed_flag)
+        if isinstance(generation_identity, str) and generation_identity:
+            generations.add(generation_identity)
+        if is_market_event and item.get("aggregate_trade_observation") is not None:
+            aggregate_trade = item["aggregate_trade_observation"].get("observation", {})
+            response_time = aggregate_trade.get("response_received_at")
+            trade = aggregate_trade.get("aggregate_trade", {})
+            trade_time = trade.get("event_time")
+            if not isinstance(trade_time, str):
+                continue
+            source_trade_time = datetime.fromisoformat(trade_time.replace("Z", "+00:00"))
+            if isinstance(response_time, str):
+                response = datetime.fromisoformat(response_time.replace("Z", "+00:00"))
+                aggregate_response_ages.append((response - source_trade_time).total_seconds())
+            if isinstance(admitted_at, str):
+                admitted_instant = datetime.fromisoformat(admitted_at.replace("Z", "+00:00"))
+                aggregate_ingress_ages.append(
+                    (admitted_instant - source_trade_time).total_seconds()
+                )
+            if isinstance(committed_at, str):
+                committed_instant = datetime.fromisoformat(committed_at.replace("Z", "+00:00"))
+                aggregate_commit_ages.append(
+                    (committed_instant - source_trade_time).total_seconds()
+                )
+
+    return {
+        "admitted_items": admitted,
+        "processed_items": processed,
+        "pending_items": admitted - processed,
+        "market_observations_admitted": market_admitted,
+        "market_observations_processed": market_processed,
+        "generation_identities": sorted(generations),
+        "aggregate_trade_freshness": {
+            "event_age_at_rest_response_seconds": _age_summary(aggregate_response_ages),
+            "event_age_at_runtime_ingress_seconds": _age_summary(aggregate_ingress_ages),
+            "event_age_at_journal_commit_seconds": _age_summary(aggregate_commit_ages),
+        },
+    }
+
+
+def _age_summary(values: list[float]) -> dict[str, float | int] | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    p95_index = min(len(ordered) - 1, math.ceil(len(ordered) * 0.95) - 1)
+    return {
+        "count": len(ordered),
+        "minimum_seconds": round(ordered[0], 6),
+        "median_seconds": round(statistics.median(ordered), 6),
+        "p95_seconds": round(ordered[p95_index], 6),
+        "maximum_seconds": round(ordered[-1], 6),
+    }
+
+
+def _runtime_dispatch_progress(database_path: Path) -> dict[str, object]:
+    """Return durable outbox attempts separately from runner success counters."""
+    with sqlite3.connect(database_path) as connection:
+        rows = connection.execute(
+            "SELECT lifecycle, dispatch_attempts FROM runtime_outbox"
+        ).fetchall()
+    lifecycle_counts = Counter(str(lifecycle) for lifecycle, _ in rows)
+    return {
+        "outbox_items": len(rows),
+        "dispatch_attempts": sum(int(attempts) for _, attempts in rows),
+        "lifecycle_counts": dict(sorted(lifecycle_counts.items())),
+    }
 
 
 def _transition_kind_counts(database_path: Path) -> dict[str, int]:

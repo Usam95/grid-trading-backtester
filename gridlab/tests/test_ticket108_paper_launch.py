@@ -33,6 +33,7 @@ from gridlab.runtime.paper_launch import (
     engineering_paper_shakedown_configuration,
     engineering_paper_shakedown_execution_policy,
     validate_shakedown_duration,
+    _runtime_ingress_progress,
 )
 from gridlab.runtime.binance_public import (
     BinanceCaptureMetrics,
@@ -517,6 +518,116 @@ def test_shakedown_record_caps_cover_the_bounded_warmup_and_runtime():
     assert MAX_WARMUP_SECONDS == 600
     assert MAX_WARMUP_RECORDS == 150_000
     assert MAX_RUN_RECORDS == 500_000
+
+
+def test_runtime_ingress_progress_reports_durable_events_and_generation(tmp_path):
+    import json
+    import sqlite3
+
+    database = tmp_path / "runtime-progress.sqlite"
+    trade_time_1 = AT.isoformat().replace("+00:00", "Z")
+    trade_time_2 = (AT + timedelta(seconds=2)).isoformat().replace("+00:00", "Z")
+
+    def aggregate_payload(trade_time: str, response_time: datetime) -> str:
+        return json.dumps(
+            {
+                "kind": "MARKET_EVENT",
+                "event": {},
+                "aggregate_trade_observation": {
+                    "observation": {
+                        "response_received_at": response_time.isoformat().replace("+00:00", "Z"),
+                        "aggregate_trade": {"event_time": trade_time},
+                    }
+                },
+            }
+        )
+
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "CREATE TABLE runtime_ingress ("
+            "ingress_sequence INTEGER PRIMARY KEY, item_json TEXT NOT NULL, "
+            "processed INTEGER NOT NULL, source_generation_identity TEXT NOT NULL, "
+            "admitted_at TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE TABLE runtime_journal (ingress_sequence INTEGER, committed_at TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO runtime_ingress VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    1,
+                    aggregate_payload(trade_time_1, AT + timedelta(milliseconds=500)),
+                    1,
+                    "sha256:generation",
+                    (AT + timedelta(seconds=1)).isoformat().replace("+00:00", "Z"),
+                ),
+                (
+                    2,
+                    aggregate_payload(trade_time_2, AT + timedelta(seconds=2, milliseconds=250)),
+                    0,
+                    "sha256:generation",
+                    (AT + timedelta(seconds=3, milliseconds=500))
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                ),
+                (
+                    3,
+                    json.dumps({"kind": "BINANCE_SAFETY_SOURCE_EVIDENCE"}),
+                    1,
+                    "sha256:generation",
+                    (AT + timedelta(milliseconds=200)).isoformat().replace("+00:00", "Z"),
+                ),
+            ],
+        )
+        connection.execute(
+            "INSERT INTO runtime_journal VALUES (?, ?)",
+            (
+                1,
+                (AT + timedelta(seconds=1, milliseconds=100)).isoformat().replace("+00:00", "Z"),
+            ),
+        )
+        connection.execute(
+            "INSERT INTO runtime_journal VALUES (?, ?)",
+            (
+                3,
+                (AT + timedelta(milliseconds=300)).isoformat().replace("+00:00", "Z"),
+            ),
+        )
+
+    progress = _runtime_ingress_progress(database)
+
+    assert progress == {
+        "admitted_items": 3,
+        "processed_items": 2,
+        "pending_items": 1,
+        "market_observations_admitted": 2,
+        "market_observations_processed": 1,
+        "generation_identities": ["sha256:generation"],
+        "aggregate_trade_freshness": {
+            "event_age_at_rest_response_seconds": {
+                "count": 2,
+                "minimum_seconds": 0.25,
+                "median_seconds": 0.375,
+                "p95_seconds": 0.5,
+                "maximum_seconds": 0.5,
+            },
+            "event_age_at_runtime_ingress_seconds": {
+                "count": 2,
+                "minimum_seconds": 1.0,
+                "median_seconds": 1.25,
+                "p95_seconds": 1.5,
+                "maximum_seconds": 1.5,
+            },
+            "event_age_at_journal_commit_seconds": {
+                "count": 1,
+                "minimum_seconds": 1.1,
+                "median_seconds": 1.1,
+                "p95_seconds": 1.1,
+                "maximum_seconds": 1.1,
+            },
+        },
+    }
 
 
 def test_live_freshness_policies_share_the_validated_clock_skew_bound():

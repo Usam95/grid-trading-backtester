@@ -737,6 +737,54 @@ def test_observation_pipeline_stop_tick_skips_only_depth_freshness(monkeypatch) 
     assert not pipeline.failed
 
 
+def test_observation_pipeline_withholds_records_when_same_tick_fails_freshness(monkeypatch) -> None:
+    policy = _aggregate_trade_policy()
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        aggregate_trade_stream_enabled=True,
+        aggregate_trade_reconciliation_policy=policy,
+    )
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-public",
+        endpoint="wss://data-stream.binance.vision/stream",
+        subscriptions=config.stream_names,
+        source_identity="generation-withheld-stale-page",
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_RECEIVED,
+        ended_at=None,
+    )
+    marker = object()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pipeline = _BinanceGenerationObservationPipeline(
+            generation=generation,
+            config=config,
+            rest_transport=_FakeAggregateTradesRestTransport([]),
+            rest_executor=executor,
+            wall_clock=lambda: _RECEIVED,
+            monotonic_clock=lambda: 1.0,
+        )
+        monkeypatch.setattr(
+            pipeline,
+            "_complete_rest_request",
+            lambda *, wait: (marker,),
+        )
+        monkeypatch.setattr(
+            pipeline,
+            "_check_aggregate_freshness",
+            lambda: pipeline._fail("AGGREGATE_RECONCILIATION_STALE", "stale source"),
+        )
+
+        records = pipeline.tick()
+
+    assert len(records) == 1
+    assert isinstance(records[0], BinanceConnectorIncident)
+    assert records[0].incident.kind == "AGGREGATE_RECONCILIATION_STALE"
+    assert marker not in records
+
+
 def test_aggregate_trade_keeps_distinct_grouped_fact_identity_across_generations() -> None:
     config = BinancePublicMarketDataConfig(
         symbol="BTCUSDT",

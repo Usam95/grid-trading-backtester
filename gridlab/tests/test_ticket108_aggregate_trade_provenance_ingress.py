@@ -182,3 +182,35 @@ def test_rest_identified_aggregate_trade_requires_typed_provenance() -> None:
             market_event=record.observation.aggregate_trade,
             market_data_generation=record.generation,
         )
+
+
+def test_binance_ingress_batch_preserves_rest_identity_and_deduplicates(tmp_path) -> None:
+    record = _record()
+    profile = EngineeringPaperProfile(
+        strategy_configuration_identity="sha256:strategy",
+        source_identity="sha256:source",
+        build_identity="sha256:build",
+        release_identity="sha256:release",
+        simulator_identity="sha256:simulator",
+        market_data_policy_identity=record.policy_identity,
+    )
+    runtime = SQLiteModeIsolatedRuntime(
+        tmp_path / "aggregate-ingress-batch.sqlite",
+        seed=runtime_seed(),
+        ingress_policy=ingress_policy(),
+        engineering_profile=profile,
+        market_data_generation_identity=record.generation.source_identity,
+    )
+    ingress = BinancePublicMarketDataRuntimeIngress(runtime, policy_identity=record.policy_identity)
+    ingress.bind_generation(BinanceGenerationStarted(record.generation))
+
+    receipts = ingress.admit_batch(
+        (record, record),
+        clock=lambda: record.observation.response_received_at,
+    )
+
+    assert [receipt.admitted for receipt in receipts] == [True, False]
+    assert [receipt.duplicate for receipt in receipts] == [False, True]
+    pending = runtime.pending_ingress()
+    assert len(pending) == 1
+    assert pending[0].aggregate_trade_observation == record

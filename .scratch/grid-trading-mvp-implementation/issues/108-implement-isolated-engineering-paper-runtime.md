@@ -821,3 +821,43 @@ report and this ticket's `Answer`.
   correction and pass after it, including dedupe, strict decode, reopen, and
   frozen recovery checks. A new clean-source live shakedown is required; the
   failed run is retained as a no-effect startup artifact.
+
+### Preserve strict freshness under measured queue load — 2026-12-07
+
+- The first active-run attempt at source revision `9596a14` processed public
+  Binance data, then failed closed when the latest reconciled aggregate trade
+  reached 3.989 seconds of age against the unchanged 3-second freshness limit.
+  It admitted and journaled 61 reconciled aggregate trades and 12 bounded
+  depth-derived BBO observations, but dispatched no Paper orders and created no
+  fills or fees. Its report and SQLite database are preserved. A read-only
+  timing audit found trade-to-ingress delay growing to 5.681 seconds while the
+  final ingress-to-journal delay was 49 milliseconds.
+- A five-sample, alternating public endpoint comparison found lower request
+  RTT for `api.binance.com`, but no lower mapped event age; it does not explain
+  the local multi-second admission backlog. The selected public market-data
+  endpoint and all policy limits remain unchanged.
+- The runner now buffers at most eight already validated aggregate-trade or
+  depth-derived BBO observations and admits/processes them in order through the
+  existing `SQLiteModeIsolatedRuntime`. Each item keeps its own identity,
+  timestamp, deduplication and backpressure checks; batch exceptions roll back
+  atomically, normal capacity refusal commits only the accepted prefix, and
+  dispatch remains outside the processing transaction. BBO observations remain
+  non-liquidity evidence. A non-aggregate event cannot create a durable order
+  refusal merely because no eligible aggregate fill observation is available.
+- The durable shakedown report now derives admitted/processed counts, generation
+  identity, dispatch attempts, and event age at REST response, SQLite ingress,
+  and journal commit from persisted rows. It records startup warmup separately
+  from active runtime and uses nearest-rank p95. Runner counters that were not
+  returned are recorded as unavailable, not as false zeroes.
+- The complete focused Ticket 108 selection passed:
+  `python -m pytest gridlab/tests -k ticket108 --ignore=gridlab/tests/test_ticket108_engineering_profile.py -p no:cacheprovider -q`.
+  Ruff lint, changed-file format checks, and `git diff --check` passed. Two
+  read-only Luna review axes found no remaining issue after correcting the p95
+  calculation and removing duplicate runtime measurement.
+- The requested complete baseline gate was attempted, but its static quality
+  stage failed on repository-wide formatting/typing baseline findings outside
+  the changed hunks (including pre-existing line-based findings in runtime
+  modules). The directly changed Python files pass Ruff lint and formatting;
+  the complete gate is not claimed as passed. The source change is committed
+  before a new 30-minute public-data Paper shakedown. No new Paper session has
+  started from this checkpoint, and no acceptance checkbox is changed.

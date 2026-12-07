@@ -3942,9 +3942,15 @@ class _BinanceGenerationObservationPipeline:
             self._check_aggregate_freshness()
             if check_depth_freshness:
                 self._check_depth_freshness()
+        if self._failure is not None:
+            incidents = tuple(
+                record
+                for record in records
+                if isinstance(record, BinanceConnectorIncident) and record.fatal
+            )
+            return incidents or self._take_failure()
         if (
-            self._failure is None
-            and not self._finished
+            not self._finished
             and self._rest_future is None
             and self._monotonic() >= self._next_poll_monotonic
         ):
@@ -4054,6 +4060,13 @@ class _BinanceGenerationObservationPipeline:
                 )
             if check_depth_freshness:
                 self._check_depth_freshness()
+        if self._failure is not None:
+            incidents = tuple(
+                record
+                for record in records
+                if isinstance(record, BinanceConnectorIncident) and record.fatal
+            )
+            return incidents or self._take_failure()
         records.extend(self._take_failure())
         return tuple(records)
 

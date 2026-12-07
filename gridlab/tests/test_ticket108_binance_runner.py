@@ -67,6 +67,16 @@ class FakeIngress:
         return SimpleNamespace(admitted=True)
 
 
+class BatchFakeIngress(FakeIngress):
+    def __init__(self) -> None:
+        super().__init__()
+        self.batch_sizes: list[int] = []
+
+    def admit_batch(self, records, *, clock):
+        self.batch_sizes.append(len(records))
+        return tuple(SimpleNamespace(admitted=True, duplicate=False) for _ in records)
+
+
 class FakeRuntime:
     def __init__(self, phase: RuntimePhase = RuntimePhase.OPERATING) -> None:
         self.phase = phase
@@ -88,6 +98,17 @@ class FakeRuntime:
         self.recovery_calls.append(recovered_at)
         self.phase = RuntimePhase.FROZEN_READY
         return self.projection()
+
+
+class BatchFakeRuntime(FakeRuntime):
+    def __init__(self) -> None:
+        super().__init__()
+        self.batch_sizes: list[int] = []
+
+    def process_next_batch(self, *, max_items: int, clock):
+        self.batch_sizes.append(max_items)
+        self.process_calls += max_items
+        return tuple(object() for _ in range(max_items))
 
 
 class PaperDispatchRuntime(FakeRuntime):
@@ -269,6 +290,33 @@ def test_runner_stops_at_record_budget_and_closes_the_fake_stream() -> None:
     assert result.stop_reason == "record_budget"
     assert stop_event.is_set()
     assert runtime.process_calls == 0
+
+
+def test_runner_uses_bounded_ordered_batches_for_market_observations() -> None:
+    first = generation()
+    records = [BinanceGenerationStarted(first)] + [aggregate_record(first) for _ in range(9)]
+    connector = FakeConnector(records)
+    ingress = BatchFakeIngress()
+    runtime = BatchFakeRuntime()
+    runner = BinancePublicRuntimeRunner(
+        connector=connector,
+        ingress=ingress,
+        runtime=runtime,
+        clock=lambda: NOW,
+    )
+
+    result = runner.run(
+        operator_start_confirmed=True,
+        stop_event=threading.Event(),
+        max_records=20,
+        max_seconds=1.0,
+    )
+
+    assert ingress.batch_sizes == [8, 1]
+    assert result.observations_admitted == 9
+    assert result.ingress_items_processed == 9
+    assert runtime.process_calls == 9
+    assert runtime.batch_sizes == [8, 1]
 
 
 def test_runner_freezes_and_requires_explicit_resume_after_generation_ends() -> None:

@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import shutil
 import sqlite3
-from typing import Any, NoReturn, Protocol, cast
+from typing import Any, Callable, NoReturn, Protocol, cast
 
 from gridlab.accounting.allocation import (
     AllocationProjection,
@@ -106,6 +106,7 @@ from gridlab.runtime.market_data import (
     MarketKline,
     MarketTrade,
 )
+
 from gridlab.runtime.binance_safety_source import (
     BINANCE_PUBLIC_SERVER_TIME_ENDPOINT,
     BinanceExchangeInfoEvidenceV1,
@@ -140,6 +141,7 @@ from gridlab.runtime.contracts import (
     make_market_data_ingress_item as make_market_data_ingress_item,
 )
 
+MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 8
 UTC = timezone.utc
 
 
@@ -4091,6 +4093,13 @@ class SQLiteModeIsolatedRuntime:
             return entry
         if entry.projection.paper_initial_risk_baseline is None:
             return entry
+        # Current market/venue safety is evaluated when an eligible
+        # REST-reconciled aggregate trade can drive a canonical order decision.
+        # BBO and safety-source events are journaled facts, but without an
+        # aggregate fill-liquidity observation they must not turn a temporarily
+        # unavailable aggregate input into a durable order-admission refusal.
+        if item.aggregate_trade_observation is None:
+            return entry
 
         try:
             safety_build = self._build_current_paper_safety_in_transaction(
@@ -4138,8 +4147,6 @@ class SQLiteModeIsolatedRuntime:
         entry = self._attach_paper_safety_build(
             entry, safety_build, prior_fingerprint=prior.fingerprint
         )
-        if item.aggregate_trade_observation is None:
-            return entry
 
         allocation = self._allocation_journal._projection(connection)
         fill_ids = tuple(
@@ -7269,6 +7276,7 @@ class SQLiteModeIsolatedRuntime:
         item: RuntimeIngressItem,
         *,
         committed_at: DomainTime,
+        _connection: sqlite3.Connection | None = None,
     ) -> IngressAdmissionReceipt:
         if item.kind in {
             IngressItemKind.MARKET_EVENT,
@@ -7351,9 +7359,11 @@ class SQLiteModeIsolatedRuntime:
                     "Binance safety evidence endpoint does not match its evidence type"
                 )
         item_json = _json(_encode_ingress_item(item))
-        connection = self._connect()
+        owns_connection = _connection is None
+        connection = _connection if _connection is not None else self._connect()
         try:
-            connection.execute("BEGIN IMMEDIATE")
+            if owns_connection:
+                connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
                 "SELECT ingress_sequence FROM runtime_ingress WHERE item_id = ?",
                 (item.item_id,),
@@ -7366,7 +7376,8 @@ class SQLiteModeIsolatedRuntime:
                     candidate_event_time=item.event.event_time,
                     committed_at=committed_at,
                 )
-                connection.commit()
+                if owns_connection:
+                    connection.commit()
                 return IngressAdmissionReceipt(
                     schema_version="runtime-ingress-admission-receipt/v1",
                     admitted=False,
@@ -7402,7 +7413,8 @@ class SQLiteModeIsolatedRuntime:
                     candidate_event_time=item.event.event_time,
                     committed_at=committed_at,
                 )
-                connection.commit()
+                if owns_connection:
+                    connection.commit()
                 return IngressAdmissionReceipt(
                     schema_version="runtime-ingress-admission-receipt/v1",
                     admitted=False,
@@ -7423,7 +7435,8 @@ class SQLiteModeIsolatedRuntime:
                 BackpressureConsequence.DECLARE_GAP,
                 BackpressureConsequence.FREEZE_RUNTIME,
             }:
-                connection.commit()
+                if owns_connection:
+                    connection.commit()
                 return IngressAdmissionReceipt(
                     schema_version="runtime-ingress-admission-receipt/v1",
                     admitted=False,
@@ -7453,7 +7466,8 @@ class SQLiteModeIsolatedRuntime:
                     _json(_encode_backpressure_snapshot(snapshot)),
                 ),
             )
-            connection.commit()
+            if owns_connection:
+                connection.commit()
             return IngressAdmissionReceipt(
                 schema_version="runtime-ingress-admission-receipt/v1",
                 admitted=True,
@@ -7463,6 +7477,52 @@ class SQLiteModeIsolatedRuntime:
                 committed_at=committed_at,
                 backpressure=snapshot,
             )
+        except Exception:
+            if owns_connection:
+                connection.rollback()
+            raise
+        finally:
+            if owns_connection:
+                connection.close()
+
+    def admit_transport_observation_batch(
+        self,
+        items: tuple[RuntimeIngressItem, ...],
+        *,
+        clock: Callable[[], DomainTime],
+    ) -> tuple[IngressAdmissionReceipt, ...]:
+        """Durably admit a small ordered batch in one SQLite commit.
+
+        Each observation keeps its own validation, deduplication key, backpressure
+        snapshot, ingress sequence, and timestamp. The batch shares only the
+        SQLite transaction that makes those individually typed rows durable.
+        A normal backpressure refusal commits the admitted prefix and stops the
+        batch so the runner can process that prefix and then stop explicitly.
+        """
+        if not isinstance(items, tuple) or not items:
+            raise TypeError("market ingress batch requires a non-empty tuple")
+        if len(items) > MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE:
+            raise ValueError("market ingress batch exceeds its fixed resource bound")
+        if not callable(clock):
+            raise TypeError("market ingress batch requires a per-item clock")
+        if any(not isinstance(item, RuntimeIngressItem) for item in items):
+            raise TypeError("market ingress batch contains an untyped item")
+
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            receipts: list[IngressAdmissionReceipt] = []
+            for item in items:
+                receipt = self.admit_transport_observation(
+                    item,
+                    committed_at=clock(),
+                    _connection=connection,
+                )
+                receipts.append(receipt)
+                if not receipt.admitted and not receipt.duplicate:
+                    break
+            connection.commit()
+            return tuple(receipts)
         except Exception:
             connection.rollback()
             raise
@@ -7476,10 +7536,13 @@ class SQLiteModeIsolatedRuntime:
         crash_after: RuntimeCrashBoundary | None = None,
         runtime_phase: RuntimePhase | None = None,
         dispatch_interlock_active: bool | None = None,
+        _connection: sqlite3.Connection | None = None,
     ) -> RuntimeJournalEntry | None:
-        connection = self._connect()
+        owns_connection = _connection is None
+        connection = _connection if _connection is not None else self._connect()
         try:
-            connection.execute("BEGIN IMMEDIATE")
+            if owns_connection:
+                connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
                 SELECT ingress_sequence, item_json
@@ -7490,7 +7553,8 @@ class SQLiteModeIsolatedRuntime:
                 """
             ).fetchone()
             if row is None:
-                connection.commit()
+                if owns_connection:
+                    connection.commit()
                 return None
             ingress_sequence = int(row[0])
             item = _decode_ingress_item(json.loads(row[1]))
@@ -7908,8 +7972,51 @@ class SQLiteModeIsolatedRuntime:
                 """,
                 (entry.processing_sequence, ingress_sequence),
             )
-            connection.commit()
+            if owns_connection:
+                connection.commit()
             return entry
+        except Exception:
+            if owns_connection:
+                connection.rollback()
+            raise
+        finally:
+            if owns_connection:
+                connection.close()
+
+    def process_next_batch(
+        self,
+        *,
+        max_items: int,
+        clock: Callable[[], DomainTime],
+    ) -> tuple[RuntimeJournalEntry, ...]:
+        """Process a bounded FIFO batch through the existing canonical path.
+
+        Every row still runs the same ``process_next`` logic in sequence. One
+        outer transaction reduces SQLite commit overhead and makes recovery
+        all-or-none at this batch boundary; no adapter dispatch occurs here.
+        """
+        if (
+            type(max_items) is not int
+            or not 1 <= max_items <= MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE
+        ):
+            raise ValueError("runtime processing batch exceeds its fixed resource bound")
+        if not callable(clock):
+            raise TypeError("runtime processing batch requires a per-item clock")
+
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            entries: list[RuntimeJournalEntry] = []
+            for _ in range(max_items):
+                entry = self.process_next(
+                    committed_at=clock(),
+                    _connection=connection,
+                )
+                if entry is None:
+                    break
+                entries.append(entry)
+            connection.commit()
+            return tuple(entries)
         except Exception:
             connection.rollback()
             raise
