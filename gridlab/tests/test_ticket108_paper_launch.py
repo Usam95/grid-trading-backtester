@@ -15,9 +15,12 @@ from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
 from gridlab.runtime.paper_launch import (
     SHAKEDOWN_CAPITAL,
     SHAKEDOWN_FEE_RESERVE,
+    _market_data_config,
+    _market_policy,
     _await_initial_generation_and_candles,
     _finish_warmup_generation,
     _runtime_seed,
+    _startup_failure_report,
     derive_engineering_paper_shakedown_epoch,
     engineering_paper_shakedown_adaptation_policy,
     engineering_paper_shakedown_configuration,
@@ -386,6 +389,36 @@ def test_warmup_handoff_rejects_a_buffered_event_from_another_generation():
             expected_generation=generation,
             stop_event=stop_event,
         )
+
+
+def test_pre_runtime_failure_report_is_nonqualifying_and_records_zero_effects():
+    policy = _market_policy()
+    report = _startup_failure_report(
+        attempt_identity="sha256:attempt",
+        started_at=DomainTime(AT),
+        failed_at=DomainTime(AT + timedelta(seconds=1)),
+        failure_stage="public_warmup",
+        failure="AGGREGATE_RECONCILIATION_STALE: REST trade age exceeded limit",
+        source_revision="a" * 40,
+        source_identity="sha256:source",
+        build_identity="sha256:build",
+        market_policy=policy,
+        connector_config=_market_data_config(policy),
+        requested_duration_seconds=1800,
+        database_path=None,
+        warmup_generation=None,
+        warmup_generation_close=None,
+    )
+
+    assert report["run_state"] == "STARTUP_ABORTED_BEFORE_RUNTIME"
+    assert report["profile_kind"] == "ENGINEERING_PAPER"
+    assert report["evidence_authority"] == "NON_QUALIFYING"
+    assert report["credentials_used"] is False
+    assert report["real_orders_sent"] is False
+    assert report["qualification_credit"] is False
+    assert report["virtual_allocation_preset"]["effects_committed"] is False
+    assert report["operation"]["paper_dispatches"] == 0
+    assert report["failure"].endswith("REST trade age exceeded limit")
 
 
 def test_shakedown_execution_policy_leaves_canonical_order_headroom():

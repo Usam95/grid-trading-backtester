@@ -334,6 +334,15 @@ def launch_local_engineering_paper(
             "platform": sys.platform,
         },
     )
+    launch_started_at = _utc_now()
+    launch_attempt_identity = content_identity(
+        "engineering-paper-launch-attempt/v1",
+        {
+            "source_identity": source_identity,
+            "started_at": launch_started_at.value.isoformat(),
+            "nonce": uuid.uuid4().hex,
+        },
+    )
 
     market_policy = _market_policy()
     safety_policy = _safety_source_policy()
@@ -364,6 +373,14 @@ def launch_local_engineering_paper(
     warmup_kline_records_discarded_after_plan = 0
     database_path: Path | None = None
     evidence_path: Path | None = None
+    failure_stage = "public_warmup"
+    startup_failure_path = (
+        root
+        / "analysis-reports"
+        / "engineering-paper"
+        / "reports"
+        / f"ticket108-paper-startup-{launch_attempt_identity.removeprefix('sha256:')[:16]}.json"
+    )
 
     try:
         (
@@ -387,6 +404,7 @@ def launch_local_engineering_paper(
         )
         warmup_records_seen += handoff_records_seen
         warmup_non_kline_records_not_admitted += handoff_non_kline_records_not_admitted
+        failure_stage = "public_safety_and_plan"
         safety_collector.collect_server_time()
         exchange_info = safety_collector.collect_exchange_info(symbol=PAPER_SYMBOL)
         venue_rules = production_venue_rules_from_exchange_info(exchange_info)
@@ -503,6 +521,7 @@ def launch_local_engineering_paper(
             / "reports"
             / f"ticket108-paper-shakedown-{suffix}.json"
         )
+        failure_stage = "durable_runtime_setup"
         runtime_options = {
             "seed": seed,
             "ingress_policy": _ingress_policy(),
@@ -601,6 +620,7 @@ def launch_local_engineering_paper(
             safety_source_collector=safety_collector,
             safety_source_refresh_interval=timedelta(seconds=30),
         )
+        failure_stage = "active_runtime"
         runner_result = runner.run(
             operator_start_confirmed=True,
             stop_event=stop_event,
@@ -626,8 +646,28 @@ def launch_local_engineering_paper(
                 runtime.recover(recovered_at=_utc_now())
             except Exception as recover_exc:
                 failure += f"; recovery failed: {type(recover_exc).__name__}: {recover_exc}"
-        if database_path is None:
-            raise
+        if runtime is None:
+            startup_failure = _startup_failure_report(
+                attempt_identity=launch_attempt_identity,
+                started_at=launch_started_at,
+                failed_at=_utc_now(),
+                failure_stage=failure_stage,
+                failure=failure,
+                source_revision=revision,
+                source_identity=source_identity,
+                build_identity=build_identity,
+                market_policy=market_policy,
+                connector_config=connector_config,
+                requested_duration_seconds=duration,
+                database_path=database_path,
+                warmup_generation=warmup_generation,
+                warmup_generation_close=warmup_generation_close,
+            )
+            _write_json_atomically(startup_failure_path, startup_failure)
+            raise RuntimeError(
+                f"Paper launch aborted before runtime start; startup evidence saved to "
+                f"{startup_failure_path}: {failure}"
+            ) from exc
     finally:
         stop_event.set()
         warmup_stop_event.set()
@@ -770,7 +810,10 @@ def _await_initial_generation_and_candles(
         except StopIteration as exc:
             raise RuntimeError("Binance public connector ended during startup warmup") from exc
         if isinstance(record, BinanceConnectorIncident):
-            raise RuntimeError(f"Binance connector incident during startup: {record.incident.kind}")
+            raise RuntimeError(
+                f"Binance connector incident during startup: {record.incident.kind}: "
+                f"{record.incident.detail} (generation={record.generation_identity})"
+            )
         if isinstance(record, BinanceGenerationStarted):
             if generation is not None:
                 raise RuntimeError("startup warmup observed more than one generation")
@@ -841,7 +884,8 @@ def _finish_warmup_generation(
             break
         if isinstance(record, BinanceConnectorIncident):
             raise RuntimeError(
-                f"Binance connector incident while closing warmup: {record.incident.kind}"
+                f"Binance connector incident while closing warmup: {record.incident.kind}: "
+                f"{record.incident.detail}"
             )
         if isinstance(record, BinanceGenerationClosed):
             if expected_generation is not None and (
@@ -1339,6 +1383,94 @@ def _collect_run_evidence(
         },
         "failure": failure,
         "qualification_credit": False,
+    }
+
+
+def _startup_failure_report(
+    *,
+    attempt_identity: str,
+    started_at: DomainTime,
+    failed_at: DomainTime,
+    failure_stage: str,
+    failure: str,
+    source_revision: str,
+    source_identity: str,
+    build_identity: str,
+    market_policy: BinanceAggregateTradeReconciliationPolicy,
+    connector_config: BinancePublicMarketDataConfig,
+    requested_duration_seconds: int,
+    database_path: Path | None,
+    warmup_generation: MarketDataGeneration | None,
+    warmup_generation_close: BinanceGenerationClosed | None,
+) -> dict[str, object]:
+    """Preserve a failed pre-runtime attempt without implying any Paper effects."""
+    return {
+        "schema_version": "engineering-paper-startup-failure/v1",
+        "run_state": "STARTUP_ABORTED_BEFORE_RUNTIME",
+        "launch_attempt_identity": attempt_identity,
+        "started_at": started_at.value.isoformat(),
+        "failed_at": failed_at.value.isoformat(),
+        "failure_stage": failure_stage,
+        "failure": failure,
+        "profile_kind": "ENGINEERING_PAPER",
+        "evidence_authority": "NON_QUALIFYING",
+        "execution_mode": "PAPER_SIMULATED",
+        "market_data_access": "PUBLIC_ONLY",
+        "credentials_used": False,
+        "private_account_feed_used": False,
+        "real_orders_sent": False,
+        "qualification_credit": False,
+        "source": {
+            "revision": source_revision,
+            "source_identity": source_identity,
+            "build_identity": build_identity,
+        },
+        "pair": {
+            "symbol": PAPER_SYMBOL,
+            "base_asset": PAPER_BASE_ASSET,
+            "quote_asset": PAPER_QUOTE_ASSET,
+        },
+        "virtual_allocation_preset": {
+            "maximum_quote_capital": str(SHAKEDOWN_CAPITAL.decimal),
+            "initial_base_holdings": str(SHAKEDOWN_INITIAL_BASE.decimal),
+            "initial_quote_holdings": str(SHAKEDOWN_CAPITAL.decimal),
+            "effects_committed": False,
+        },
+        "market": {
+            "policy_identity": market_policy.identity,
+            "policy": asdict(market_policy),
+            "connector_config": asdict(connector_config),
+            "source_limitation": (
+                "REST-observed aggregate trades and sequence-validated bounded depth; "
+                "not proof of complete raw-trade delivery"
+            ),
+            "warmup_generation_identity": (
+                warmup_generation.source_identity if warmup_generation is not None else None
+            ),
+            "warmup_generation_close": (
+                {
+                    "generation_identity": (warmup_generation_close.generation.source_identity),
+                    "closure_reason": warmup_generation_close.generation.closure_reason,
+                    "quality": warmup_generation_close.quality.value,
+                    "metrics": asdict(warmup_generation_close.metrics),
+                }
+                if warmup_generation_close is not None
+                else None
+            ),
+        },
+        "operation": {
+            "requested_duration_seconds": requested_duration_seconds,
+            "maximum_runtime_records": MAX_RUN_RECORDS,
+            "maximum_warmup_seconds": MAX_WARMUP_SECONDS,
+            "maximum_warmup_records": MAX_WARMUP_RECORDS,
+            "maximum_reconnects": 0,
+            "runtime_initialized": False,
+            "operator_start_confirmed": False,
+            "paper_dispatches": 0,
+            "managed_orders": 0,
+            "fills": 0,
+            "database_path": str(database_path.resolve()) if database_path is not None else None,
+        },
     }
 
 

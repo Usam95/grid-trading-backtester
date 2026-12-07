@@ -462,9 +462,14 @@ report and this ticket's `Answer`.
   `--confirm-start` operator action, starts from live exchangeInfo venue rules,
   and fails closed on source-generation, freshness, accounting, or recovery
   mismatches. It has no private credentials or venue-order transport.
-- Focused Ticket 108, 21, 25, 26, allocation-persistence and safety-posture
-  regressions: **539 passed**. Focused Ruff and formatting checks pass. These
-  checks use deterministic local fixtures and do not establish live operation.
+- The combined focused Ticket 108, 21, 25, 26, allocation-persistence and
+  safety-posture run passed **539 tests** before startup-failure reporting was
+  added. After that addition, all **19** Paper-launch tests pass. Ruff passes
+  across changed Python files; these deterministic fixture checks do not
+  establish live operation.
+- A pre-runtime failure now emits its own persisted non-qualifying startup
+  report with the exact source incident detail and generation-close metrics;
+  a failed source preflight cannot be mistaken for an operating Paper run.
 - The bounded public-data shakedown and its persisted evidence report remain
   required before acceptance can be marked complete. Ticket 29 retention and
   Ticket 30 automatic backup cadence remain separate, incomplete criteria.
