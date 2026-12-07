@@ -511,6 +511,14 @@ class GridStrategy(Strategy):
             if not isinstance(request, OrderDecisionInput):
                 self.exact_decision_refusals.append("exact_decision_input_has_unsupported_type")
                 continue
+            if request.schema_version not in {
+                "order-decision-input/v1",
+                "order-decision-input/v2",
+            }:
+                self.exact_decision_refusals.append(
+                    "historical_non_qualifying_decision_input_rejected"
+                )
+                continue
             cause = request.cause
             source_key = (cause.source_system, cause.source_stream, cause.generation_id)
             cause_key = (*source_key, cause.event_id)

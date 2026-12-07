@@ -2,18 +2,24 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any, Protocol, cast, runtime_checkable
 
 from gridlab.canonical._identity import content_identity, identity_payload
+from gridlab.canonical.candle_simulation import CandleBar
 from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
+from gridlab.canonical.values import ExactDecimal
 
 
 class MarketEventKind(str, Enum):
     TRADE = "TRADE"
+    AGGREGATE_TRADE = "AGGREGATE_TRADE"
+    KLINE = "KLINE"
     BBO = "BBO"
     DEPTH_DIFF = "DEPTH_DIFF"
+    DEPTH_DERIVED_BBO = "DEPTH_DERIVED_BBO"
 
 
 class DepthDecision(str, Enum):
@@ -51,6 +57,156 @@ class MarketTrade:
     @property
     def content_identity(self) -> str:
         return content_identity("market-trade/v1", identity_payload(self))
+
+
+@dataclass(frozen=True, slots=True)
+class MarketAggregateTrade:
+    schema_version: str
+    source_event_key: str
+    source_sequence: int
+    symbol: str
+    aggregate_id: int
+    first_trade_id: int
+    last_trade_id: int
+    trade_time: DomainTime
+    received_time: DomainTime
+    price: str
+    quantity: str
+    buyer_is_maker: bool
+    is_best_match: bool
+
+    def __post_init__(self) -> None:
+        if (
+            self.schema_version != "market-aggregate-trade/v1"
+            or type(self.source_event_key) is not str
+            or not self.source_event_key
+            or type(self.source_sequence) is not int
+            or type(self.symbol) is not str
+            or not self.symbol
+            or type(self.aggregate_id) is not int
+            or self.aggregate_id < 0
+            or self.source_sequence != self.aggregate_id
+            or type(self.first_trade_id) is not int
+            or self.first_trade_id < 0
+            or type(self.last_trade_id) is not int
+            or self.last_trade_id < self.first_trade_id
+            or type(self.price) is not str
+            or not self.price
+            or type(self.quantity) is not str
+            or not self.quantity
+            or type(self.buyer_is_maker) is not bool
+            or type(self.is_best_match) is not bool
+        ):
+            raise ValueError("invalid market aggregate trade")
+
+    @property
+    def side(self) -> str:
+        return "SELL" if self.buyer_is_maker else "BUY"
+
+    @property
+    def content_identity(self) -> str:
+        return self.normalized_content_identity
+
+    @property
+    def normalized_content_identity(self) -> str:
+        return content_identity(
+            "market-aggregate-trade-content/v1",
+            {
+                "schema_version": self.schema_version,
+                "source_event_key": self.source_event_key,
+                "source_sequence": self.source_sequence,
+                "symbol": self.symbol,
+                "aggregate_id": self.aggregate_id,
+                "first_trade_id": self.first_trade_id,
+                "last_trade_id": self.last_trade_id,
+                "trade_time": self.trade_time,
+                "price": self.price,
+                "quantity": self.quantity,
+                "buyer_is_maker": self.buyer_is_maker,
+                "is_best_match": self.is_best_match,
+            },
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class MarketKline:
+    """One fully closed Binance Spot 1m candle with exact source decimals."""
+
+    schema_version: str
+    source_event_key: str
+    source_sequence: int
+    symbol: str
+    interval: str
+    open_time_ms: int
+    close_time_ms: int
+    event_time: DomainTime
+    received_time: DomainTime
+    open: str
+    high: str
+    low: str
+    close: str
+    volume: str
+
+    def __post_init__(self) -> None:
+        if (
+            self.schema_version != "market-kline/v1"
+            or type(self.source_event_key) is not str
+            or type(self.source_sequence) is not int
+            or type(self.symbol) is not str
+            or not self.symbol
+            or type(self.interval) is not str
+            or self.interval != "1m"
+            or type(self.open_time_ms) is not int
+            or self.open_time_ms <= 0
+            or self.open_time_ms % 60_000 != 0
+            or type(self.close_time_ms) is not int
+            or self.close_time_ms != self.open_time_ms + 59_999
+            or self.source_sequence != self.open_time_ms
+            or self.source_event_key
+            != f"binance-spot:{self.symbol}:kline:{self.interval}:{self.open_time_ms}"
+            or not isinstance(self.event_time, DomainTime)
+            or not isinstance(self.received_time, DomainTime)
+            or any(
+                type(value) is not str
+                for value in (self.open, self.high, self.low, self.close, self.volume)
+            )
+        ):
+            raise ValueError("invalid closed Spot kline identity or timestamps")
+        try:
+            prices = tuple(Decimal(value) for value in (self.open, self.high, self.low, self.close))
+            volume = Decimal(self.volume)
+        except (InvalidOperation, TypeError) as exc:
+            raise ValueError("closed Spot kline values must be decimal strings") from exc
+        if (
+            any(not value.is_finite() or value <= 0 for value in prices)
+            or not volume.is_finite()
+            or volume < 0
+        ):
+            raise ValueError("closed Spot kline prices must be positive and volume non-negative")
+        open_price, high_price, low_price, close_price = prices
+        if low_price > min(open_price, close_price) or high_price < max(open_price, close_price):
+            raise ValueError("closed Spot kline high and low are inconsistent with open and close")
+
+    @property
+    def candle_bar(self) -> CandleBar:
+        """Adapt to the canonical candle input without losing decimal precision."""
+        return CandleBar(
+            sequence=self.open_time_ms // 60_000,
+            closed_at=DomainTime(
+                datetime(1970, 1, 1, tzinfo=timezone.utc)
+                + timedelta(milliseconds=self.close_time_ms)
+            ),
+            open=ExactDecimal.parse(self.open, kind="price"),
+            high=ExactDecimal.parse(self.high, kind="price"),
+            low=ExactDecimal.parse(self.low, kind="price"),
+            close=ExactDecimal.parse(self.close, kind="price"),
+            volume=ExactDecimal.parse(self.volume, kind="base_quantity"),
+            complete=True,
+        )
+
+    @property
+    def content_identity(self) -> str:
+        return content_identity("market-kline/v1", identity_payload(self))
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +253,128 @@ class DepthDiff:
 
 
 @dataclass(frozen=True, slots=True)
+class DepthDerivedBBOObservation:
+    schema_version: str
+    source_event_key: str
+    source_sequence_scope: str
+    source_sequence: int
+    symbol: str
+    depth_generation_identity: str
+    transport_generation_identity: str
+    snapshot_identity: str
+    snapshot_last_update_id: int
+    snapshot_limit: int
+    first_update_id: int
+    final_update_id: int
+    event_time: DomainTime
+    received_time: DomainTime
+    bid_price: str
+    bid_quantity: str
+    ask_price: str
+    ask_quantity: str
+    bid_coverage_bound: str
+    ask_coverage_bound: str
+    coverage_status: str
+    derivation_rule_version: str
+    source_payload_identity: str
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "market-depth-derived-bbo/v1":
+            raise ValueError("invalid depth-derived BBO schema")
+        if (
+            type(self.source_event_key) is not str
+            or not self.source_event_key
+            or type(self.source_sequence_scope) is not str
+            or not self.source_sequence_scope
+            or type(self.symbol) is not str
+            or not self.symbol
+            or not _is_sha256_identity(self.depth_generation_identity)
+            or type(self.transport_generation_identity) is not str
+            or not self.transport_generation_identity
+            or not _is_sha256_identity(self.snapshot_identity)
+            or type(self.source_sequence) is not int
+            or self.source_sequence <= 0
+            or type(self.snapshot_last_update_id) is not int
+            or type(self.snapshot_limit) is not int
+            or type(self.first_update_id) is not int
+            or type(self.final_update_id) is not int
+            or self.snapshot_last_update_id <= 0
+            or not 1 <= self.snapshot_limit <= 1000
+            or self.first_update_id <= 0
+            or self.final_update_id < self.first_update_id
+            or self.final_update_id <= self.snapshot_last_update_id
+            or self.source_sequence != self.final_update_id
+            or not isinstance(self.event_time, DomainTime)
+            or not isinstance(self.received_time, DomainTime)
+            or any(
+                type(value) is not str or not value
+                for value in (
+                    self.bid_price,
+                    self.bid_quantity,
+                    self.ask_price,
+                    self.ask_quantity,
+                    self.bid_coverage_bound,
+                    self.ask_coverage_bound,
+                )
+            )
+            or self.coverage_status != "WITHIN_INITIAL_SNAPSHOT"
+            or self.derivation_rule_version != "binance-depth-derived-bbo/v1"
+            or len(self.source_payload_identity) != 64
+            or any(
+                character not in "0123456789abcdef" for character in self.source_payload_identity
+            )
+        ):
+            raise ValueError("invalid depth-derived BBO observation")
+        expected_key = (
+            f"binance-depth-derived-bbo:{self.symbol}:"
+            f"{self.depth_generation_identity}:{self.final_update_id}"
+        )
+        if (
+            self.source_event_key != expected_key
+            or self.source_sequence_scope != f"depth-derived:{self.depth_generation_identity}"
+        ):
+            raise ValueError("depth-derived BBO source identity fields must agree")
+        try:
+            bid_price = Decimal(self.bid_price)
+            bid_quantity = Decimal(self.bid_quantity)
+            ask_price = Decimal(self.ask_price)
+            ask_quantity = Decimal(self.ask_quantity)
+            bid_coverage_bound = Decimal(self.bid_coverage_bound)
+            ask_coverage_bound = Decimal(self.ask_coverage_bound)
+        except InvalidOperation as exc:
+            raise ValueError("depth-derived BBO levels must be decimal strings") from exc
+        levels = (
+            bid_price,
+            bid_quantity,
+            ask_price,
+            ask_quantity,
+            bid_coverage_bound,
+            ask_coverage_bound,
+        )
+        if any(not level.is_finite() or level <= 0 for level in levels):
+            raise ValueError("depth-derived BBO prices and quantities must be positive")
+        if (
+            bid_price < bid_coverage_bound
+            or ask_price > ask_coverage_bound
+            or bid_price >= ask_price
+        ):
+            raise ValueError("depth-derived BBO quote is outside known coverage")
+
+    @property
+    def content_identity(self) -> str:
+        return content_identity("market-depth-derived-bbo/v1", identity_payload(self))
+
+
+def _is_sha256_identity(value: object) -> bool:
+    return (
+        type(value) is str
+        and len(value) == 71
+        and value.startswith("sha256:")
+        and all(character in "0123456789abcdef" for character in value[7:])
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class MarketDataGeneration:
     schema_version: str
     source_name: str
@@ -134,6 +412,7 @@ class MarketDataSnapshot:
     trades: tuple[MarketTrade, ...] = ()
     bbo: tuple[BestBidOffer, ...] = ()
     depth: tuple[DepthDiff, ...] = ()
+    aggregate_trades: tuple[MarketAggregateTrade, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,26 +493,28 @@ class MarketDataCaptureEngine:
         )
         events: list[CanonicalEvent] = []
         trades: list[MarketTrade] = []
+        aggregate_trades: list[MarketAggregateTrade] = []
         bbo: list[BestBidOffer] = []
         depth: list[DepthDiff] = []
         incidents: list[MarketIncident] = []
-        last_sequence = -1
+        last_sequence_by_stream: dict[str, int] = {}
         last_update_id = 0
         observed = 0
         anomalies = 0
         bridge_status = DepthDecision.DOWNGRADE
         for raw in source.stream():
             observed += 1
+            kind = MarketEventKind(str(raw["kind"]))
             event = normalize_market_event(
                 raw, EventSource(system=source_name, stream=str(raw["kind"]))
             )
             events.append(event)
-            if event.source_sequence <= last_sequence:
+            last_sequence = last_sequence_by_stream.get(kind.value)
+            if last_sequence is not None and event.source_sequence <= last_sequence:
                 anomalies += 1
                 incidents.append(MarketIncident("OUT_OF_ORDER", event.event_id, event.event_id))
                 continue
-            last_sequence = event.source_sequence
-            kind = MarketEventKind(str(raw["kind"]))
+            last_sequence_by_stream[kind.value] = event.source_sequence
             if kind is MarketEventKind.TRADE:
                 trade = MarketTrade(
                     schema_version="market-trade/v1",
@@ -247,6 +528,23 @@ class MarketDataCaptureEngine:
                     side=str(raw["payload"]["side"]),
                 )
                 trades.append(trade)
+            elif kind is MarketEventKind.AGGREGATE_TRADE:
+                aggregate = MarketAggregateTrade(
+                    schema_version="market-aggregate-trade/v1",
+                    source_event_key=event.source_event_key,
+                    source_sequence=event.source_sequence,
+                    symbol=raw["symbol"],
+                    aggregate_id=raw["payload"]["aggregate_id"],
+                    first_trade_id=raw["payload"]["first_trade_id"],
+                    last_trade_id=raw["payload"]["last_trade_id"],
+                    trade_time=event.event_time,
+                    received_time=event.received_time,
+                    price=raw["payload"]["price"],
+                    quantity=raw["payload"]["quantity"],
+                    buyer_is_maker=raw["payload"]["buyer_is_maker"],
+                    is_best_match=raw["payload"]["is_best_match"],
+                )
+                aggregate_trades.append(aggregate)
             elif kind is MarketEventKind.BBO:
                 bbo.append(
                     BestBidOffer(
@@ -262,7 +560,7 @@ class MarketDataCaptureEngine:
                         ask_quantity=str(raw["payload"]["ask_quantity"]),
                     )
                 )
-            else:
+            elif kind is MarketEventKind.DEPTH_DIFF:
                 update_id = int(raw["payload"]["update_id"])
                 first_update_id = int(raw["payload"].get("first_update_id", update_id))
                 if update_id <= last_update_id:
@@ -302,6 +600,8 @@ class MarketDataCaptureEngine:
                 depth.append(diff)
                 self._depth_ring.append(diff)
                 last_update_id = update_id
+            else:
+                raise ValueError(f"unsupported market event kind {kind!r}")
         if (
             self._active_generation
             and predecessor_identity
@@ -339,6 +639,7 @@ class MarketDataCaptureEngine:
             trades=tuple(trades),
             bbo=tuple(bbo),
             depth=tuple(depth),
+            aggregate_trades=tuple(aggregate_trades),
         )
         return MarketCaptureResult(
             schema_version="market-capture-result/v1",

@@ -172,6 +172,131 @@ class FreshnessEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class EngineeringPaperLocalExecutionEvidenceV1:
+    """Transaction-bound local execution evidence for non-qualifying Paper runs."""
+
+    schema_version: str
+    run_context_fingerprint: str
+    profile_fingerprint: str
+    policy_fingerprint: str
+    allocation_fingerprint: str
+    allocation_processing_position: int
+    runtime_journal_position: int
+    paper_snapshot_fingerprint: str
+    accepted_order_ids: tuple[str, ...]
+    outcome_unknown_ids: tuple[str, ...]
+    market_policy_fingerprint: str
+    market_generation: str
+    observed_at: DomainTime
+    committed_at: DomainTime
+    max_age: timedelta
+    freshness: EvidenceCondition
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "accepted_order_ids", tuple(sorted(self.accepted_order_ids)))
+        object.__setattr__(self, "outcome_unknown_ids", tuple(sorted(self.outcome_unknown_ids)))
+        if self.schema_version != "engineering-paper-local-execution-evidence/v1":
+            raise ValueError("unsupported Paper local execution evidence schema")
+        fingerprints = (
+            self.run_context_fingerprint,
+            self.profile_fingerprint,
+            self.policy_fingerprint,
+            self.allocation_fingerprint,
+            self.paper_snapshot_fingerprint,
+            self.market_policy_fingerprint,
+            self.market_generation,
+        )
+        if any(not value.startswith("sha256:") for value in fingerprints):
+            raise ValueError("Paper local execution evidence identities are required")
+        if (
+            min(
+                self.allocation_processing_position,
+                self.runtime_journal_position,
+            )
+            < 0
+        ):
+            raise ValueError("Paper evidence positions and generation must be non-negative")
+        if self.max_age <= timedelta(0):
+            raise ValueError("Paper local execution maximum age must be positive")
+        if self.observed_at.value > self.committed_at.value:
+            raise ValueError("Paper evidence observation cannot follow its commit")
+        if any(
+            not value.startswith("sha256:")
+            for value in (*self.accepted_order_ids, *self.outcome_unknown_ids)
+        ):
+            raise ValueError("Paper order identities must be content identities")
+
+    @property
+    def fingerprint(self) -> str:
+        return content_identity("engineering-paper-local-execution-evidence/v1", self)
+
+    @property
+    def condition(self) -> EvidenceCondition:
+        if self.outcome_unknown_ids:
+            return EvidenceCondition.UNAVAILABLE
+        return self.freshness
+
+    def condition_at(self, decision_time: DomainTime) -> EvidenceCondition:
+        age = decision_time.value - self.observed_at.value
+        if age < timedelta(0) or age > self.max_age:
+            return EvidenceCondition.STALE
+        return self.condition
+
+
+@dataclass(frozen=True, slots=True)
+class EngineeringPaperSafetyEvaluationV1:
+    schema_version: str
+    environment: str
+    authority: str
+    execution_evidence: EngineeringPaperLocalExecutionEvidenceV1
+    paper_decision_time: DomainTime
+    paper_input_fingerprint: str
+    paper_posture: SafetyPosture
+    paper_hazards: tuple[SafetyHazard, ...]
+    paper_reason_codes: tuple[str, ...]
+    paper_loss_warning: bool
+    paper_daily_loss_latched: bool
+    paper_run_drawdown_latched: bool
+    paper_global_stop_latched: bool
+    paper_allowed_command_classes: tuple[AllowedCommandClass, ...]
+    paper_placement_allowed: bool
+    paper_replacement_allowed: bool
+    paper_downward_bound_shift_allowed: bool
+    paper_fixed_quote_sizing_increase_allowed: bool
+    paper_permitted_recovery_obligation_ids: tuple[str, ...]
+    paper_clock_offset: ExactDecimal
+    paper_scheduling_delay: ExactDecimal
+    paper_round_trip_latency: ExactDecimal
+    paper_lifecycle: LifecycleFacts
+    paper_freshness: tuple[FreshnessEvidence, ...]
+    paper_venue_evidence_id: str
+    paper_wind_down_deadline: DomainTime | None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "paper_hazards", tuple(self.paper_hazards))
+        object.__setattr__(self, "paper_reason_codes", tuple(self.paper_reason_codes))
+        object.__setattr__(
+            self, "paper_allowed_command_classes", tuple(self.paper_allowed_command_classes)
+        )
+        object.__setattr__(
+            self,
+            "paper_permitted_recovery_obligation_ids",
+            tuple(self.paper_permitted_recovery_obligation_ids),
+        )
+        object.__setattr__(self, "paper_freshness", tuple(self.paper_freshness))
+        if self.schema_version != "engineering-paper-safety-evaluation/v1":
+            raise ValueError("unsupported Paper safety evaluation schema")
+        if self.environment != "ENGINEERING_PAPER" or self.authority != "NON_QUALIFYING":
+            raise ValueError("Paper safety authority is fixed and non-qualifying")
+        if not self.paper_input_fingerprint.startswith("sha256:"):
+            raise ValueError("Paper safety input fingerprint is required")
+
+    @property
+    def fingerprint(self) -> str:
+        return content_identity("engineering-paper-safety-evaluation/v1", self)
+
+
+@dataclass(frozen=True, slots=True)
 class ClockEvidence:
     schema_version: str
     condition: EvidenceCondition
@@ -377,7 +502,7 @@ def _seconds(value: timedelta) -> ExactDecimal:
     )
 
 
-def evaluate_safety_posture(
+def _evaluate_safety_posture(
     *,
     decision_time: DomainTime,
     capital: CapitalCommitmentFacts,
@@ -390,6 +515,7 @@ def evaluate_safety_posture(
     recovery_obligations: tuple[RecoveryObligation, ...],
     venue: VenueConditionEvidence,
     prior_global_stop_latched: bool,
+    _paper_local_execution: EngineeringPaperLocalExecutionEvidenceV1 | None = None,
 ) -> SafetyEvaluation:
     evidence = tuple(sorted(freshness, key=lambda item: item.evidence_class.value))
     if {item.evidence_class for item in evidence} != set(EvidenceClass):
@@ -546,24 +672,28 @@ def evaluate_safety_posture(
                 item.evidence_id,
             )
         elif item.evidence_class is EvidenceClass.PRIVATE_STREAM and unhealthy:
-            _hazard(
-                hazards,
-                "private_stream_continuity_unhealthy",
-                SafetyPosture.FROZEN,
-                item.evidence_id,
-            )
+            if _paper_local_execution is None:
+                _hazard(
+                    hazards,
+                    "private_stream_continuity_unhealthy",
+                    SafetyPosture.FROZEN,
+                    item.evidence_id,
+                )
         elif item.evidence_class is EvidenceClass.CONTROL_PATH and (
             item.condition is EvidenceCondition.MISSING
             or age is None
             or age >= timedelta(seconds=10)
             or unhealthy
         ):
-            _hazard(
-                hazards,
-                "authenticated_control_path_unavailable",
-                SafetyPosture.FROZEN,
-                item.evidence_id,
-            )
+            if not (
+                _paper_local_execution is not None and item.condition is EvidenceCondition.MISSING
+            ):
+                _hazard(
+                    hazards,
+                    "authenticated_control_path_unavailable",
+                    SafetyPosture.FROZEN,
+                    item.evidence_id,
+                )
         elif item.evidence_class is EvidenceClass.CLOCK and unhealthy:
             _hazard(
                 hazards,
@@ -636,6 +766,18 @@ def evaluate_safety_posture(
 
     if lifecycle.grid_lifecycle == "CLOSED":
         _hazard(hazards, "grid_lifecycle_closed", SafetyPosture.CLOSED)
+
+    if _paper_local_execution is not None and (
+        _paper_local_execution.condition_at(decision_time) is not EvidenceCondition.HEALTHY
+        or _paper_local_execution.observed_at.value > decision_time.value
+        or _paper_local_execution.committed_at.value > decision_time.value
+    ):
+        _hazard(
+            hazards,
+            "paper_local_execution_state_unhealthy",
+            SafetyPosture.FROZEN,
+            _paper_local_execution.fingerprint,
+        )
 
     current_frozen = any(item.posture is SafetyPosture.FROZEN for item in hazards)
     if (
@@ -741,4 +883,127 @@ def evaluate_safety_posture(
         freshness=evidence,
         venue_evidence_id=venue.evidence_id,
         wind_down_deadline=venue.wind_down_deadline,
+    )
+
+
+def evaluate_safety_posture(
+    *,
+    decision_time: DomainTime,
+    capital: CapitalCommitmentFacts,
+    loss: LossFacts,
+    freshness: tuple[FreshnessEvidence, ...],
+    clock: ClockEvidence,
+    lifecycle: LifecycleFacts,
+    recovery: SafetyRecoveryFacts,
+    range_condition: RangeCondition,
+    recovery_obligations: tuple[RecoveryObligation, ...],
+    venue: VenueConditionEvidence,
+    prior_global_stop_latched: bool,
+) -> SafetyEvaluation:
+    """Evaluate formal safety using the unchanged v1 policy."""
+    return _evaluate_safety_posture(
+        decision_time=decision_time,
+        capital=capital,
+        loss=loss,
+        freshness=freshness,
+        clock=clock,
+        lifecycle=lifecycle,
+        recovery=recovery,
+        range_condition=range_condition,
+        recovery_obligations=recovery_obligations,
+        venue=venue,
+        prior_global_stop_latched=prior_global_stop_latched,
+    )
+
+
+def evaluate_engineering_paper_safety_posture(
+    *,
+    decision_time: DomainTime,
+    capital: CapitalCommitmentFacts,
+    loss: LossFacts,
+    freshness: tuple[FreshnessEvidence, ...],
+    clock: ClockEvidence,
+    lifecycle: LifecycleFacts,
+    recovery: SafetyRecoveryFacts,
+    range_condition: RangeCondition,
+    recovery_obligations: tuple[RecoveryObligation, ...],
+    venue: VenueConditionEvidence,
+    prior_global_stop_latched: bool,
+    execution_evidence: EngineeringPaperLocalExecutionEvidenceV1,
+) -> EngineeringPaperSafetyEvaluationV1:
+    """Evaluate Paper safety using transaction-bound local execution freshness.
+
+    PRIVATE_STREAM remains explicitly missing in the supplied canonical facts;
+    this Paper-only path substitutes no claim of venue-private continuity.
+    """
+    private_stream_facts = tuple(
+        item for item in freshness if item.evidence_class is EvidenceClass.PRIVATE_STREAM
+    )
+    if (
+        len(private_stream_facts) != 1
+        or private_stream_facts[0].condition is not EvidenceCondition.MISSING
+    ):
+        raise ValueError("Paper safety requires PRIVATE_STREAM=MISSING")
+    control_path_facts = tuple(
+        item for item in freshness if item.evidence_class is EvidenceClass.CONTROL_PATH
+    )
+    if len(control_path_facts) != 1:
+        raise ValueError("Paper safety requires exactly one CONTROL_PATH evidence item")
+    paper_freshness = tuple(
+        FreshnessEvidence(
+            schema_version=item.schema_version,
+            evidence_class=item.evidence_class,
+            condition=EvidenceCondition.MISSING,
+            observed_at=None,
+            evidence_id=item.evidence_id,
+        )
+        if item.evidence_class is EvidenceClass.CONTROL_PATH
+        else item
+        for item in freshness
+    )
+    if capital.allocation_fingerprint != execution_evidence.allocation_fingerprint:
+        raise ValueError("Paper execution evidence allocation does not match capital facts")
+    if execution_evidence.committed_at.value > decision_time.value:
+        raise ValueError("Paper execution evidence commit cannot follow the decision")
+    evaluation = _evaluate_safety_posture(
+        decision_time=decision_time,
+        capital=capital,
+        loss=loss,
+        freshness=paper_freshness,
+        clock=clock,
+        lifecycle=lifecycle,
+        recovery=recovery,
+        range_condition=range_condition,
+        recovery_obligations=recovery_obligations,
+        venue=venue,
+        prior_global_stop_latched=prior_global_stop_latched,
+        _paper_local_execution=execution_evidence,
+    )
+    return EngineeringPaperSafetyEvaluationV1(
+        schema_version="engineering-paper-safety-evaluation/v1",
+        environment="ENGINEERING_PAPER",
+        authority="NON_QUALIFYING",
+        execution_evidence=execution_evidence,
+        paper_decision_time=evaluation.decision_time,
+        paper_input_fingerprint=evaluation.input_fingerprint,
+        paper_posture=evaluation.posture,
+        paper_hazards=evaluation.hazards,
+        paper_reason_codes=evaluation.reason_codes,
+        paper_loss_warning=evaluation.loss_warning,
+        paper_daily_loss_latched=evaluation.daily_loss_latched,
+        paper_run_drawdown_latched=evaluation.run_drawdown_latched,
+        paper_global_stop_latched=evaluation.global_stop_latched,
+        paper_allowed_command_classes=evaluation.allowed_command_classes,
+        paper_placement_allowed=evaluation.placement_allowed,
+        paper_replacement_allowed=evaluation.replacement_allowed,
+        paper_downward_bound_shift_allowed=evaluation.downward_bound_shift_allowed,
+        paper_fixed_quote_sizing_increase_allowed=evaluation.fixed_quote_sizing_increase_allowed,
+        paper_permitted_recovery_obligation_ids=evaluation.permitted_recovery_obligation_ids,
+        paper_clock_offset=evaluation.clock_offset,
+        paper_scheduling_delay=evaluation.scheduling_delay,
+        paper_round_trip_latency=evaluation.round_trip_latency,
+        paper_lifecycle=evaluation.lifecycle,
+        paper_freshness=evaluation.freshness,
+        paper_venue_evidence_id=evaluation.venue_evidence_id,
+        paper_wind_down_deadline=evaluation.wind_down_deadline,
     )

@@ -109,7 +109,7 @@ def test_restart_round_trip_and_determinism() -> None:
     )
     engine.submit(request)
     event = type("E", (), {"kind": "TRADE", "source_event_key": "t5", "source_sequence": 1, "price": "99", "quantity": "10", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
-    first = engine.process_market_event(event)
+    engine.process_market_event(event)
     restored = PaperSimulationEngine.restore(engine.snapshot())
     assert restored.snapshot().state == engine.snapshot().state
 
@@ -538,19 +538,17 @@ def test_ambiguous_cancel_pattern_rejects_multiple_matches() -> None:
 
 
 def test_paper_mode_adapter_integration() -> None:
-    """PaperModeAdapter wires Paper engine into runtime as proper ModeAdapter."""
+    """PaperModeAdapter exposes local acknowledgements through ModeAdapter."""
     from gridlab.runtime import PaperModeAdapter
-    from gridlab.canonical.events import DomainTime
     
-    engine = _engine()
-    adapter = PaperModeAdapter(engine)
+    adapter = PaperModeAdapter()
     
     # Verify adapter environment
     assert adapter.environment == "PAPER_SIMULATED"
-    assert adapter.dispatch_count == 0
     
     # Create a mock command intent
     command = type("MockCommand", (), {
+        "schema_version": "runtime-command-intent/v1",
         "command_id": "sha256:test_command_123",
         "managed_order_id": "sha256:test_order_456",
         "command_kind": "PLACE_RUNG_ORDER",
@@ -565,7 +563,6 @@ def test_paper_mode_adapter_integration() -> None:
     assert result.command_id == "sha256:test_command_123"
     assert result.transmitted is True
     assert result.reason == "paper_simulation_acknowledged"
-    assert adapter.dispatch_count == 1
     
     # Ingress item carries command observation
     assert result.ingress_item is not None
@@ -581,3 +578,45 @@ def test_paper_mode_adapter_integration() -> None:
     # Both adapters have environment and dispatch(command, attempt_number, dispatched_at)
     assert hasattr(adapter, "environment") and hasattr(adapter, "dispatch")
     assert hasattr(fake_adapter, "environment") and hasattr(fake_adapter, "dispatch")
+
+
+def test_paper_mode_adapter_retry_identity_is_stable() -> None:
+    from gridlab.runtime import PaperModeAdapter
+
+    adapter = PaperModeAdapter()
+    command = type("MockCommand", (), {
+        "schema_version": "runtime-command-intent/v1",
+        "command_id": "sha256:test_command_123",
+        "managed_order_id": "sha256:test_order_456",
+        "command_kind": "PLACE_RUNG_ORDER",
+    })()
+    dispatched_at = _dt("2026-08-25T10:00:00+00:00")
+
+    first = adapter.dispatch(command, attempt_number=1, dispatched_at=dispatched_at)
+    repeated = adapter.dispatch(command, attempt_number=1, dispatched_at=dispatched_at)
+    retry = adapter.dispatch(command, attempt_number=2, dispatched_at=dispatched_at)
+    fresh = PaperModeAdapter().dispatch(
+        command,
+        attempt_number=1,
+        dispatched_at=dispatched_at,
+    )
+
+    first_ingress = first.ingress_item
+    repeated_ingress = repeated.ingress_item
+    retry_ingress = retry.ingress_item
+    fresh_ingress = fresh.ingress_item
+    assert first_ingress is not None
+    assert repeated_ingress is not None
+    assert retry_ingress is not None
+    assert fresh_ingress is not None
+    first_observation = first_ingress.command_observation
+    retry_observation = retry_ingress.command_observation
+    assert first_observation is not None
+    assert retry_observation is not None
+
+    assert first_observation.venue_order_id == retry_observation.venue_order_id
+    assert first_ingress.event.source_sequence == repeated_ingress.event.source_sequence == 1
+    assert retry_ingress.event.source_sequence == 2
+    assert first_ingress.event.source_event_key == repeated_ingress.event.source_event_key
+    assert first_ingress.event == repeated_ingress.event == fresh_ingress.event
+    assert first_ingress.event.source_event_key != retry_ingress.event.source_event_key

@@ -24,6 +24,7 @@ from gridlab.canonical.operator_controls import InventoryBasis
 from gridlab.canonical.plan import GridPlanEpoch, VenueRuleEvidence
 from gridlab.canonical.safety import (
     AllowedCommandClass,
+    EngineeringPaperSafetyEvaluationV1,
     SafetyEvaluation,
     SafetyPosture,
 )
@@ -181,6 +182,8 @@ class EpochTransitionFacts:
         object.__setattr__(self, "restart_boundaries", tuple(self.restart_boundaries))
         if self.schema_version != "epoch-transition-facts/v1":
             raise ValueError("unsupported epoch transition facts schema")
+        if type(self.safety) is not SafetyEvaluation:
+            raise TypeError("formal epoch transition facts require formal SafetyEvaluation")
         if self.active_epoch_started_at.value > self.decision_time.value:
             raise ValueError("active epoch residence cannot start in the future")
         if self.transitions_in_current_day < 0:
@@ -212,6 +215,62 @@ class EpochTransitionFacts:
             for posting in self.late_fill_postings
         ):
             raise ValueError("late fills must post to their originating epoch")
+
+
+@dataclass(frozen=True, slots=True)
+class PaperEpochTransitionBindingV2:
+    """Binds an evaluated Paper safety result to one Paper input and active epoch."""
+
+    schema_version: str
+    facts: EpochTransitionFacts
+    safety: EngineeringPaperSafetyEvaluationV1
+    paper_input_fingerprint: str
+    active_epoch_id: str
+    initial_roles: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "initial_roles", tuple(self.initial_roles))
+        if self.schema_version != "engineering-paper-epoch-transition-binding/v2":
+            raise ValueError("unsupported Paper epoch transition binding schema")
+        if type(self.facts) is not EpochTransitionFacts:
+            raise TypeError("Paper epoch transition requires canonical transition facts")
+        if type(self.safety) is not EngineeringPaperSafetyEvaluationV1:
+            raise TypeError("Paper epoch transition requires evaluated Paper safety")
+        if self.paper_input_fingerprint != self.safety.paper_input_fingerprint:
+            raise ValueError("Paper safety input identity does not match transition binding")
+        if self.active_epoch_id != self.facts.active_epoch.epoch_id:
+            raise ValueError("Paper transition active epoch identity does not match facts")
+        if self.safety.paper_decision_time != self.facts.decision_time:
+            raise ValueError("Paper safety decision time does not match transition decision time")
+        if (
+            not self.initial_roles
+            or any(role not in {"BUY", "SELL"} for role in self.initial_roles)
+            or len(self.initial_roles) != len(set(self.initial_roles))
+        ):
+            raise ValueError("Paper initial order roles must be a unique explicit BUY/SELL tuple")
+
+
+@dataclass(frozen=True, slots=True)
+class PaperEpochTransitionEvaluationV2:
+    schema_version: str
+    transition: EpochTransitionEvaluation
+    paper_input_fingerprint: str
+    paper_safety_fingerprint: str
+    active_epoch_id: str
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "engineering-paper-epoch-transition-evaluation/v2":
+            raise ValueError("unsupported Paper epoch transition evaluation schema")
+        if self.transition.active_epoch_id != self.active_epoch_id:
+            raise ValueError("Paper transition evaluation epoch identity mismatch")
+        if not self.paper_input_fingerprint.startswith(
+            "sha256:"
+        ) or not self.paper_safety_fingerprint.startswith("sha256:"):
+            raise ValueError("Paper transition evaluation requires safety identities")
+
+    @property
+    def fingerprint(self) -> str:
+        return content_identity("engineering-paper-epoch-transition-evaluation/v2", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,6 +500,50 @@ def _crash_safe(
 
 
 def evaluate_epoch_transition(facts: EpochTransitionFacts) -> EpochTransitionEvaluation:
+    return _evaluate_epoch_transition(facts, facts.safety)
+
+
+def evaluate_paper_epoch_transition(
+    binding: PaperEpochTransitionBindingV2,
+) -> PaperEpochTransitionEvaluationV2:
+    """Evaluate transition safety from one identity-bound Engineering Paper result."""
+    if type(binding) is not PaperEpochTransitionBindingV2:
+        raise TypeError("Paper epoch transition requires an explicit identity binding")
+    paper_safety = binding.safety
+    transition_safety = _TransitionSafety(
+        posture=paper_safety.paper_posture,
+        allowed_command_classes=paper_safety.paper_allowed_command_classes,
+        placement_allowed=paper_safety.paper_placement_allowed,
+        replacement_allowed=paper_safety.paper_replacement_allowed,
+    )
+    transition = _evaluate_epoch_transition(
+        binding.facts,
+        transition_safety,
+        initial_roles=binding.initial_roles,
+    )
+    return PaperEpochTransitionEvaluationV2(
+        schema_version="engineering-paper-epoch-transition-evaluation/v2",
+        transition=transition,
+        paper_input_fingerprint=binding.paper_input_fingerprint,
+        paper_safety_fingerprint=paper_safety.fingerprint,
+        active_epoch_id=binding.active_epoch_id,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _TransitionSafety:
+    posture: SafetyPosture
+    allowed_command_classes: tuple[AllowedCommandClass, ...]
+    placement_allowed: bool
+    replacement_allowed: bool
+
+
+def _evaluate_epoch_transition(
+    facts: EpochTransitionFacts,
+    safety: SafetyEvaluation | _TransitionSafety,
+    *,
+    initial_roles: tuple[str, ...] = ("BUY", "SELL"),
+) -> EpochTransitionEvaluation:
     decision = decide_adaptation(
         facts.active_epoch.configuration.adaptation_policy,
         facts.observation,
@@ -525,34 +628,30 @@ def evaluate_epoch_transition(facts: EpochTransitionFacts) -> EpochTransitionEva
         refusal_reason = None
     if decision.state is AdaptationState.UNCERTAIN:
         posture = SafetyPosture.FROZEN
-    elif (
-        decision.state is AdaptationState.TREND_DOWN
-        and facts.safety.posture is SafetyPosture.NORMAL
-    ):
+    elif decision.state is AdaptationState.TREND_DOWN and safety.posture is SafetyPosture.NORMAL:
         posture = SafetyPosture.REDUCE_ONLY
     else:
-        posture = facts.safety.posture
+        posture = safety.posture
     request_active = facts.request_submitted and refusal_reason is None
     permissions = TransitionPermissions(
         placement_allowed=(
             not request_active
             and not facts.operator_preempted
-            and facts.safety.placement_allowed
+            and safety.placement_allowed
             and change_gate.outcome is not TransitionGateOutcome.FAILED
         ),
         replacement_allowed=(
             not request_active
             and not facts.operator_preempted
-            and facts.safety.replacement_allowed
+            and safety.replacement_allowed
             and change_gate.outcome is not TransitionGateOutcome.FAILED
         ),
-        cancellation_allowed=AllowedCommandClass.CANCELLATION
-        in facts.safety.allowed_command_classes,
+        cancellation_allowed=AllowedCommandClass.CANCELLATION in safety.allowed_command_classes,
         reconciliation_allowed=(
-            AllowedCommandClass.RECONCILIATION in facts.safety.allowed_command_classes
+            AllowedCommandClass.RECONCILIATION in safety.allowed_command_classes
         ),
         inventory_reduction_allowed=(
-            AllowedCommandClass.INVENTORY_REDUCING in facts.safety.allowed_command_classes
+            AllowedCommandClass.INVENTORY_REDUCING in safety.allowed_command_classes
         ),
     )
     replacement_activation: InitialEpochActivation | None = None
@@ -583,6 +682,7 @@ def evaluate_epoch_transition(facts: EpochTransitionFacts) -> EpochTransitionEva
             venue_rules=facts.venue_rules,
             bootstrap_evidence=facts.bootstrap_evidence,
             admission_context=facts.admission_context,
+            initial_roles=initial_roles,
         )
         if replacement_activation.epoch is not None:
             proposed_epoch = GridPlanEpoch.derive(

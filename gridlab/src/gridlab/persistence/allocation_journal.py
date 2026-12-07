@@ -689,50 +689,7 @@ class SQLiteAllocationJournal:
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            prior = self._projection(connection)
-            existing = connection.execute(
-                """
-                SELECT batch_id FROM posting_batches
-                WHERE source_event_id = ? OR batch_id = ?
-                """,
-                (batch.source_event_id, batch.batch_id),
-            ).fetchone()
-            if existing is not None:
-                if existing[0] != batch.batch_id:
-                    raise ValueError("duplicate source event has conflicting batch identity")
-                connection.rollback()
-                return prior
-            projected = apply_posting_batch(prior, batch)
-            if projected == prior:
-                connection.rollback()
-                return prior
-            connection.execute(
-                "INSERT INTO posting_batches VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    batch.processing_position,
-                    batch.schema_version,
-                    batch.source_event_id,
-                    batch.batch_id,
-                    self._json(_encode_batch(batch)),
-                    projected.fingerprint,
-                ),
-            )
-            if crash_after is AccountingCrashBoundary.BATCH_WRITE:
-                raise RuntimeError("injected crash after batch_write")
-            connection.execute(
-                """
-                UPDATE allocation_projection
-                SET schema_version = ?, processing_position = ?, state_json = ?,
-                    fingerprint = ?
-                WHERE singleton = 1
-                """,
-                (
-                    projected.schema_version,
-                    projected.processing_position,
-                    self._json(_encode_projection(projected)),
-                    projected.fingerprint,
-                ),
-            )
+            projected = self.append_in_transaction(connection, batch, crash_after=crash_after)
             connection.commit()
             return projected
         except Exception:
@@ -740,6 +697,71 @@ class SQLiteAllocationJournal:
             raise
         finally:
             connection.close()
+
+    def append_in_transaction(
+        self,
+        connection: sqlite3.Connection,
+        batch: PostingBatch,
+        *,
+        crash_after: AccountingCrashBoundary | None = None,
+    ) -> AllocationProjection:
+        """Apply a canonical batch inside the caller's existing SQLite transaction.
+
+        The caller owns commit and rollback. This permits runtime ingress,
+        allocation effects, and runtime journal rows to share one atomic write.
+        """
+        if not connection.in_transaction:
+            raise ValueError("allocation append requires an active caller transaction")
+        database_paths = {
+            Path(str(row[2])).resolve()
+            for row in connection.execute("PRAGMA database_list")
+            if row[1] == "main" and row[2]
+        }
+        if self._path.resolve() not in database_paths:
+            raise ValueError("allocation append connection points to a different database")
+        prior = self._projection(connection)
+        existing = connection.execute(
+            """
+            SELECT batch_id FROM posting_batches
+            WHERE source_event_id = ? OR batch_id = ?
+            """,
+            (batch.source_event_id, batch.batch_id),
+        ).fetchone()
+        if existing is not None:
+            if existing[0] != batch.batch_id:
+                raise ValueError("duplicate source event has conflicting batch identity")
+            return prior
+        projected = apply_posting_batch(prior, batch)
+        if projected == prior:
+            return prior
+        connection.execute(
+            "INSERT INTO posting_batches VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                batch.processing_position,
+                batch.schema_version,
+                batch.source_event_id,
+                batch.batch_id,
+                self._json(_encode_batch(batch)),
+                projected.fingerprint,
+            ),
+        )
+        if crash_after is AccountingCrashBoundary.BATCH_WRITE:
+            raise RuntimeError("injected crash after batch_write")
+        connection.execute(
+            """
+            UPDATE allocation_projection
+            SET schema_version = ?, processing_position = ?, state_json = ?,
+                fingerprint = ?
+            WHERE singleton = 1
+            """,
+            (
+                projected.schema_version,
+                projected.processing_position,
+                self._json(_encode_projection(projected)),
+                projected.fingerprint,
+            ),
+        )
+        return projected
 
     def replay(self) -> tuple[PostingBatch, ...]:
         with self._connect() as connection:

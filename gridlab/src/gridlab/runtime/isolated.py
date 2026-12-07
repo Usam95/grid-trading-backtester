@@ -2,29 +2,35 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from enum import Enum
+import base64
+import hashlib
 import json
 from pathlib import Path
 import shutil
 import sqlite3
-from typing import Any, Protocol, cast
+from typing import Any, NoReturn, Protocol, cast
 
+from gridlab.accounting.allocation import (
+    AllocationProjection,
+    ValuationObservation,
+    allocation_funding_batch,
+    conservative_liquidation_equity,
+)
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationObservation
 from gridlab.canonical.epoch_transition import (
     EpochTransitionEvaluation,
-    EpochTransitionFacts,
-    LateFillPosting,
-    OldEpochOrder,
     TransitionPhase,
     evaluate_epoch_transition,
 )
 from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
-from gridlab.canonical.initial_epoch import BootstrapEvidence, PlanAdmissionContext
+from gridlab.canonical.initial_epoch import PlanAdmissionContext
+from gridlab.canonical.order_decisions import ExactOrderIntent
 from gridlab.canonical.operator_controls import (
     GateOutcome,
     GoldenReplayCase,
-    InventoryBasis,
     ManagedObligation,
     OperatorCommandPreview,
     OperatorControlFacts,
@@ -35,8 +41,20 @@ from gridlab.canonical.operator_controls import (
     evaluate_operator_controls,
 )
 from gridlab.canonical.plan import GridPlanEpoch, VenueRuleEvidence
-from gridlab.canonical.safety import SafetyEvaluation, SafetyPosture
+from gridlab.canonical.safety import (
+    AllowedCommandClass,
+    EngineeringPaperLocalExecutionEvidenceV1,
+    EvidenceClass,
+    EvidenceCondition,
+    FreshnessEvidence,
+    LifecycleFacts,
+    RangeCondition,
+    RecoveryObligation,
+    SafetyPosture,
+    SafetyRecoveryFacts,
+)
 from gridlab.canonical.values import ExactDecimal
+from gridlab.persistence.allocation_journal import SQLiteAllocationJournal
 from gridlab.persistence.journal import JournalCodec
 from gridlab.runtime.reconciliation import (
     ReconciliationCase,
@@ -49,7 +67,77 @@ from gridlab.runtime.reconciliation import (
     ReconciliationState,
     ReconciliationStopState,
 )
+from gridlab.runtime.engineering_profile import (
+    EngineeringPaperProfile,
+)
+from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
+from gridlab.runtime.paper_safety_inputs import (
+    PaperLossBaselinesV1,
+    PaperLiquidationCostPolicyV1,
+    PaperMarketBindingV1,
+    build_paper_valuation_loss_evidence,
+)
+from gridlab.runtime.paper_current_safety import (
+    PaperCurrentSafetyBundleV1,
+)
+from gridlab.runtime.paper_capital import (
+    build_paper_capital_commitment_facts,
+    current_paper_capital_source_identity,
+)
+from gridlab.runtime.paper_store import (
+    EngineeringPaperSnapshotStore,
+    PaperSnapshotStoreError,
+)
+from gridlab.runtime.paper_epoch_codec import (
+    decode_grid_plan_epoch,
+    encode_grid_plan_epoch,
+)
+from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
+from gridlab.runtime.engineering_context import (
+    CanonicalOnlineOrderIntentV1,
+    EngineeringPaperRunContext,
+)
+from gridlab.runtime.market_data import (
+    BestBidOffer,
+    DepthDerivedBBOObservation,
+    DepthDiff,
+    MarketAggregateTrade,
+    MarketDataGeneration,
+    MarketKline,
+    MarketTrade,
+)
+from gridlab.runtime.binance_safety_source import (
+    BinanceExchangeInfoEvidenceV1,
+    BinanceSafetySourcePolicyV1,
+    BinanceServerTimeEvidenceV1,
+)
+from gridlab.runtime.binance_public import (
+    BINANCE_PUBLIC_REST_ENDPOINT,
+    BinanceAggregateTradeReconciliationPolicy,
+    BinanceAggregateTradeObservationRecord,
+    BinanceAggregateTradeRestObservation,
+    binance_aggregate_trade_event,
+)
 
+
+from gridlab.runtime.contracts import (
+    AdapterDispatchResult,
+    BackpressureConsequence,
+    BackpressureSnapshot,
+    CommandAcknowledgement,
+    CommandDispatchObservation,
+    CommandIntentKind,
+    IngressAdmissionReceipt,
+    IngressItemKind,
+    ManagedCommandIntent,
+    RuntimeIngressItem,
+    RuntimeSeed,
+    VenueOrderState,
+    _RuntimeMarketDataEvent,
+    _validate_aggregate_trade_rest_observation,
+    make_adaptation_ingress_item as make_adaptation_ingress_item,
+    make_market_data_ingress_item as make_market_data_ingress_item,
+)
 
 UTC = timezone.utc
 
@@ -72,24 +160,6 @@ class DecisionReadiness(str, Enum):
     DISPATCH_INTERLOCK = "DISPATCH_INTERLOCK"
 
 
-class BackpressureConsequence(str, Enum):
-    ACCEPT = "ACCEPT"
-    THROTTLE_NON_CRITICAL = "THROTTLE_NON_CRITICAL"
-    DECLARE_GAP = "DECLARE_GAP"
-    FREEZE_RUNTIME = "FREEZE_RUNTIME"
-
-
-class IngressItemKind(str, Enum):
-    ADAPTATION_OBSERVATION = "ADAPTATION_OBSERVATION"
-    COMMAND_ACKNOWLEDGEMENT = "COMMAND_ACKNOWLEDGEMENT"
-
-
-class CommandIntentKind(str, Enum):
-    BOOTSTRAP_BUY = "BOOTSTRAP_BUY"
-    PLACE_RUNG_ORDER = "PLACE_RUNG_ORDER"
-    CANCEL_MANAGED_ORDER = "CANCEL_MANAGED_ORDER"
-
-
 class CommandLifecycle(str, Enum):
     COMMITTED = "COMMITTED"
     DEFERRED = "DEFERRED"
@@ -102,19 +172,6 @@ class CommandLifecycle(str, Enum):
     RESOLVED_ACCEPTED = "RESOLVED_ACCEPTED"
     PROVEN_NO_EFFECT = "PROVEN_NO_EFFECT"
     UNRESOLVED = "UNRESOLVED"
-
-
-class CommandAcknowledgement(str, Enum):
-    ACCEPTED = "ACCEPTED"
-    REJECTED = "REJECTED"
-
-
-class VenueOrderState(str, Enum):
-    OPEN = "OPEN"
-    FILLED = "FILLED"
-    CANCELLED = "CANCELLED"
-    REJECTED = "REJECTED"
-    UNKNOWN = "UNKNOWN"
 
 
 class RuntimeCrashBoundary(str, Enum):
@@ -187,158 +244,6 @@ class IngressCapacityPolicy:
 
 
 @dataclass(frozen=True, slots=True)
-class BackpressureSnapshot:
-    schema_version: str
-    pending_items: int
-    pending_bytes: int
-    oldest_age: timedelta
-    persistence_latency: timedelta
-    freshness: timedelta
-    disk_headroom_bytes: int
-    consequence: BackpressureConsequence
-
-    def __post_init__(self) -> None:
-        if self.schema_version != "runtime-backpressure-snapshot/v1":
-            raise ValueError("unsupported backpressure snapshot schema")
-        if min(self.pending_items, self.pending_bytes, self.disk_headroom_bytes) < 0:
-            raise ValueError("backpressure counts must be non-negative")
-        for field_name in ("oldest_age", "persistence_latency", "freshness"):
-            if getattr(self, field_name) < timedelta(0):
-                raise ValueError(f"{field_name} cannot be negative")
-
-
-@dataclass(frozen=True, slots=True)
-class IngressAdmissionReceipt:
-    schema_version: str
-    admitted: bool
-    duplicate: bool
-    ingress_sequence: int | None
-    item_id: str
-    committed_at: DomainTime
-    backpressure: BackpressureSnapshot
-
-    def __post_init__(self) -> None:
-        if self.schema_version != "runtime-ingress-admission-receipt/v1":
-            raise ValueError("unsupported ingress admission receipt schema")
-        if not self.item_id.startswith("sha256:"):
-            raise ValueError("ingress admission receipt requires a deterministic item identity")
-        if self.duplicate and self.ingress_sequence is None:
-            raise ValueError("duplicate receipts retain the original ingress sequence")
-        if self.admitted and self.ingress_sequence is None:
-            raise ValueError("admitted receipts require an ingress sequence")
-
-
-@dataclass(frozen=True, slots=True)
-class CommandDispatchObservation:
-    schema_version: str
-    command_id: str
-    managed_order_id: str
-    acknowledgement: CommandAcknowledgement
-    venue_order_id: str | None
-    venue_order_state: VenueOrderState
-    observed_at: DomainTime
-    reason: str
-    attempt_number: int
-
-    def __post_init__(self) -> None:
-        if self.schema_version != "runtime-command-dispatch-observation/v1":
-            raise ValueError("unsupported dispatch observation schema")
-        if not self.command_id.startswith("sha256:") or not self.managed_order_id.startswith(
-            "sha256:"
-        ):
-            raise ValueError("dispatch observations require deterministic command identities")
-        if not self.reason:
-            raise ValueError("dispatch observations require a reason")
-        if self.attempt_number <= 0:
-            raise ValueError("dispatch observation attempt number must be positive")
-        if self.acknowledgement is CommandAcknowledgement.ACCEPTED and not self.venue_order_id:
-            raise ValueError("accepted dispatch observations require a venue order identity")
-        if (
-            self.acknowledgement is CommandAcknowledgement.REJECTED
-            and self.venue_order_state is not VenueOrderState.REJECTED
-        ):
-            raise ValueError("rejected dispatch observations must report REJECTED venue state")
-
-    @property
-    def observation_id(self) -> str:
-        return content_identity("runtime-command-dispatch-observation/v1", self)
-
-
-@dataclass(frozen=True, slots=True)
-class RuntimeIngressItem:
-    schema_version: str
-    kind: IngressItemKind
-    event: CanonicalEvent
-    adaptation_observation: AdaptationObservation | None = None
-    command_observation: CommandDispatchObservation | None = None
-
-    def __post_init__(self) -> None:
-        if self.schema_version != "runtime-ingress-item/v1":
-            raise ValueError("unsupported runtime ingress item schema")
-        if self.kind is IngressItemKind.ADAPTATION_OBSERVATION:
-            if self.adaptation_observation is None or self.command_observation is not None:
-                raise ValueError(
-                    "adaptation ingress items must carry exactly one adaptation observation"
-                )
-            if self.event.schema != self.adaptation_observation.schema_version:
-                raise ValueError("adaptation ingress event schema conflicts with observation")
-        elif self.command_observation is None or self.adaptation_observation is not None:
-            raise ValueError(
-                "command acknowledgement items must carry exactly one dispatch observation"
-            )
-
-    @property
-    def item_id(self) -> str:
-        if self.kind is IngressItemKind.ADAPTATION_OBSERVATION:
-            assert self.adaptation_observation is not None
-            return self.adaptation_observation.observation_id
-        assert self.command_observation is not None
-        return self.command_observation.observation_id
-
-
-@dataclass(frozen=True, slots=True)
-class ManagedCommandIntent:
-    schema_version: str
-    environment: str
-    command_kind: CommandIntentKind
-    causation_id: str
-    correlation_id: str
-    active_epoch_id: str
-    proposed_epoch_id: str | None
-    managed_order_id: str
-    side: str
-    quantity: ExactDecimal
-    price: ExactDecimal | None
-    order_style: str
-
-    def __post_init__(self) -> None:
-        if self.schema_version != "runtime-command-intent/v1":
-            raise ValueError("unsupported runtime command intent schema")
-        identities = (
-            self.causation_id,
-            self.correlation_id,
-            self.active_epoch_id,
-            self.managed_order_id,
-        )
-        if any(not value for value in identities):
-            raise ValueError("runtime command intent identities are required")
-        if not self.managed_order_id.startswith("sha256:"):
-            raise ValueError("managed order identity must be deterministic")
-        if self.side not in {"BUY", "SELL"}:
-            raise ValueError("command intent side must be BUY or SELL")
-        if self.quantity.kind != "base_quantity" or self.quantity.decimal <= 0:
-            raise ValueError("command intent quantity must be a positive base quantity")
-        if self.price is not None and (self.price.kind != "price" or self.price.decimal <= 0):
-            raise ValueError("command intent price must be a positive exact price when present")
-        if not self.order_style:
-            raise ValueError("command intent order style is required")
-
-    @property
-    def command_id(self) -> str:
-        return content_identity("runtime-command-intent/v1", self)
-
-
-@dataclass(frozen=True, slots=True)
 class ManagedCommandState:
     intent: ManagedCommandIntent
     lifecycle: CommandLifecycle
@@ -380,71 +285,365 @@ class ManagedCommandState:
 
 
 @dataclass(frozen=True, slots=True)
-class RuntimeSeed:
+class PaperInitialRiskBaselineV1:
+    """Immutable initial risk baselines and the exact durable facts that produced them."""
+
     schema_version: str
-    run_id: str
-    environment: str
-    active_epoch: GridPlanEpoch
+    baselines: PaperLossBaselinesV1
+    conservative_equity: ExactDecimal
+    allocation_run_id: str
+    allocation_id: str
+    allocation_fingerprint: str
+    allocation_processing_position: int
+    market_binding: PaperMarketBindingV1
+    depth_observation_identity: str
+    source_event_identity: str
+    source_ingress_sequence: int
+    processing_sequence: int
+    snapshot_identity: str
+    valuation_policy_identity: str
+    liquidation_cost_policy_identity: str
+    maximum_age_microseconds: int
+    observed_at: DomainTime
+    received_at: DomainTime
+    captured_at: DomainTime
+    risk_day_utc: str
+    source_fingerprint: str
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "engineering-paper-initial-risk-baseline/v1":
+            raise ValueError("unsupported Paper initial risk baseline schema")
+        if any(
+            not value.startswith("sha256:")
+            for value in (
+                self.allocation_run_id,
+                self.allocation_id,
+                self.allocation_fingerprint,
+                self.depth_observation_identity,
+                self.source_event_identity,
+                self.snapshot_identity,
+                self.valuation_policy_identity,
+                self.liquidation_cost_policy_identity,
+                self.source_fingerprint,
+            )
+        ):
+            raise ValueError("Paper initial risk baseline identities are incomplete")
+        if self.allocation_processing_position <= 0 or self.source_ingress_sequence <= 0:
+            raise ValueError("Paper initial risk baseline positions must be positive")
+        if self.processing_sequence <= 0 or self.maximum_age_microseconds <= 0:
+            raise ValueError("Paper initial risk baseline processing and freshness are invalid")
+        if (
+            self.conservative_equity.kind != "quote_quantity"
+            or self.conservative_equity.decimal <= 0
+        ):
+            raise ValueError("Paper initial conservative equity must be positive quote quantity")
+        if any(
+            value != self.conservative_equity
+            for value in (
+                self.baselines.initial_equity,
+                self.baselines.risk_day_baseline,
+                self.baselines.run_high_water_mark,
+            )
+        ):
+            raise ValueError("initial, daily, and high-water baselines must start at one value")
+        if any(
+            (
+                self.baselines.prior_daily_loss_latched,
+                self.baselines.prior_run_drawdown_latched,
+                self.baselines.guardrail_recovery_approved,
+                self.baselines.global_stop_latched,
+            )
+        ):
+            raise ValueError("initial Paper loss latches must start explicitly clear")
+        if self.source_fingerprint != content_identity(
+            "engineering-paper-initial-risk-source/v1", self.source_facts
+        ):
+            raise ValueError("Paper initial risk source fingerprint does not match its facts")
+        expected_baseline_ids = (
+            content_identity(
+                "engineering-paper-initial-equity/v1",
+                {"source_fingerprint": self.source_fingerprint, "value": self.conservative_equity},
+            ),
+            content_identity(
+                "engineering-paper-risk-day-baseline/v1",
+                {
+                    "source_fingerprint": self.source_fingerprint,
+                    "risk_day_utc": self.risk_day_utc,
+                    "value": self.conservative_equity,
+                },
+            ),
+            content_identity(
+                "engineering-paper-run-high-water-mark/v1",
+                {"source_fingerprint": self.source_fingerprint, "value": self.conservative_equity},
+            ),
+        )
+        actual_baseline_ids = (
+            self.baselines.initial_equity_identity,
+            self.baselines.risk_day_baseline_identity,
+            self.baselines.run_high_water_mark_identity,
+        )
+        if actual_baseline_ids != expected_baseline_ids:
+            raise ValueError(
+                "Paper initial risk baseline component identities do not match provenance"
+            )
+
+    @property
+    def source_facts(self) -> dict[str, Any]:
+        return {
+            "run_id": self.allocation_run_id,
+            "allocation_id": self.allocation_id,
+            "allocation_fingerprint": self.allocation_fingerprint,
+            "allocation_processing_position": self.allocation_processing_position,
+            "market_binding": self.market_binding,
+            "depth_observation_identity": self.depth_observation_identity,
+            "source_event_identity": self.source_event_identity,
+            "source_ingress_sequence": self.source_ingress_sequence,
+            "processing_sequence": self.processing_sequence,
+            "snapshot_identity": self.snapshot_identity,
+            "valuation_policy_identity": self.valuation_policy_identity,
+            "liquidation_cost_policy_identity": self.liquidation_cost_policy_identity,
+            "maximum_age_microseconds": self.maximum_age_microseconds,
+            "observed_at": self.observed_at,
+            "received_at": self.received_at,
+            "captured_at": self.captured_at,
+            "risk_day_utc": self.risk_day_utc,
+            "conservative_equity": self.conservative_equity,
+        }
+
+    @property
+    def identity(self) -> str:
+        return content_identity("engineering-paper-initial-risk-baseline/v1", self)
+
+
+class PaperInitialRiskBaselineRefusal(Exception):
+    """A validly journalable depth event that cannot safely seed Paper risk."""
+
+    def __init__(self, reason_code: str, reason: str) -> None:
+        super().__init__(reason)
+        self.reason_code = reason_code
+        self.reason = reason
+
+
+class EngineeringPaperCurrentSafetyRefusal(Exception):
+    """Current Paper safety cannot be evaluated from authoritative persisted facts."""
+
+    def __init__(self, reason_code: str, missing_facts: tuple[str, ...]) -> None:
+        super().__init__(reason_code)
+        self.reason_code = reason_code
+        self.missing_facts = tuple(missing_facts)
+
+
+class _PaperTransitionEvidenceRefusal(Exception):
+    """A Paper fill reaction has no admissible current adaptation evidence."""
+
+    def __init__(self, reason_code: str) -> None:
+        super().__init__(reason_code)
+        self.reason_code = reason_code
+
+
+@dataclass(frozen=True, slots=True)
+class PaperSafetyRuntimeStateV2:
+    """Rolling loss and freeze state committed in the runtime projection/journal."""
+
+    schema_version: str
+    loss_baselines: PaperLossBaselinesV1
+    risk_day_utc: str
+    prior_frozen_latched: bool
+    evaluation_identity: str
+    evaluation_time: DomainTime
+    evaluation_posture: SafetyPosture
+    allowed_command_classes: tuple[AllowedCommandClass, ...]
+    placement_allowed: bool
+    replacement_allowed: bool
+    processing_sequence: int
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "engineering-paper-safety-runtime-state/v2":
+            raise ValueError("unsupported Paper safety runtime state schema")
+        if not isinstance(self.loss_baselines, PaperLossBaselinesV1):
+            raise TypeError("Paper safety runtime state requires persisted loss baselines")
+        if not self.risk_day_utc or not self.evaluation_identity.startswith("sha256:"):
+            raise ValueError("Paper safety runtime state identities are required")
+        if type(self.prior_frozen_latched) is not bool or self.processing_sequence <= 0:
+            raise ValueError("Paper safety runtime state latches and position are invalid")
+        object.__setattr__(self, "allowed_command_classes", tuple(self.allowed_command_classes))
+        if any(type(value) is not AllowedCommandClass for value in self.allowed_command_classes):
+            raise TypeError("Paper safety runtime state requires canonical command classes")
+        if type(self.placement_allowed) is not bool or type(self.replacement_allowed) is not bool:
+            raise TypeError("Paper safety runtime permissions must be explicit")
+
+    @property
+    def identity(self) -> str:
+        return content_identity("engineering-paper-safety-runtime-state/v2", self)
+
+
+@dataclass(frozen=True, slots=True)
+class PaperCurrentSafetyBuildV1:
+    """A current evaluation plus the run-bound rolling state to journal with it."""
+
+    schema_version: str
+    bundle: PaperCurrentSafetyBundleV1
+    runtime_state: PaperSafetyRuntimeStateV2
+    current_venue_rules: VenueRuleEvidence
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "engineering-paper-current-safety-build/v1":
+            raise ValueError("unsupported current Paper safety build schema")
+        if self.runtime_state.evaluation_identity != self.bundle.safety.fingerprint:
+            raise ValueError("Paper safety runtime state does not bind its evaluation")
+        if (
+            self.current_venue_rules.observed_at.value
+            > self.bundle.safety.paper_decision_time.value
+        ):
+            raise ValueError("current Paper venue rules cannot follow their safety decision")
+
+
+@dataclass(frozen=True, slots=True)
+class EngineeringPaperEpochTransitionStateV1:
+    """Durable active-epoch lifecycle facts for one non-qualifying Paper run."""
+
+    schema_version: str
+    active_epoch_id: str
     active_epoch_started_at: DomainTime
     last_transition_completed_at: DomainTime | None
     transitions_in_current_day: int
-    venue_rules: VenueRuleEvidence
-    bootstrap_evidence: BootstrapEvidence
-    admission_context: PlanAdmissionContext
-    safety: SafetyEvaluation
-    inventory_basis: InventoryBasis
-    old_orders: tuple[OldEpochOrder, ...]
-    late_fill_postings: tuple[LateFillPosting, ...]
-    request_submitted: bool
-    cancellation_submitted: bool
-    reconciliation_complete: bool
-    activation_committed: bool
-    replacement_order_ids: tuple[str, ...] = ()
-    grid_lifecycle: str = "ACTIVE"
+    transition_count_day_utc: str
+    phase: TransitionPhase = TransitionPhase.ACTIVE
+    transition_id: str | None = None
+    request_observation_id: str | None = None
+    request_observation_time: DomainTime | None = None
+    transition_requested_at: DomainTime | None = None
+    cancellation_submitted: bool = False
+    reconciliation_complete: bool = False
+    last_evaluation_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "old_orders", tuple(self.old_orders))
-        object.__setattr__(self, "late_fill_postings", tuple(self.late_fill_postings))
-        object.__setattr__(self, "replacement_order_ids", tuple(sorted(self.replacement_order_ids)))
-        if self.schema_version != "mode-isolated-runtime-seed/v1":
-            raise ValueError("unsupported runtime seed schema")
-        if not self.run_id.startswith("sha256:"):
-            raise ValueError("runtime seed requires a deterministic run identity")
+        if self.schema_version != "engineering-paper-epoch-transition-state/v1":
+            raise ValueError("unsupported Engineering Paper transition state schema")
+        if not self.active_epoch_id.startswith("sha256:"):
+            raise ValueError("Paper transition state requires an active epoch identity")
         if self.transitions_in_current_day < 0:
-            raise ValueError("transition count must be non-negative")
-        if not self.grid_lifecycle:
-            raise ValueError("grid lifecycle is required")
+            raise ValueError("Paper transition count must be non-negative")
+        try:
+            datetime.strptime(self.transition_count_day_utc, "%Y-%m-%d")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Paper transition count day must be an ISO UTC date") from exc
+        if self.phase is TransitionPhase.ACTIVE:
+            if any(
+                value is not None
+                for value in (
+                    self.transition_id,
+                    self.request_observation_id,
+                    self.request_observation_time,
+                    self.transition_requested_at,
+                )
+            ):
+                raise ValueError("active Paper transition state cannot retain a pending request")
+            if self.cancellation_submitted or self.reconciliation_complete:
+                raise ValueError("active Paper transition state cannot retain pending phases")
+        else:
+            identities = (self.transition_id, self.request_observation_id)
+            if any(
+                not isinstance(value, str) or not value.startswith("sha256:")
+                for value in identities
+            ):
+                raise ValueError("pending Paper transition state requires request identities")
+            if self.request_observation_time is None or self.transition_requested_at is None:
+                raise ValueError("pending Paper transition state requires request times")
+            if (
+                self.phase in {TransitionPhase.CANCELLING, TransitionPhase.RECONCILING}
+                and not self.cancellation_submitted
+            ):
+                raise ValueError("Paper transition drain phases require recorded cancellation")
+            if self.reconciliation_complete and not self.cancellation_submitted:
+                raise ValueError("Paper transition reconciliation requires cancellation")
+        if (
+            self.last_evaluation_fingerprint is not None
+            and not self.last_evaluation_fingerprint.startswith("sha256:")
+        ):
+            raise ValueError("Paper transition evaluation fingerprint must be sha256")
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = {
+            "schema_version": self.schema_version,
+            "active_epoch_id": self.active_epoch_id,
+            "active_epoch_started_at": self.active_epoch_started_at.identity_payload(),
+            "last_transition_completed_at": (
+                self.last_transition_completed_at.identity_payload()
+                if self.last_transition_completed_at is not None
+                else None
+            ),
+            "transitions_in_current_day": self.transitions_in_current_day,
+            "transition_count_day_utc": self.transition_count_day_utc,
+            "phase": self.phase.value,
+            "transition_id": self.transition_id,
+            "request_observation_id": self.request_observation_id,
+            "request_observation_time": (
+                self.request_observation_time.identity_payload()
+                if self.request_observation_time is not None
+                else None
+            ),
+            "transition_requested_at": (
+                self.transition_requested_at.identity_payload()
+                if self.transition_requested_at is not None
+                else None
+            ),
+            "cancellation_submitted": self.cancellation_submitted,
+            "reconciliation_complete": self.reconciliation_complete,
+            "last_evaluation_fingerprint": self.last_evaluation_fingerprint,
+        }
+        payload["identity"] = self.identity
+        return payload
 
     @property
-    def seed_id(self) -> str:
-        return content_identity("mode-isolated-runtime-seed/v1", self)
+    def identity(self) -> str:
+        return content_identity(self.schema_version, self)
 
-    def transition_facts(self, observation: AdaptationObservation) -> EpochTransitionFacts:
-        return EpochTransitionFacts(
-            schema_version="epoch-transition-facts/v1",
-            decision_time=observation.event_time,
-            active_epoch=self.active_epoch,
-            active_epoch_started_at=self.active_epoch_started_at,
-            last_transition_completed_at=self.last_transition_completed_at,
-            transitions_in_current_day=self.transitions_in_current_day,
-            observation=observation,
-            derivation_causation_id=self.active_epoch.derivation_causation_id,
-            venue_rules=self.venue_rules,
-            bootstrap_evidence=self.bootstrap_evidence,
-            admission_context=self.admission_context,
-            safety=self.safety,
-            inventory_basis=self.inventory_basis,
-            old_orders=self.old_orders,
-            late_fill_postings=self.late_fill_postings,
-            request_submitted=self.request_submitted,
-            cancellation_submitted=self.cancellation_submitted,
-            reconciliation_complete=self.reconciliation_complete,
-            activation_committed=self.activation_committed,
-            replacement_order_ids=self.replacement_order_ids,
-            operator_preempted=False,
-            restart_boundaries=(),
-            transition_requested_at=observation.event_time if self.request_submitted else None,
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> EngineeringPaperEpochTransitionStateV1:
+        if set(payload) != {
+            "schema_version",
+            "active_epoch_id",
+            "active_epoch_started_at",
+            "last_transition_completed_at",
+            "transitions_in_current_day",
+            "transition_count_day_utc",
+            "phase",
+            "transition_id",
+            "request_observation_id",
+            "request_observation_time",
+            "transition_requested_at",
+            "cancellation_submitted",
+            "reconciliation_complete",
+            "last_evaluation_fingerprint",
+            "identity",
+        }:
+            raise ValueError("Paper transition state payload has missing or unknown fields")
+
+        def decode_time(raw: Any) -> DomainTime | None:
+            return _parse_domain_time(raw) if raw is not None else None
+
+        result = cls(
+            schema_version=str(payload["schema_version"]),
+            active_epoch_id=str(payload["active_epoch_id"]),
+            active_epoch_started_at=cast(
+                DomainTime, decode_time(payload["active_epoch_started_at"])
+            ),
+            last_transition_completed_at=decode_time(payload["last_transition_completed_at"]),
+            transitions_in_current_day=int(payload["transitions_in_current_day"]),
+            transition_count_day_utc=str(payload["transition_count_day_utc"]),
+            phase=TransitionPhase(str(payload["phase"])),
+            transition_id=payload["transition_id"],
+            request_observation_id=payload["request_observation_id"],
+            request_observation_time=decode_time(payload["request_observation_time"]),
+            transition_requested_at=decode_time(payload["transition_requested_at"]),
+            cancellation_submitted=bool(payload["cancellation_submitted"]),
+            reconciliation_complete=bool(payload["reconciliation_complete"]),
+            last_evaluation_fingerprint=payload["last_evaluation_fingerprint"],
         )
+        if payload["identity"] != result.identity:
+            raise ValueError("Paper transition state identity does not match payload")
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,6 +665,11 @@ class RuntimeProjection:
     operator_paused: bool = False
     operator_emergency_latched: bool = False
     operator_stop_disposition: str | None = None
+    paper_initial_risk_baseline: PaperInitialRiskBaselineV1 | None = None
+    engineering_paper_active_epoch: GridPlanEpoch | None = None
+    engineering_paper_proposed_epoch: GridPlanEpoch | None = None
+    paper_safety_runtime_state: PaperSafetyRuntimeStateV2 | None = None
+    paper_epoch_transition_state: EngineeringPaperEpochTransitionStateV1 | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "command_states", tuple(self.command_states))
@@ -477,6 +681,24 @@ class RuntimeProjection:
             raise ValueError("runtime projection operator stop disposition is invalid")
         if not self.run_id.startswith("sha256:") or not self.active_epoch_id.startswith("sha256:"):
             raise ValueError("runtime projection identities must be deterministic")
+        if self.engineering_paper_active_epoch is not None and (
+            not isinstance(self.engineering_paper_active_epoch, GridPlanEpoch)
+            or self.engineering_paper_active_epoch.epoch_id != self.active_epoch_id
+        ):
+            raise ValueError("Engineering Paper active epoch identity does not match projection")
+        if self.paper_epoch_transition_state is not None and (
+            not isinstance(
+                self.paper_epoch_transition_state, EngineeringPaperEpochTransitionStateV1
+            )
+            or self.paper_epoch_transition_state.active_epoch_id != self.active_epoch_id
+        ):
+            raise ValueError("Paper transition lifecycle must bind the active runtime epoch")
+        if self.engineering_paper_proposed_epoch is not None and (
+            not isinstance(self.engineering_paper_proposed_epoch, GridPlanEpoch)
+            or self.proposed_epoch_id is None
+            or self.engineering_paper_proposed_epoch.epoch_id != self.proposed_epoch_id
+        ):
+            raise ValueError("Engineering Paper proposed epoch identity does not match projection")
         if self.processing_sequence < 0:
             raise ValueError("runtime processing sequence must be non-negative")
         if self.processing_sequence == 0 and self.last_input_id is not None:
@@ -493,8 +715,14 @@ class RuntimeProjection:
         cls,
         seed: RuntimeSeed,
         *,
-        runtime_phase: RuntimePhase = RuntimePhase.OPERATING,
+        runtime_phase: RuntimePhase | None = None,
     ) -> RuntimeProjection:
+        if runtime_phase is None:
+            runtime_phase = (
+                RuntimePhase.FROZEN_READY
+                if seed.environment == "ENGINEERING_PAPER"
+                else RuntimePhase.OPERATING
+            )
         readiness = (
             DecisionReadiness.READY
             if runtime_phase is RuntimePhase.OPERATING
@@ -508,6 +736,18 @@ class RuntimeProjection:
                 "runtime_phase": runtime_phase.value,
                 "active_epoch_id": seed.active_epoch.epoch_id,
                 "grid_lifecycle": seed.grid_lifecycle,
+                "paper_epoch_transition_state_identity": (
+                    EngineeringPaperEpochTransitionStateV1(
+                        schema_version="engineering-paper-epoch-transition-state/v1",
+                        active_epoch_id=seed.active_epoch.epoch_id,
+                        active_epoch_started_at=seed.active_epoch_started_at,
+                        last_transition_completed_at=seed.last_transition_completed_at,
+                        transitions_in_current_day=seed.transitions_in_current_day,
+                        transition_count_day_utc=seed.active_epoch_started_at.value.date().isoformat(),
+                    ).identity
+                    if seed.environment == "ENGINEERING_PAPER"
+                    else None
+                ),
             },
         )
         return cls(
@@ -528,6 +768,21 @@ class RuntimeProjection:
             operator_paused=False,
             operator_emergency_latched=False,
             operator_stop_disposition=None,
+            engineering_paper_active_epoch=(
+                seed.active_epoch if seed.environment == "ENGINEERING_PAPER" else None
+            ),
+            paper_epoch_transition_state=(
+                EngineeringPaperEpochTransitionStateV1(
+                    schema_version="engineering-paper-epoch-transition-state/v1",
+                    active_epoch_id=seed.active_epoch.epoch_id,
+                    active_epoch_started_at=seed.active_epoch_started_at,
+                    last_transition_completed_at=seed.last_transition_completed_at,
+                    transitions_in_current_day=seed.transitions_in_current_day,
+                    transition_count_day_utc=seed.active_epoch_started_at.value.date().isoformat(),
+                )
+                if seed.environment == "ENGINEERING_PAPER"
+                else None
+            ),
         )
 
     @property
@@ -585,27 +840,6 @@ class RuntimeJournalEntry:
             raise ValueError("runtime journal positions must be positive")
         if not self.fingerprint.startswith("sha256:"):
             raise ValueError("runtime journal fingerprint is invalid")
-
-
-@dataclass(frozen=True, slots=True)
-class AdapterDispatchResult:
-    schema_version: str
-    command_id: str
-    transmitted: bool
-    ingress_item: RuntimeIngressItem | None
-    reason: str
-
-    def __post_init__(self) -> None:
-        if self.schema_version != "runtime-adapter-dispatch-result/v1":
-            raise ValueError("unsupported adapter dispatch result schema")
-        if not self.command_id.startswith("sha256:"):
-            raise ValueError("adapter dispatch result requires a deterministic command identity")
-        if not self.reason:
-            raise ValueError("adapter dispatch result requires a reason")
-        if not self.transmitted and self.ingress_item is not None:
-            raise ValueError(
-                "non-transmitted dispatch results cannot contain a transport acknowledgement"
-            )
 
 
 class ModeAdapter(Protocol):
@@ -969,15 +1203,92 @@ def _decode_operator_command_record(row: tuple[Any, ...]) -> OperatorCommandReco
     )
 
 
-def make_adaptation_ingress_item(
-    event: CanonicalEvent,
-    observation: AdaptationObservation,
+def _domain_time_milliseconds(value: DomainTime) -> int:
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    elapsed = value.value - epoch
+    return (elapsed.days * 86_400 + elapsed.seconds) * 1_000 + elapsed.microseconds // 1_000
+
+
+def _validate_depth_bbo_ingress(
+    item: RuntimeIngressItem,
+    *,
+    expected_policy_identity: str,
+) -> None:
+    observation = item.market_event
+    generation = item.market_data_generation
+    if not isinstance(observation, DepthDerivedBBOObservation) or generation is None:
+        raise ValueError("depth-derived BBO ingress is incomplete")
+    payload = item.event.payload
+    source_payload = payload.get("source_payload")
+    if not isinstance(source_payload, str):
+        raise ValueError("depth-derived BBO source payload is missing")
+    source_payload_sha256 = hashlib.sha256(source_payload.encode("utf-8")).hexdigest()
+    expected_payload = {
+        "market_data_policy_identity": expected_policy_identity,
+        "symbol": observation.symbol,
+        "depth_generation_identity": observation.depth_generation_identity,
+        "transport_generation_identity": observation.transport_generation_identity,
+        "snapshot_identity": observation.snapshot_identity,
+        "snapshot_last_update_id": observation.snapshot_last_update_id,
+        "snapshot_limit": observation.snapshot_limit,
+        "first_update_id": observation.first_update_id,
+        "final_update_id": observation.final_update_id,
+        "bid_price": observation.bid_price,
+        "bid_quantity": observation.bid_quantity,
+        "ask_price": observation.ask_price,
+        "ask_quantity": observation.ask_quantity,
+        "bid_coverage_bound": observation.bid_coverage_bound,
+        "ask_coverage_bound": observation.ask_coverage_bound,
+        "coverage_status": observation.coverage_status,
+        "derivation_rule_version": observation.derivation_rule_version,
+        "source_event_time": observation.event_time.identity_payload(),
+        "source_received_time": observation.received_time.identity_payload(),
+        "source_payload": source_payload,
+        "source_payload_sha256": source_payload_sha256,
+        "source_payload_identity": observation.source_payload_identity,
+    }
+    if (
+        item.event.schema != "binance-spot-depth-derived-bbo/v1"
+        or item.event.payload != expected_payload
+        or observation.source_payload_identity != source_payload_sha256
+        or observation.transport_generation_identity != generation.source_identity
+        or item.event.source.system != "binance-public"
+        or item.event.source.stream != "depth-derived-bbo"
+        or item.event.source_event_key != observation.source_event_key
+        or item.event.source_sequence != observation.source_sequence
+        or item.event.event_time != observation.event_time
+        or item.event.received_time != observation.received_time
+    ):
+        raise ValueError("depth-derived BBO event does not match the run-bound policy and source")
+
+
+def make_engineering_allocation_ingress_item(
+    *,
+    context: EngineeringPaperRunContext,
+    event_time: DomainTime,
+    received_time: DomainTime,
 ) -> RuntimeIngressItem:
+    event = CanonicalEvent.create(
+        schema="engineering-paper-allocation-commitment/v1",
+        source=EventSource(system="operator", stream="allocation-admission"),
+        source_event_key=context.allocation_source_identity,
+        source_sequence=0,
+        event_time=event_time,
+        received_time=received_time,
+        correlation_id=context.identity,
+        causation_id=None,
+        payload={
+            "run_context_identity": context.identity,
+            "allocation_id": context.allocation_id,
+            "allocation_source_identity": context.allocation_source_identity,
+            "initial_base_holdings": context.initial_base_holdings.to_payload(),
+            "initial_quote_holdings": context.initial_quote_holdings.to_payload(),
+        },
+    )
     return RuntimeIngressItem(
-        schema_version="runtime-ingress-item/v1",
-        kind=IngressItemKind.ADAPTATION_OBSERVATION,
+        schema_version="runtime-ingress-item/v3",
+        kind=IngressItemKind.ALLOCATION_COMMITMENT,
         event=event,
-        adaptation_observation=observation,
     )
 
 
@@ -1007,6 +1318,46 @@ def _parse_exact(payload: dict[str, str] | None) -> ExactDecimal | None:
     if payload is None:
         return None
     return ExactDecimal.parse(str(payload["value"]), kind=str(payload["kind"]))
+
+
+def _encode_backpressure_snapshot(value: BackpressureSnapshot) -> dict[str, Any]:
+    return {
+        "schema_version": value.schema_version,
+        "pending_items": value.pending_items,
+        "pending_bytes": value.pending_bytes,
+        "oldest_age_microseconds": _timedelta_microseconds(value.oldest_age),
+        "persistence_latency_microseconds": _timedelta_microseconds(value.persistence_latency),
+        "freshness_microseconds": _timedelta_microseconds(value.freshness),
+        "disk_headroom_bytes": value.disk_headroom_bytes,
+        "consequence": value.consequence.value,
+    }
+
+
+def _decode_backpressure_snapshot(payload: dict[str, Any]) -> BackpressureSnapshot:
+    expected = {
+        "schema_version",
+        "pending_items",
+        "pending_bytes",
+        "oldest_age_microseconds",
+        "persistence_latency_microseconds",
+        "freshness_microseconds",
+        "disk_headroom_bytes",
+        "consequence",
+    }
+    if set(payload) != expected:
+        raise ValueError("persisted backpressure snapshot has missing or unknown fields")
+    return BackpressureSnapshot(
+        schema_version=str(payload["schema_version"]),
+        pending_items=int(payload["pending_items"]),
+        pending_bytes=int(payload["pending_bytes"]),
+        oldest_age=timedelta(microseconds=int(payload["oldest_age_microseconds"])),
+        persistence_latency=timedelta(
+            microseconds=int(payload["persistence_latency_microseconds"])
+        ),
+        freshness=timedelta(microseconds=int(payload["freshness_microseconds"])),
+        disk_headroom_bytes=int(payload["disk_headroom_bytes"]),
+        consequence=BackpressureConsequence(str(payload["consequence"])),
+    )
 
 
 def _encode_dispatch_observation(value: CommandDispatchObservation) -> dict[str, Any]:
@@ -1039,8 +1390,519 @@ def _decode_dispatch_observation(payload: dict[str, Any]) -> CommandDispatchObse
     )
 
 
-def _encode_ingress_item(value: RuntimeIngressItem) -> dict[str, Any]:
+def _encode_market_data_event(value: _RuntimeMarketDataEvent) -> dict[str, Any]:
+    if isinstance(value, MarketTrade):
+        return {
+            "kind": "TRADE",
+            "schema_version": value.schema_version,
+            "source_event_key": value.source_event_key,
+            "source_sequence": value.source_sequence,
+            "symbol": value.symbol,
+            "event_time": value.trade_time.identity_payload(),
+            "received_time": value.received_time.identity_payload(),
+            "price": value.price,
+            "quantity": value.quantity,
+            "side": value.side,
+        }
+    if isinstance(value, MarketAggregateTrade):
+        return {
+            "kind": "AGGREGATE_TRADE",
+            "schema_version": value.schema_version,
+            "source_event_key": value.source_event_key,
+            "source_sequence": value.source_sequence,
+            "symbol": value.symbol,
+            "aggregate_id": value.aggregate_id,
+            "first_trade_id": value.first_trade_id,
+            "last_trade_id": value.last_trade_id,
+            "event_time": value.trade_time.identity_payload(),
+            "received_time": value.received_time.identity_payload(),
+            "price": value.price,
+            "quantity": value.quantity,
+            "buyer_is_maker": value.buyer_is_maker,
+            "is_best_match": value.is_best_match,
+        }
+    if isinstance(value, MarketKline):
+        return {
+            "kind": "KLINE",
+            "schema_version": value.schema_version,
+            "source_event_key": value.source_event_key,
+            "source_sequence": value.source_sequence,
+            "symbol": value.symbol,
+            "interval": value.interval,
+            "open_time_ms": value.open_time_ms,
+            "close_time_ms": value.close_time_ms,
+            "event_time": value.event_time.identity_payload(),
+            "received_time": value.received_time.identity_payload(),
+            "open": value.open,
+            "high": value.high,
+            "low": value.low,
+            "close": value.close,
+            "volume": value.volume,
+        }
+    if isinstance(value, BestBidOffer):
+        return {
+            "kind": "BBO",
+            "schema_version": value.schema_version,
+            "source_event_key": value.source_event_key,
+            "source_sequence": value.source_sequence,
+            "symbol": value.symbol,
+            "event_time": value.event_time.identity_payload(),
+            "received_time": value.received_time.identity_payload(),
+            "bid_price": value.bid_price,
+            "bid_quantity": value.bid_quantity,
+            "ask_price": value.ask_price,
+            "ask_quantity": value.ask_quantity,
+        }
+    if isinstance(value, DepthDiff):
+        return {
+            "kind": "DEPTH_DIFF",
+            "schema_version": value.schema_version,
+            "source_event_key": value.source_event_key,
+            "source_sequence": value.source_sequence,
+            "symbol": value.symbol,
+            "event_time": value.event_time.identity_payload(),
+            "received_time": value.received_time.identity_payload(),
+            "update_id": value.update_id,
+            "bids": [list(level) for level in value.bids],
+            "asks": [list(level) for level in value.asks],
+        }
+    if isinstance(value, DepthDerivedBBOObservation):
+        return {
+            "kind": "DEPTH_DERIVED_BBO",
+            "schema_version": value.schema_version,
+            "source_event_key": value.source_event_key,
+            "source_sequence_scope": value.source_sequence_scope,
+            "source_sequence": value.source_sequence,
+            "symbol": value.symbol,
+            "depth_generation_identity": value.depth_generation_identity,
+            "transport_generation_identity": value.transport_generation_identity,
+            "snapshot_identity": value.snapshot_identity,
+            "snapshot_last_update_id": value.snapshot_last_update_id,
+            "snapshot_limit": value.snapshot_limit,
+            "first_update_id": value.first_update_id,
+            "final_update_id": value.final_update_id,
+            "event_time": value.event_time.identity_payload(),
+            "received_time": value.received_time.identity_payload(),
+            "bid_price": value.bid_price,
+            "bid_quantity": value.bid_quantity,
+            "ask_price": value.ask_price,
+            "ask_quantity": value.ask_quantity,
+            "bid_coverage_bound": value.bid_coverage_bound,
+            "ask_coverage_bound": value.ask_coverage_bound,
+            "coverage_status": value.coverage_status,
+            "derivation_rule_version": value.derivation_rule_version,
+            "source_payload_identity": value.source_payload_identity,
+        }
+    raise ValueError(f"unsupported market data event type: {type(value).__name__}")
+
+
+def _decode_market_data_event(
+    payload: dict[str, Any],
+) -> _RuntimeMarketDataEvent:
+    event_time = DomainTime(
+        datetime.fromisoformat(str(payload["event_time"]).replace("Z", "+00:00"))
+    )
+    received_time = DomainTime(
+        datetime.fromisoformat(str(payload["received_time"]).replace("Z", "+00:00"))
+    )
+    kind = str(payload["kind"])
+    if kind == "TRADE":
+        return MarketTrade(
+            schema_version=str(payload["schema_version"]),
+            source_event_key=str(payload["source_event_key"]),
+            source_sequence=int(payload["source_sequence"]),
+            symbol=str(payload["symbol"]),
+            trade_time=event_time,
+            received_time=received_time,
+            price=str(payload["price"]),
+            quantity=str(payload["quantity"]),
+            side=str(payload["side"]),
+        )
+    if kind == "AGGREGATE_TRADE":
+        return MarketAggregateTrade(
+            schema_version=str(payload["schema_version"]),
+            source_event_key=str(payload["source_event_key"]),
+            source_sequence=int(payload["source_sequence"]),
+            symbol=str(payload["symbol"]),
+            aggregate_id=int(payload["aggregate_id"]),
+            first_trade_id=int(payload["first_trade_id"]),
+            last_trade_id=int(payload["last_trade_id"]),
+            trade_time=event_time,
+            received_time=received_time,
+            price=str(payload["price"]),
+            quantity=str(payload["quantity"]),
+            buyer_is_maker=payload["buyer_is_maker"],
+            is_best_match=payload["is_best_match"],
+        )
+    if kind == "KLINE":
+        return MarketKline(
+            schema_version=str(payload["schema_version"]),
+            source_event_key=str(payload["source_event_key"]),
+            source_sequence=int(payload["source_sequence"]),
+            symbol=str(payload["symbol"]),
+            interval=str(payload["interval"]),
+            open_time_ms=int(payload["open_time_ms"]),
+            close_time_ms=int(payload["close_time_ms"]),
+            event_time=event_time,
+            received_time=received_time,
+            open=str(payload["open"]),
+            high=str(payload["high"]),
+            low=str(payload["low"]),
+            close=str(payload["close"]),
+            volume=str(payload["volume"]),
+        )
+    if kind == "BBO":
+        return BestBidOffer(
+            schema_version=str(payload["schema_version"]),
+            source_event_key=str(payload["source_event_key"]),
+            source_sequence=int(payload["source_sequence"]),
+            symbol=str(payload["symbol"]),
+            event_time=event_time,
+            received_time=received_time,
+            bid_price=str(payload["bid_price"]),
+            bid_quantity=str(payload["bid_quantity"]),
+            ask_price=str(payload["ask_price"]),
+            ask_quantity=str(payload["ask_quantity"]),
+        )
+    if kind == "DEPTH_DIFF":
+        return DepthDiff(
+            schema_version=str(payload["schema_version"]),
+            source_event_key=str(payload["source_event_key"]),
+            source_sequence=int(payload["source_sequence"]),
+            symbol=str(payload["symbol"]),
+            event_time=event_time,
+            received_time=received_time,
+            update_id=int(payload["update_id"]),
+            bids=tuple((str(level[0]), str(level[1])) for level in payload["bids"]),
+            asks=tuple((str(level[0]), str(level[1])) for level in payload["asks"]),
+        )
+    if kind == "DEPTH_DERIVED_BBO":
+        return DepthDerivedBBOObservation(
+            schema_version=str(payload["schema_version"]),
+            source_event_key=str(payload["source_event_key"]),
+            source_sequence_scope=str(payload["source_sequence_scope"]),
+            source_sequence=int(payload["source_sequence"]),
+            symbol=str(payload["symbol"]),
+            depth_generation_identity=str(payload["depth_generation_identity"]),
+            transport_generation_identity=str(payload["transport_generation_identity"]),
+            snapshot_identity=str(payload["snapshot_identity"]),
+            snapshot_last_update_id=int(payload["snapshot_last_update_id"]),
+            snapshot_limit=int(payload["snapshot_limit"]),
+            first_update_id=int(payload["first_update_id"]),
+            final_update_id=int(payload["final_update_id"]),
+            event_time=event_time,
+            received_time=received_time,
+            bid_price=str(payload["bid_price"]),
+            bid_quantity=str(payload["bid_quantity"]),
+            ask_price=str(payload["ask_price"]),
+            ask_quantity=str(payload["ask_quantity"]),
+            bid_coverage_bound=str(payload["bid_coverage_bound"]),
+            ask_coverage_bound=str(payload["ask_coverage_bound"]),
+            coverage_status=str(payload["coverage_status"]),
+            derivation_rule_version=str(payload["derivation_rule_version"]),
+            source_payload_identity=str(payload["source_payload_identity"]),
+        )
+    raise ValueError(f"unsupported market data event kind: {kind}")
+
+
+def _encode_aggregate_trade_observation_record(
+    value: BinanceAggregateTradeObservationRecord,
+) -> dict[str, Any]:
+    observation = value.observation
+    _validate_aggregate_trade_rest_observation(observation)
     return {
+        "schema_version": "binance-aggregate-trade-ingress-record/v1",
+        "generation": _encode_market_data_generation(value.generation),
+        "policy_identity": value.policy_identity,
+        "observation": {
+            "schema_version": observation.schema_version,
+            "aggregate_trade": _encode_market_data_event(observation.aggregate_trade),
+            "request_identity": observation.request_identity,
+            "page_identity": observation.page_identity,
+            "page_position": observation.page_position,
+            "endpoint": observation.endpoint,
+            "requested_from_id": observation.requested_from_id,
+            "limit": observation.limit,
+            "request_started_at": observation.request_started_at.identity_payload(),
+            "response_received_at": observation.response_received_at.identity_payload(),
+            "request_duration_seconds": observation.request_duration_seconds,
+            "source_row_payload": observation.source_row_payload,
+            "source_row_payload_sha256": observation.source_row_payload_sha256,
+            "page_source_payload_sha256": observation.page_source_payload_sha256,
+        },
+    }
+
+
+def _decode_aggregate_trade_observation_record(
+    payload: dict[str, Any],
+) -> BinanceAggregateTradeObservationRecord:
+    if (
+        set(payload) != {"schema_version", "generation", "policy_identity", "observation"}
+        or payload["schema_version"] != "binance-aggregate-trade-ingress-record/v1"
+    ):
+        raise ValueError("aggregate-trade ingress record codec fields are invalid")
+    item = payload["observation"]
+    if not isinstance(item, dict) or set(item) != {
+        "schema_version",
+        "aggregate_trade",
+        "request_identity",
+        "page_identity",
+        "page_position",
+        "endpoint",
+        "requested_from_id",
+        "limit",
+        "request_started_at",
+        "response_received_at",
+        "request_duration_seconds",
+        "source_row_payload",
+        "source_row_payload_sha256",
+        "page_source_payload_sha256",
+    }:
+        raise ValueError("aggregate-trade REST observation codec fields are invalid")
+    trade_payload = item["aggregate_trade"]
+    if (
+        not isinstance(trade_payload, dict)
+        or set(trade_payload)
+        != {
+            "kind",
+            "schema_version",
+            "source_event_key",
+            "source_sequence",
+            "symbol",
+            "aggregate_id",
+            "first_trade_id",
+            "last_trade_id",
+            "event_time",
+            "received_time",
+            "price",
+            "quantity",
+            "buyer_is_maker",
+            "is_best_match",
+        }
+        or trade_payload.get("kind") != "AGGREGATE_TRADE"
+    ):
+        raise ValueError("aggregate-trade REST observation contains another market event")
+    trade = _decode_market_data_event(trade_payload)
+    if not isinstance(trade, MarketAggregateTrade):
+        raise ValueError("aggregate-trade REST observation contains another market event")
+    observation = BinanceAggregateTradeRestObservation(
+        schema_version=item["schema_version"],
+        aggregate_trade=trade,
+        request_identity=item["request_identity"],
+        page_identity=item["page_identity"],
+        page_position=item["page_position"],
+        endpoint=item["endpoint"],
+        requested_from_id=item["requested_from_id"],
+        limit=item["limit"],
+        request_started_at=DomainTime(
+            datetime.fromisoformat(item["request_started_at"].replace("Z", "+00:00"))
+        ),
+        response_received_at=DomainTime(
+            datetime.fromisoformat(item["response_received_at"].replace("Z", "+00:00"))
+        ),
+        request_duration_seconds=item["request_duration_seconds"],
+        source_row_payload=item["source_row_payload"],
+        source_row_payload_sha256=item["source_row_payload_sha256"],
+        page_source_payload_sha256=item["page_source_payload_sha256"],
+    )
+    record = BinanceAggregateTradeObservationRecord(
+        generation=_decode_market_data_generation(payload["generation"]),
+        policy_identity=payload["policy_identity"],
+        observation=observation,
+    )
+    _validate_aggregate_trade_rest_observation(observation)
+    return record
+
+
+def _encode_market_data_generation(value: MarketDataGeneration) -> dict[str, Any]:
+    return {
+        "schema_version": value.schema_version,
+        "source_name": value.source_name,
+        "endpoint": value.endpoint,
+        "subscriptions": list(value.subscriptions),
+        "source_identity": value.source_identity,
+        "predecessor_identity": value.predecessor_identity,
+        "continuity": value.continuity,
+        "closure_reason": value.closure_reason,
+        "started_at": value.started_at.identity_payload(),
+        "ended_at": value.ended_at.identity_payload() if value.ended_at is not None else None,
+    }
+
+
+def _decode_market_data_generation(payload: dict[str, Any]) -> MarketDataGeneration:
+    return MarketDataGeneration(
+        schema_version=str(payload["schema_version"]),
+        source_name=str(payload["source_name"]),
+        endpoint=str(payload["endpoint"]),
+        subscriptions=tuple(str(item) for item in payload["subscriptions"]),
+        source_identity=str(payload["source_identity"]),
+        predecessor_identity=payload["predecessor_identity"],
+        continuity=str(payload["continuity"]),
+        closure_reason=payload["closure_reason"],
+        started_at=DomainTime(
+            datetime.fromisoformat(str(payload["started_at"]).replace("Z", "+00:00"))
+        ),
+        ended_at=(
+            DomainTime(datetime.fromisoformat(str(payload["ended_at"]).replace("Z", "+00:00")))
+            if payload["ended_at"] is not None
+            else None
+        ),
+    )
+
+
+def _encode_safety_source_evidence(
+    value: BinanceServerTimeEvidenceV1 | BinanceExchangeInfoEvidenceV1,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "policy_identity": value.policy_identity,
+        "endpoint": value.endpoint,
+        "received_at": value.received_at.identity_payload(),
+        "raw_payload_base64": base64.b64encode(value.raw_payload).decode("ascii"),
+        "payload_sha256": value.payload_sha256,
+        "evidence_identity": value.identity,
+    }
+    if isinstance(value, BinanceServerTimeEvidenceV1):
+        payload.update(
+            {
+                "evidence_type": "server-time",
+                "request_started_at": value.request_started_at.identity_payload(),
+                "server_time": value.server_time.identity_payload(),
+            }
+        )
+    else:
+        payload.update(
+            {
+                "evidence_type": "exchange-info",
+                "symbol": value.symbol,
+                "symbol_status": value.symbol_status,
+                "base_asset": value.base_asset,
+                "quote_asset": value.quote_asset,
+                "filter_types": list(value.filter_types),
+            }
+        )
+    return payload
+
+
+def _decode_safety_source_evidence(
+    payload: dict[str, Any],
+) -> BinanceServerTimeEvidenceV1 | BinanceExchangeInfoEvidenceV1:
+    common = {
+        "policy_identity",
+        "endpoint",
+        "received_at",
+        "raw_payload_base64",
+        "payload_sha256",
+        "evidence_identity",
+        "evidence_type",
+    }
+    evidence_type = payload.get("evidence_type")
+    expected = common | (
+        {"request_started_at", "server_time"}
+        if evidence_type == "server-time"
+        else {"symbol", "symbol_status", "base_asset", "quote_asset", "filter_types"}
+        if evidence_type == "exchange-info"
+        else set()
+    )
+    if set(payload) != expected or not expected:
+        raise ValueError("Binance safety evidence codec fields are invalid")
+    if not isinstance(payload["raw_payload_base64"], str):
+        raise ValueError("Binance safety evidence payload encoding is invalid")
+    try:
+        raw_payload = base64.b64decode(payload["raw_payload_base64"], validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Binance safety evidence payload encoding is invalid") from exc
+    payload_sha256 = hashlib.sha256(raw_payload).hexdigest()
+    if payload_sha256 != payload["payload_sha256"]:
+        raise ValueError("Binance safety evidence payload checksum is invalid")
+    if evidence_type == "server-time":
+        evidence = BinanceServerTimeEvidenceV1(
+            policy_identity=str(payload["policy_identity"]),
+            endpoint=str(payload["endpoint"]),
+            request_started_at=_parse_domain_time(str(payload["request_started_at"])),
+            received_at=_parse_domain_time(str(payload["received_at"])),
+            server_time=_parse_domain_time(str(payload["server_time"])),
+            raw_payload=raw_payload,
+            payload_sha256=payload_sha256,
+        )
+        expected_endpoint = BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time"
+    else:
+        filters = payload["filter_types"]
+        if not isinstance(filters, list) or not all(isinstance(item, str) for item in filters):
+            raise ValueError("Binance exchangeInfo filter codec is invalid")
+        evidence = BinanceExchangeInfoEvidenceV1(
+            policy_identity=str(payload["policy_identity"]),
+            endpoint=str(payload["endpoint"]),
+            symbol=str(payload["symbol"]),
+            received_at=_parse_domain_time(str(payload["received_at"])),
+            raw_payload=raw_payload,
+            payload_sha256=payload_sha256,
+            symbol_status=str(payload["symbol_status"]),
+            base_asset=str(payload["base_asset"]),
+            quote_asset=str(payload["quote_asset"]),
+            filter_types=tuple(filters),
+        )
+        expected_endpoint = BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo"
+    if evidence.endpoint != expected_endpoint or evidence.identity != payload["evidence_identity"]:
+        raise ValueError("Binance safety evidence identity or endpoint is invalid")
+    return evidence
+
+
+def _safety_source_event_payload(
+    evidence: BinanceServerTimeEvidenceV1 | BinanceExchangeInfoEvidenceV1,
+    *,
+    profile_identity: str,
+    run_identity: str,
+    generation_identity: str,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "evidence_identity": evidence.identity,
+        "policy_identity": evidence.policy_identity,
+        "profile_identity": profile_identity,
+        "run_identity": run_identity,
+        "market_data_generation_identity": generation_identity,
+        "endpoint": evidence.endpoint,
+        "payload_sha256": evidence.payload_sha256,
+    }
+    if isinstance(evidence, BinanceServerTimeEvidenceV1):
+        payload.update(
+            {
+                "evidence_type": "server-time",
+                "request_started_at": evidence.request_started_at.identity_payload(),
+                "received_at": evidence.received_at.identity_payload(),
+                "server_time": evidence.server_time.identity_payload(),
+            }
+        )
+    else:
+        payload.update(
+            {
+                "evidence_type": "exchange-info",
+                "symbol": evidence.symbol,
+                "received_at": evidence.received_at.identity_payload(),
+                "symbol_status": evidence.symbol_status,
+                "base_asset": evidence.base_asset,
+                "quote_asset": evidence.quote_asset,
+                "filter_types": list(evidence.filter_types),
+            }
+        )
+    return payload
+
+
+def _binance_safety_source_policy_payload(
+    policy: BinanceSafetySourcePolicyV1,
+) -> dict[str, Any]:
+    return {
+        "schema_version": "binance-safety-source-policy/v1",
+        "timeout_seconds": policy.timeout_seconds,
+        "max_response_bytes": policy.max_response_bytes,
+        "max_clock_skew_microseconds": int(policy.max_clock_skew.total_seconds() * 1_000_000),
+        "max_observation_age_microseconds": int(
+            policy.max_observation_age.total_seconds() * 1_000_000
+        ),
+    }
+
+
+def _encode_ingress_item(value: RuntimeIngressItem) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "schema_version": value.schema_version,
         "kind": value.kind.value,
         "event": JournalCodec._encode_event(value.event),
@@ -1055,12 +1917,63 @@ def _encode_ingress_item(value: RuntimeIngressItem) -> dict[str, Any]:
             else None
         ),
     }
+    if value.kind is IngressItemKind.MARKET_EVENT:
+        assert value.market_event is not None
+        assert value.market_data_generation is not None
+        payload["market_event"] = _encode_market_data_event(value.market_event)
+        payload["market_data_generation"] = _encode_market_data_generation(
+            value.market_data_generation
+        )
+        payload["aggregate_trade_observation"] = (
+            _encode_aggregate_trade_observation_record(value.aggregate_trade_observation)
+            if value.aggregate_trade_observation is not None
+            else None
+        )
+    elif value.kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE:
+        assert value.market_data_generation is not None
+        assert value.safety_source_evidence is not None
+        payload["safety_source_evidence"] = _encode_safety_source_evidence(
+            value.safety_source_evidence
+        )
+        payload["market_data_generation"] = _encode_market_data_generation(
+            value.market_data_generation
+        )
+    return payload
 
 
 def _decode_ingress_item(payload: dict[str, Any]) -> RuntimeIngressItem:
+    try:
+        kind = IngressItemKind(str(payload["kind"]))
+    except (KeyError, ValueError) as exc:
+        raise ValueError("unsupported runtime ingress item kind") from exc
+    if kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE:
+        required = {
+            "schema_version",
+            "kind",
+            "event",
+            "adaptation_observation",
+            "command_observation",
+            "safety_source_evidence",
+            "market_data_generation",
+        }
+        if set(payload) != required or not isinstance(payload["safety_source_evidence"], dict):
+            raise ValueError("Binance safety ingress codec fields are invalid")
+    if kind is IngressItemKind.MARKET_EVENT:
+        required = {
+            "schema_version",
+            "kind",
+            "event",
+            "adaptation_observation",
+            "command_observation",
+            "market_event",
+            "market_data_generation",
+            "aggregate_trade_observation",
+        }
+        if set(payload) != required:
+            raise ValueError("market ingress codec fields are invalid")
     return RuntimeIngressItem(
         schema_version=str(payload["schema_version"]),
-        kind=IngressItemKind(str(payload["kind"])),
+        kind=kind,
         event=JournalCodec._decode_event(payload["event"]),
         adaptation_observation=(
             JournalCodec._decode_observation(payload["adaptation_observation"])
@@ -1072,11 +1985,31 @@ def _decode_ingress_item(payload: dict[str, Any]) -> RuntimeIngressItem:
             if payload["command_observation"] is not None
             else None
         ),
+        market_event=(
+            _decode_market_data_event(payload["market_event"])
+            if payload.get("market_event") is not None
+            else None
+        ),
+        market_data_generation=(
+            _decode_market_data_generation(payload["market_data_generation"])
+            if payload.get("market_data_generation") is not None
+            else None
+        ),
+        safety_source_evidence=(
+            _decode_safety_source_evidence(payload["safety_source_evidence"])
+            if payload.get("safety_source_evidence") is not None
+            else None
+        ),
+        aggregate_trade_observation=(
+            _decode_aggregate_trade_observation_record(payload["aggregate_trade_observation"])
+            if payload.get("aggregate_trade_observation") is not None
+            else None
+        ),
     )
 
 
 def _encode_intent(value: ManagedCommandIntent) -> dict[str, Any]:
-    return {
+    payload = {
         "schema_version": value.schema_version,
         "environment": value.environment,
         "command_kind": value.command_kind.value,
@@ -1090,6 +2023,13 @@ def _encode_intent(value: ManagedCommandIntent) -> dict[str, Any]:
         "price": _exact_payload(value.price),
         "order_style": value.order_style,
     }
+    if value.schema_version == "runtime-command-intent/v2":
+        assert value.online_order_intent is not None
+        payload["strategy_intent_id"] = value.strategy_intent_id
+        payload["online_order_intent"] = value.online_order_intent.evidence_metadata()
+        assert value.exact_order_intent is not None
+        payload["exact_order_intent"] = value.exact_order_intent.to_payload()
+    return payload
 
 
 def _decode_intent(payload: dict[str, Any]) -> ManagedCommandIntent:
@@ -1109,6 +2049,17 @@ def _decode_intent(payload: dict[str, Any]) -> ManagedCommandIntent:
         ),
         price=_parse_exact(payload["price"]),
         order_style=str(payload["order_style"]),
+        strategy_intent_id=payload.get("strategy_intent_id"),
+        online_order_intent=(
+            CanonicalOnlineOrderIntentV1.from_payload(payload["online_order_intent"])
+            if payload.get("online_order_intent") is not None
+            else None
+        ),
+        exact_order_intent=(
+            ExactOrderIntent.from_payload(payload["exact_order_intent"])
+            if payload.get("exact_order_intent") is not None
+            else None
+        ),
     )
 
 
@@ -1142,6 +2093,167 @@ def _decode_command_state(payload: dict[str, Any]) -> ManagedCommandState:
     )
 
 
+def _encode_paper_risk_baseline(value: PaperInitialRiskBaselineV1) -> dict[str, Any]:
+    return {
+        "schema_version": value.schema_version,
+        "baselines": {
+            "schema_version": value.baselines.schema_version,
+            "initial_equity": value.baselines.initial_equity.to_payload(),
+            "risk_day_baseline": value.baselines.risk_day_baseline.to_payload(),
+            "run_high_water_mark": value.baselines.run_high_water_mark.to_payload(),
+            "initial_equity_identity": value.baselines.initial_equity_identity,
+            "risk_day_baseline_identity": value.baselines.risk_day_baseline_identity,
+            "run_high_water_mark_identity": value.baselines.run_high_water_mark_identity,
+            "prior_daily_loss_latched": value.baselines.prior_daily_loss_latched,
+            "prior_run_drawdown_latched": value.baselines.prior_run_drawdown_latched,
+            "guardrail_recovery_approved": value.baselines.guardrail_recovery_approved,
+            "global_stop_latched": value.baselines.global_stop_latched,
+        },
+        "conservative_equity": value.conservative_equity.to_payload(),
+        "allocation_run_id": value.allocation_run_id,
+        "allocation_id": value.allocation_id,
+        "allocation_fingerprint": value.allocation_fingerprint,
+        "allocation_processing_position": value.allocation_processing_position,
+        "market_binding": {
+            "schema_version": value.market_binding.schema_version,
+            "symbol": value.market_binding.symbol,
+            "base_asset": value.market_binding.base_asset,
+            "quote_asset": value.market_binding.quote_asset,
+            "market_policy_identity": value.market_binding.market_policy_identity,
+            "market_generation_identity": value.market_binding.market_generation_identity,
+            "depth_generation_identity": value.market_binding.depth_generation_identity,
+        },
+        "depth_observation_identity": value.depth_observation_identity,
+        "source_event_identity": value.source_event_identity,
+        "source_ingress_sequence": value.source_ingress_sequence,
+        "processing_sequence": value.processing_sequence,
+        "snapshot_identity": value.snapshot_identity,
+        "valuation_policy_identity": value.valuation_policy_identity,
+        "liquidation_cost_policy_identity": value.liquidation_cost_policy_identity,
+        "maximum_age_microseconds": value.maximum_age_microseconds,
+        "observed_at": value.observed_at.identity_payload(),
+        "received_at": value.received_at.identity_payload(),
+        "captured_at": value.captured_at.identity_payload(),
+        "risk_day_utc": value.risk_day_utc,
+        "source_fingerprint": value.source_fingerprint,
+        "identity": value.identity,
+    }
+
+
+def _decode_paper_risk_baseline(payload: dict[str, Any]) -> PaperInitialRiskBaselineV1:
+    baselines = payload["baselines"]
+    binding = payload["market_binding"]
+    result = PaperInitialRiskBaselineV1(
+        schema_version=str(payload["schema_version"]),
+        baselines=PaperLossBaselinesV1(
+            schema_version=str(baselines["schema_version"]),
+            initial_equity=ExactDecimal.from_payload(baselines["initial_equity"]),
+            risk_day_baseline=ExactDecimal.from_payload(baselines["risk_day_baseline"]),
+            run_high_water_mark=ExactDecimal.from_payload(baselines["run_high_water_mark"]),
+            initial_equity_identity=str(baselines["initial_equity_identity"]),
+            risk_day_baseline_identity=str(baselines["risk_day_baseline_identity"]),
+            run_high_water_mark_identity=str(baselines["run_high_water_mark_identity"]),
+            prior_daily_loss_latched=bool(baselines["prior_daily_loss_latched"]),
+            prior_run_drawdown_latched=bool(baselines["prior_run_drawdown_latched"]),
+            guardrail_recovery_approved=bool(baselines["guardrail_recovery_approved"]),
+            global_stop_latched=bool(baselines["global_stop_latched"]),
+        ),
+        conservative_equity=ExactDecimal.from_payload(payload["conservative_equity"]),
+        allocation_run_id=str(payload["allocation_run_id"]),
+        allocation_id=str(payload["allocation_id"]),
+        allocation_fingerprint=str(payload["allocation_fingerprint"]),
+        allocation_processing_position=int(payload["allocation_processing_position"]),
+        market_binding=PaperMarketBindingV1(
+            schema_version=str(binding["schema_version"]),
+            symbol=str(binding["symbol"]),
+            base_asset=str(binding["base_asset"]),
+            quote_asset=str(binding["quote_asset"]),
+            market_policy_identity=str(binding["market_policy_identity"]),
+            market_generation_identity=str(binding["market_generation_identity"]),
+            depth_generation_identity=str(binding["depth_generation_identity"]),
+        ),
+        depth_observation_identity=str(payload["depth_observation_identity"]),
+        source_event_identity=str(payload["source_event_identity"]),
+        source_ingress_sequence=int(payload["source_ingress_sequence"]),
+        processing_sequence=int(payload["processing_sequence"]),
+        snapshot_identity=str(payload["snapshot_identity"]),
+        valuation_policy_identity=str(payload["valuation_policy_identity"]),
+        liquidation_cost_policy_identity=str(payload["liquidation_cost_policy_identity"]),
+        maximum_age_microseconds=int(payload["maximum_age_microseconds"]),
+        observed_at=_parse_domain_time(str(payload["observed_at"])),
+        received_at=_parse_domain_time(str(payload["received_at"])),
+        captured_at=_parse_domain_time(str(payload["captured_at"])),
+        risk_day_utc=str(payload["risk_day_utc"]),
+        source_fingerprint=str(payload["source_fingerprint"]),
+    )
+    if payload.get("identity") != result.identity:
+        raise ValueError("Paper initial risk baseline identity does not match payload")
+    return result
+
+
+def _encode_paper_safety_runtime_state(value: PaperSafetyRuntimeStateV2) -> dict[str, Any]:
+    return {
+        "schema_version": value.schema_version,
+        "loss_baselines": {
+            "schema_version": value.loss_baselines.schema_version,
+            "initial_equity": value.loss_baselines.initial_equity.to_payload(),
+            "risk_day_baseline": value.loss_baselines.risk_day_baseline.to_payload(),
+            "run_high_water_mark": value.loss_baselines.run_high_water_mark.to_payload(),
+            "initial_equity_identity": value.loss_baselines.initial_equity_identity,
+            "risk_day_baseline_identity": value.loss_baselines.risk_day_baseline_identity,
+            "run_high_water_mark_identity": value.loss_baselines.run_high_water_mark_identity,
+            "prior_daily_loss_latched": value.loss_baselines.prior_daily_loss_latched,
+            "prior_run_drawdown_latched": value.loss_baselines.prior_run_drawdown_latched,
+            "guardrail_recovery_approved": value.loss_baselines.guardrail_recovery_approved,
+            "global_stop_latched": value.loss_baselines.global_stop_latched,
+        },
+        "risk_day_utc": value.risk_day_utc,
+        "prior_frozen_latched": value.prior_frozen_latched,
+        "evaluation_identity": value.evaluation_identity,
+        "evaluation_time": value.evaluation_time.identity_payload(),
+        "evaluation_posture": value.evaluation_posture.value,
+        "allowed_command_classes": [item.value for item in value.allowed_command_classes],
+        "placement_allowed": value.placement_allowed,
+        "replacement_allowed": value.replacement_allowed,
+        "processing_sequence": value.processing_sequence,
+        "identity": value.identity,
+    }
+
+
+def _decode_paper_safety_runtime_state(payload: dict[str, Any]) -> PaperSafetyRuntimeStateV2:
+    baseline = payload["loss_baselines"]
+    result = PaperSafetyRuntimeStateV2(
+        schema_version=str(payload["schema_version"]),
+        loss_baselines=PaperLossBaselinesV1(
+            schema_version=str(baseline["schema_version"]),
+            initial_equity=ExactDecimal.from_payload(baseline["initial_equity"]),
+            risk_day_baseline=ExactDecimal.from_payload(baseline["risk_day_baseline"]),
+            run_high_water_mark=ExactDecimal.from_payload(baseline["run_high_water_mark"]),
+            initial_equity_identity=str(baseline["initial_equity_identity"]),
+            risk_day_baseline_identity=str(baseline["risk_day_baseline_identity"]),
+            run_high_water_mark_identity=str(baseline["run_high_water_mark_identity"]),
+            prior_daily_loss_latched=bool(baseline["prior_daily_loss_latched"]),
+            prior_run_drawdown_latched=bool(baseline["prior_run_drawdown_latched"]),
+            guardrail_recovery_approved=bool(baseline["guardrail_recovery_approved"]),
+            global_stop_latched=bool(baseline["global_stop_latched"]),
+        ),
+        risk_day_utc=str(payload["risk_day_utc"]),
+        prior_frozen_latched=bool(payload["prior_frozen_latched"]),
+        evaluation_identity=str(payload["evaluation_identity"]),
+        evaluation_time=_parse_domain_time(str(payload["evaluation_time"])),
+        evaluation_posture=SafetyPosture(str(payload["evaluation_posture"])),
+        allowed_command_classes=tuple(
+            AllowedCommandClass(str(item)) for item in payload["allowed_command_classes"]
+        ),
+        placement_allowed=bool(payload["placement_allowed"]),
+        replacement_allowed=bool(payload["replacement_allowed"]),
+        processing_sequence=int(payload["processing_sequence"]),
+    )
+    if payload.get("identity") != result.identity:
+        raise ValueError("Paper safety runtime state identity does not match payload")
+    return result
+
+
 def _encode_projection(value: RuntimeProjection) -> dict[str, Any]:
     return {
         "schema_version": value.schema_version,
@@ -1161,6 +2273,31 @@ def _encode_projection(value: RuntimeProjection) -> dict[str, Any]:
         "operator_paused": value.operator_paused,
         "operator_emergency_latched": value.operator_emergency_latched,
         "operator_stop_disposition": value.operator_stop_disposition,
+        "paper_initial_risk_baseline": (
+            _encode_paper_risk_baseline(value.paper_initial_risk_baseline)
+            if value.paper_initial_risk_baseline is not None
+            else None
+        ),
+        "engineering_paper_active_epoch": (
+            encode_grid_plan_epoch(value.engineering_paper_active_epoch)
+            if value.engineering_paper_active_epoch is not None
+            else None
+        ),
+        "engineering_paper_proposed_epoch": (
+            encode_grid_plan_epoch(value.engineering_paper_proposed_epoch)
+            if value.engineering_paper_proposed_epoch is not None
+            else None
+        ),
+        "paper_safety_runtime_state": (
+            _encode_paper_safety_runtime_state(value.paper_safety_runtime_state)
+            if value.paper_safety_runtime_state is not None
+            else None
+        ),
+        "paper_epoch_transition_state": (
+            value.paper_epoch_transition_state.to_payload()
+            if value.paper_epoch_transition_state is not None
+            else None
+        ),
     }
 
 
@@ -1183,11 +2320,42 @@ def _decode_projection(payload: dict[str, Any]) -> RuntimeProjection:
         operator_paused=bool(payload.get("operator_paused", False)),
         operator_emergency_latched=bool(payload.get("operator_emergency_latched", False)),
         operator_stop_disposition=payload.get("operator_stop_disposition"),
+        paper_initial_risk_baseline=(
+            _decode_paper_risk_baseline(payload["paper_initial_risk_baseline"])
+            if payload.get("paper_initial_risk_baseline") is not None
+            else None
+        ),
+        engineering_paper_active_epoch=(
+            decode_grid_plan_epoch(payload["engineering_paper_active_epoch"])
+            if payload.get("engineering_paper_active_epoch") is not None
+            else None
+        ),
+        engineering_paper_proposed_epoch=(
+            decode_grid_plan_epoch(payload["engineering_paper_proposed_epoch"])
+            if payload.get("engineering_paper_proposed_epoch") is not None
+            else None
+        ),
+        paper_safety_runtime_state=(
+            _decode_paper_safety_runtime_state(payload["paper_safety_runtime_state"])
+            if payload.get("paper_safety_runtime_state") is not None
+            else None
+        ),
+        paper_epoch_transition_state=(
+            EngineeringPaperEpochTransitionStateV1.from_payload(
+                payload["paper_epoch_transition_state"]
+            )
+            if payload.get("paper_epoch_transition_state") is not None
+            else None
+        ),
     )
 
 
 def _json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+
+
+def _timedelta_microseconds(value: timedelta) -> int:
+    return ((value.days * 86_400 + value.seconds) * 1_000_000) + value.microseconds
 
 
 def _readiness_for(
@@ -1303,29 +2471,37 @@ def apply_ingress_item(
 
     if item.kind is IngressItemKind.ADAPTATION_OBSERVATION:
         assert item.adaptation_observation is not None
-        evaluation = evaluate_epoch_transition(seed.transition_facts(item.adaptation_observation))
-        transition_payload = evaluation.to_payload()
-        transition_fingerprint = evaluation.fingerprint
-        safety_posture = evaluation.posture
-        proposed_epoch_id = evaluation.proposed_epoch_id
-        changed_commands = tuple(
-            ManagedCommandState(
-                intent=intent,
-                lifecycle=(
-                    CommandLifecycle.DISPATCH_READY
-                    if next_phase is RuntimePhase.OPERATING and not next_interlock
-                    else CommandLifecycle.COMMITTED
-                ),
-                venue_order_id=None,
-                venue_order_state=None,
-                dispatch_attempts=0,
-                last_reason="command_intent_committed_before_dispatch",
-                last_event_id=item.event.event_id,
+        if seed.environment == "ENGINEERING_PAPER":
+            # Paper adaptation is evaluated against the current SQLite
+            # allocation, simulator snapshot, and safety evidence in
+            # process_next; seed-only transition facts are not authoritative.
+            changed_commands = ()
+        else:
+            evaluation = evaluate_epoch_transition(
+                seed.transition_facts(item.adaptation_observation)
             )
-            for intent in _derive_command_intents(seed, evaluation, command_states)
-        )
-        command_states = tuple([*command_states, *changed_commands])
-    else:
+            transition_payload = evaluation.to_payload()
+            transition_fingerprint = evaluation.fingerprint
+            safety_posture = evaluation.posture
+            proposed_epoch_id = evaluation.proposed_epoch_id
+            changed_commands = tuple(
+                ManagedCommandState(
+                    intent=intent,
+                    lifecycle=(
+                        CommandLifecycle.DISPATCH_READY
+                        if next_phase is RuntimePhase.OPERATING and not next_interlock
+                        else CommandLifecycle.COMMITTED
+                    ),
+                    venue_order_id=None,
+                    venue_order_state=None,
+                    dispatch_attempts=0,
+                    last_reason="command_intent_committed_before_dispatch",
+                    last_event_id=item.event.event_id,
+                )
+                for intent in _derive_command_intents(seed, evaluation, command_states)
+            )
+            command_states = tuple([*command_states, *changed_commands])
+    elif item.kind is IngressItemKind.COMMAND_ACKNOWLEDGEMENT:
         assert item.command_observation is not None
         observation = item.command_observation
         current = next(
@@ -1352,6 +2528,16 @@ def apply_ingress_item(
         )
         changed_commands = (changed,)
         command_states = _replace_command(command_states, observation.command_id, changed)
+    elif item.kind in {
+        IngressItemKind.ALLOCATION_COMMITMENT,
+        IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE,
+    }:
+        changed_commands = ()
+    else:
+        assert item.kind is IngressItemKind.MARKET_EVENT
+        assert item.market_event is not None
+        assert item.market_data_generation is not None
+        changed_commands = ()
 
     readiness = _readiness_for(
         next_phase,
@@ -1368,7 +2554,7 @@ def apply_ingress_item(
         decision_readiness=readiness,
         dispatch_interlock_active=next_interlock,
         processing_sequence=processing_sequence,
-        active_epoch_id=seed.active_epoch.epoch_id,
+        active_epoch_id=prior_projection.active_epoch_id,
         proposed_epoch_id=proposed_epoch_id,
         last_input_id=item.item_id,
         last_transition_fingerprint=transition_fingerprint
@@ -1377,6 +2563,11 @@ def apply_ingress_item(
         operator_paused=prior_projection.operator_paused,
         operator_emergency_latched=prior_projection.operator_emergency_latched,
         operator_stop_disposition=prior_projection.operator_stop_disposition,
+        paper_initial_risk_baseline=prior_projection.paper_initial_risk_baseline,
+        engineering_paper_active_epoch=prior_projection.engineering_paper_active_epoch,
+        engineering_paper_proposed_epoch=prior_projection.engineering_paper_proposed_epoch,
+        paper_safety_runtime_state=prior_projection.paper_safety_runtime_state,
+        paper_epoch_transition_state=prior_projection.paper_epoch_transition_state,
         replay_fingerprint=content_identity(
             "mode-isolated-runtime-history/v1",
             {
@@ -1397,7 +2588,11 @@ def apply_ingress_item(
             "prior_fingerprint": prior_projection.fingerprint,
             "processing_sequence": processing_sequence,
             "ingress_sequence": ingress_sequence,
-            "item": item,
+            "item": (
+                _encode_ingress_item(item)
+                if item.kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE
+                else item
+            ),
             "projection_fingerprint": projection.fingerprint,
             "committed_at": committed_at,
         },
@@ -1423,11 +2618,196 @@ class SQLiteModeIsolatedRuntime:
         *,
         seed: RuntimeSeed,
         ingress_policy: IngressCapacityPolicy,
+        engineering_profile: EngineeringPaperProfile | None = None,
+        engineering_run_context: EngineeringPaperRunContext | None = None,
+        engineering_execution_policy: EngineeringPaperExecutionPolicy | None = None,
+        paper_capital_safety_policy: PaperCapitalSafetyPolicy | None = None,
+        engineering_safety_source_policy: BinanceSafetySourcePolicyV1 | None = None,
+        paper_liquidation_cost_policy: PaperLiquidationCostPolicyV1 | None = None,
+        paper_valuation_maximum_age: timedelta | None = None,
+        market_data_generation_identity: str | None = None,
+        paper_market_freshness_policy: BinanceAggregateTradeReconciliationPolicy | None = None,
     ) -> None:
         self._path = Path(path)
         self._seed = seed
         self._ingress_policy = ingress_policy
+        if engineering_profile is not None and seed.environment == "ENGINEERING_PAPER":
+            from gridlab.runtime.paper_adaptation import (
+                MAX_ENGINEERING_PAPER_ADAPTATION_WINDOW,
+            )
+
+            adaptation_window = seed.active_epoch.configuration.adaptation_policy.observation_window
+            if adaptation_window % timedelta(minutes=1) != timedelta(0):
+                raise ValueError(
+                    "Engineering Paper adaptation window must be a whole-minute duration"
+                )
+            if adaptation_window > MAX_ENGINEERING_PAPER_ADAPTATION_WINDOW:
+                raise ValueError(
+                    "Engineering Paper adaptation window exceeds the supported 24-hour limit"
+                )
+        if engineering_safety_source_policy is not None and not isinstance(
+            engineering_safety_source_policy, BinanceSafetySourcePolicyV1
+        ):
+            raise TypeError("Engineering Paper safety source policy must be typed")
+        if engineering_safety_source_policy is not None and engineering_profile is None:
+            raise ValueError("Binance safety source policy requires an Engineering Paper profile")
+        self._engineering_safety_source_policy = engineering_safety_source_policy
+        if paper_market_freshness_policy is not None:
+            if not isinstance(
+                paper_market_freshness_policy,
+                BinanceAggregateTradeReconciliationPolicy,
+            ):
+                raise TypeError("Paper market freshness policy must be a typed Binance policy")
+            if engineering_profile is None:
+                raise ValueError(
+                    "Paper market freshness policy requires an Engineering Paper profile"
+                )
+            if (
+                paper_market_freshness_policy.identity
+                != engineering_profile.market_data_policy_identity
+            ):
+                raise ValueError(
+                    "Paper market freshness policy identity does not match the profile market-data policy identity"
+                )
+        self._paper_market_freshness_policy = paper_market_freshness_policy
+        if (paper_liquidation_cost_policy is None) != (paper_valuation_maximum_age is None):
+            raise ValueError(
+                "Paper liquidation cost policy and valuation maximum age must be supplied together"
+            )
+        if paper_liquidation_cost_policy is not None:
+            if not isinstance(paper_liquidation_cost_policy, PaperLiquidationCostPolicyV1):
+                raise TypeError("Paper liquidation cost policy must be explicitly typed")
+            if not isinstance(
+                paper_valuation_maximum_age, timedelta
+            ) or paper_valuation_maximum_age <= timedelta(0):
+                raise ValueError("Paper valuation maximum age must be positive")
+            if engineering_profile is None or engineering_run_context is None:
+                raise ValueError("Paper valuation policy requires an Engineering Paper run context")
+            if seed.environment != "ENGINEERING_PAPER":
+                raise ValueError("Paper valuation policy requires the isolated Paper mode")
+            if paper_liquidation_cost_policy.fee_asset != engineering_run_context.quote_asset:
+                raise ValueError("Paper liquidation fee asset must match the run quote asset")
+        self._paper_liquidation_cost_policy = paper_liquidation_cost_policy
+        self._paper_valuation_maximum_age = paper_valuation_maximum_age
+        if paper_capital_safety_policy is not None:
+            if not isinstance(paper_capital_safety_policy, PaperCapitalSafetyPolicy):
+                raise TypeError("Paper capital safety policy must be explicitly typed")
+            if (
+                engineering_profile is None
+                or engineering_run_context is None
+                or engineering_execution_policy is None
+            ):
+                raise ValueError(
+                    "Paper capital safety policy requires an Engineering Paper profile, "
+                    "run context, and execution policy"
+                )
+            if seed.environment != "ENGINEERING_PAPER":
+                raise ValueError("Paper capital safety policy requires the isolated Paper mode")
+            paper_capital_safety_policy.assert_matches_run(
+                run_id=seed.run_id,
+                allocation_id=engineering_run_context.allocation_id,
+                epoch_id=seed.active_epoch.epoch_id,
+                base_asset=engineering_run_context.base_asset,
+                quote_asset=engineering_run_context.quote_asset,
+                simulator_policy_identity=engineering_profile.simulator_identity,
+                simulator_max_open_orders=engineering_execution_policy.max_open_orders,
+            )
+        self._paper_capital_safety_policy = paper_capital_safety_policy
+        if engineering_profile is None:
+            if engineering_execution_policy is not None:
+                raise ValueError("Engineering Paper execution policy requires a profile")
+            if engineering_run_context is not None:
+                raise ValueError("engineering run context requires an Engineering Paper profile")
+            if market_data_generation_identity is not None:
+                raise ValueError(
+                    "engineering profile and market-data generation identity must be supplied together"
+                )
+            self._engineering_profile = None
+            self._engineering_run_identity = None
+            self._engineering_run_context = None
+            self._engineering_execution_policy = None
+        else:
+            if market_data_generation_identity is None:
+                raise ValueError(
+                    "engineering profile and market-data generation identity must be supplied together"
+                )
+            if engineering_run_context is not None:
+                if engineering_run_context.run_id != seed.run_id:
+                    raise ValueError(
+                        "engineering run context run identity does not match the runtime seed"
+                    )
+                if engineering_run_context.profile_identity != engineering_profile.profile_identity:
+                    raise ValueError(
+                        "engineering run context profile identity does not match the Engineering Paper profile"
+                    )
+                if (
+                    engineering_run_context.strategy_configuration_identity
+                    != engineering_profile.strategy_configuration_identity
+                ):
+                    raise ValueError(
+                        "engineering run context strategy configuration identity does not match the profile"
+                    )
+                configuration = seed.active_epoch.configuration
+                if (
+                    engineering_run_context.symbol != configuration.symbol
+                    or engineering_run_context.base_asset != configuration.base_asset
+                    or engineering_run_context.quote_asset != configuration.quote_asset
+                ):
+                    raise ValueError(
+                        "engineering run context symbol and assets do not match the active strategy configuration"
+                    )
+            if engineering_execution_policy is not None:
+                if engineering_run_context is None:
+                    raise ValueError("Engineering Paper execution policy requires a run context")
+                if seed.environment != "ENGINEERING_PAPER":
+                    raise ValueError(
+                        "Engineering Paper execution policy requires the isolated Paper mode"
+                    )
+                if engineering_execution_policy.identity != engineering_profile.simulator_identity:
+                    raise ValueError(
+                        "Engineering Paper simulator identity differs from explicit policy"
+                    )
+                if (
+                    engineering_execution_policy.base_asset != engineering_run_context.base_asset
+                    or engineering_execution_policy.quote_asset
+                    != engineering_run_context.quote_asset
+                ):
+                    raise ValueError(
+                        "Engineering Paper execution policy assets differ from run context"
+                    )
+                if (
+                    engineering_profile.strategy_configuration_identity
+                    != seed.active_epoch.configuration.configuration_id
+                ):
+                    raise ValueError(
+                        "Engineering Paper configuration identity differs from active epoch"
+                    )
+            self._engineering_profile = engineering_profile
+            self._engineering_run_identity = engineering_profile.bind_run(
+                run_id=seed.run_id,
+                market_data_generation_identity=market_data_generation_identity,
+            )
+            self._engineering_run_context = engineering_run_context
+            if (
+                engineering_execution_policy is not None
+                and engineering_execution_policy.fee_asset
+                != engineering_execution_policy.quote_asset
+            ):
+                raise ValueError(
+                    "the isolated Paper runtime supports only quote-asset fees: a base-asset "
+                    "fee would let a paired SELL reservation exceed its acquired lot"
+                )
+            self._engineering_execution_policy = engineering_execution_policy
         self._initialize()
+        self._allocation_journal = (
+            SQLiteAllocationJournal(
+                self._path,
+                engineering_run_context.run_id,
+                engineering_run_context.allocation_id,
+            )
+            if engineering_run_context is not None
+            else None
+        )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self._path)
@@ -1443,22 +2823,36 @@ class SQLiteModeIsolatedRuntime:
                     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
                     seed_id TEXT NOT NULL,
                     run_id TEXT NOT NULL,
-                    environment TEXT NOT NULL
+                    environment TEXT NOT NULL,
+                    engineering_profile_json TEXT,
+                    engineering_run_identity_json TEXT,
+                    engineering_run_context_json TEXT,
+                    engineering_run_context_identity TEXT,
+                    engineering_execution_policy_json TEXT,
+                    engineering_execution_policy_identity TEXT,
+                    engineering_safety_source_policy_json TEXT,
+                    engineering_safety_source_policy_identity TEXT,
+                    paper_valuation_policy_json TEXT,
+                    paper_valuation_policy_identity TEXT,
+                    paper_capital_safety_policy_json TEXT,
+                    paper_capital_safety_policy_identity TEXT,
+                    paper_market_freshness_policy_json TEXT,
+                    paper_market_freshness_policy_identity TEXT
                 );
                 CREATE TABLE IF NOT EXISTS runtime_ingress (
                     ingress_sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                     item_id TEXT NOT NULL UNIQUE,
                     source_system TEXT NOT NULL,
                     source_stream TEXT NOT NULL,
+                    source_generation_identity TEXT NOT NULL DEFAULT '',
                     source_event_key TEXT NOT NULL,
                     admitted_at TEXT NOT NULL,
                     item_json TEXT NOT NULL,
                     item_bytes INTEGER NOT NULL,
+                    backpressure_json TEXT,
                     processed INTEGER NOT NULL DEFAULT 0,
                     processing_sequence INTEGER UNIQUE
                 );
-                CREATE UNIQUE INDEX IF NOT EXISTS runtime_ingress_source_idx
-                ON runtime_ingress (source_system, source_stream, source_event_key);
                 CREATE TABLE IF NOT EXISTS runtime_journal (
                     processing_sequence INTEGER PRIMARY KEY,
                     ingress_sequence INTEGER NOT NULL UNIQUE,
@@ -1514,17 +2908,259 @@ class SQLiteModeIsolatedRuntime:
                 ON runtime_operator_commands (nonce);
                 """
             )
+            connection.execute("BEGIN IMMEDIATE")
+            ingress_columns = {
+                str(row[1]) for row in connection.execute("PRAGMA table_info(runtime_ingress)")
+            }
+            if "source_generation_identity" not in ingress_columns:
+                connection.execute(
+                    """
+                    ALTER TABLE runtime_ingress
+                    ADD COLUMN source_generation_identity TEXT NOT NULL DEFAULT ''
+                    """
+                )
+            if "backpressure_json" not in ingress_columns:
+                connection.execute("ALTER TABLE runtime_ingress ADD COLUMN backpressure_json TEXT")
+            source_index_columns = tuple(
+                str(row[2])
+                for row in connection.execute("PRAGMA index_info(runtime_ingress_source_idx)")
+            )
+            expected_source_index_columns = (
+                "source_system",
+                "source_stream",
+                "source_generation_identity",
+                "source_event_key",
+            )
+            if source_index_columns != expected_source_index_columns:
+                connection.execute("DROP INDEX IF EXISTS runtime_ingress_source_idx")
+                connection.execute(
+                    """
+                    CREATE UNIQUE INDEX runtime_ingress_source_idx
+                    ON runtime_ingress (
+                        source_system, source_stream,
+                        source_generation_identity, source_event_key
+                    )
+                    """
+                )
+            metadata_columns = {
+                str(row[1]) for row in connection.execute("PRAGMA table_info(runtime_metadata)")
+            }
+            for column in (
+                "engineering_profile_json",
+                "engineering_run_identity_json",
+                "engineering_run_context_json",
+                "engineering_run_context_identity",
+                "engineering_execution_policy_json",
+                "engineering_execution_policy_identity",
+                "engineering_safety_source_policy_json",
+                "engineering_safety_source_policy_identity",
+                "paper_valuation_policy_json",
+                "paper_valuation_policy_identity",
+                "paper_capital_safety_policy_json",
+                "paper_capital_safety_policy_identity",
+                "paper_market_freshness_policy_json",
+                "paper_market_freshness_policy_identity",
+            ):
+                if column not in metadata_columns:
+                    connection.execute(f"ALTER TABLE runtime_metadata ADD COLUMN {column} TEXT")
+            profile_json = (
+                _json(self._engineering_profile.evidence_metadata())
+                if self._engineering_profile is not None
+                else None
+            )
+            run_identity_json = (
+                _json(self._engineering_run_identity.evidence_metadata())
+                if self._engineering_run_identity is not None
+                else None
+            )
+            run_context_json = (
+                _json(self._engineering_run_context.evidence_metadata())
+                if self._engineering_run_context is not None
+                else None
+            )
+            run_context_identity = (
+                self._engineering_run_context.identity
+                if self._engineering_run_context is not None
+                else None
+            )
+            execution_policy_json = (
+                _json(self._engineering_execution_policy.to_payload())
+                if self._engineering_execution_policy is not None
+                else None
+            )
+            execution_policy_identity = (
+                self._engineering_execution_policy.identity
+                if self._engineering_execution_policy is not None
+                else None
+            )
+            safety_source_policy_payload = (
+                _binance_safety_source_policy_payload(self._engineering_safety_source_policy)
+                if self._engineering_safety_source_policy is not None
+                else None
+            )
+            safety_source_policy_json = (
+                _json(safety_source_policy_payload)
+                if safety_source_policy_payload is not None
+                else None
+            )
+            safety_source_policy_identity = (
+                self._engineering_safety_source_policy.identity
+                if self._engineering_safety_source_policy is not None
+                else None
+            )
+            paper_valuation_payload = (
+                {
+                    "schema_version": "engineering-paper-valuation-policy-binding/v1",
+                    "liquidation_cost_policy": {
+                        "schema_version": self._paper_liquidation_cost_policy.schema_version,
+                        "fee_asset": self._paper_liquidation_cost_policy.fee_asset,
+                        "quote_fee_rate": self._paper_liquidation_cost_policy.quote_fee_rate.to_payload(),
+                        "price_impact_rate": self._paper_liquidation_cost_policy.price_impact_rate.to_payload(),
+                        "policy_identity": self._paper_liquidation_cost_policy.policy_identity,
+                    },
+                    "maximum_age_microseconds": (
+                        (
+                            self._paper_valuation_maximum_age.days * 86_400
+                            + self._paper_valuation_maximum_age.seconds
+                        )
+                        * 1_000_000
+                        + self._paper_valuation_maximum_age.microseconds
+                    ),
+                }
+                if self._paper_liquidation_cost_policy is not None
+                and self._paper_valuation_maximum_age is not None
+                else None
+            )
+            paper_valuation_policy_json = (
+                _json(paper_valuation_payload) if paper_valuation_payload is not None else None
+            )
+            paper_valuation_policy_identity = (
+                content_identity(
+                    "engineering-paper-valuation-policy-binding/v1", paper_valuation_payload
+                )
+                if paper_valuation_payload is not None
+                else None
+            )
+            paper_capital_safety_policy_json = (
+                _json(self._paper_capital_safety_policy.to_payload())
+                if self._paper_capital_safety_policy is not None
+                else None
+            )
+            paper_capital_safety_policy_identity = (
+                self._paper_capital_safety_policy.identity
+                if self._paper_capital_safety_policy is not None
+                else None
+            )
+            paper_market_freshness_policy_payload = (
+                {
+                    "schema_version": self._paper_market_freshness_policy.schema_version,
+                    "max_aggregate_event_age_seconds": self._paper_market_freshness_policy.max_aggregate_event_age_seconds,
+                    "max_websocket_receive_age_seconds": self._paper_market_freshness_policy.max_websocket_receive_age_seconds,
+                    "max_rest_response_duration_seconds": self._paper_market_freshness_policy.max_rest_response_duration_seconds,
+                    "max_rest_latest_trade_age_seconds": self._paper_market_freshness_policy.max_rest_latest_trade_age_seconds,
+                    "max_last_reconciled_aggregate_age_seconds": self._paper_market_freshness_policy.max_last_reconciled_aggregate_age_seconds,
+                    "reconciliation_deadline_seconds": self._paper_market_freshness_policy.reconciliation_deadline_seconds,
+                    "max_depth_event_age_seconds": self._paper_market_freshness_policy.max_depth_event_age_seconds,
+                    "max_depth_receive_age_seconds": self._paper_market_freshness_policy.max_depth_receive_age_seconds,
+                    "max_aggregate_depth_event_skew_seconds": self._paper_market_freshness_policy.max_aggregate_depth_event_skew_seconds,
+                    "max_exchange_future_skew_seconds": self._paper_market_freshness_policy.max_exchange_future_skew_seconds,
+                    "rest_poll_interval_seconds": self._paper_market_freshness_policy.rest_poll_interval_seconds,
+                    "rest_weight_budget_per_minute": self._paper_market_freshness_policy.rest_weight_budget_per_minute,
+                    "max_pending_aggregate_events": self._paper_market_freshness_policy.max_pending_aggregate_events,
+                    "identity": self._paper_market_freshness_policy.identity,
+                }
+                if self._paper_market_freshness_policy is not None
+                else None
+            )
+            paper_market_freshness_policy_json = (
+                _json(paper_market_freshness_policy_payload)
+                if paper_market_freshness_policy_payload is not None
+                else None
+            )
+            paper_market_freshness_policy_identity = (
+                self._paper_market_freshness_policy.identity
+                if self._paper_market_freshness_policy is not None
+                else None
+            )
             metadata = connection.execute(
-                "SELECT seed_id, run_id, environment FROM runtime_metadata WHERE singleton = 1"
+                """
+                SELECT seed_id, run_id, environment,
+                    engineering_profile_json, engineering_run_identity_json,
+                    engineering_run_context_json, engineering_run_context_identity,
+                    engineering_execution_policy_json, engineering_execution_policy_identity,
+                    engineering_safety_source_policy_json, engineering_safety_source_policy_identity,
+                    paper_valuation_policy_json, paper_valuation_policy_identity,
+                    paper_capital_safety_policy_json, paper_capital_safety_policy_identity,
+                    paper_market_freshness_policy_json, paper_market_freshness_policy_identity
+                FROM runtime_metadata
+                WHERE singleton = 1
+                """
             ).fetchone()
-            expected = (self._seed.seed_id, self._seed.run_id, self._seed.environment)
+            expected = (
+                self._seed.seed_id,
+                self._seed.run_id,
+                self._seed.environment,
+                profile_json,
+                run_identity_json,
+                run_context_json,
+                run_context_identity,
+                execution_policy_json,
+                execution_policy_identity,
+                safety_source_policy_json,
+                safety_source_policy_identity,
+                paper_valuation_policy_json,
+                paper_valuation_policy_identity,
+                paper_capital_safety_policy_json,
+                paper_capital_safety_policy_identity,
+                paper_market_freshness_policy_json,
+                paper_market_freshness_policy_identity,
+            )
             if metadata is None:
                 connection.execute(
-                    "INSERT INTO runtime_metadata VALUES (1, ?, ?, ?)",
+                    """
+                    INSERT INTO runtime_metadata (
+                        singleton, seed_id, run_id, environment,
+                        engineering_profile_json, engineering_run_identity_json,
+                        engineering_run_context_json, engineering_run_context_identity,
+                        engineering_execution_policy_json, engineering_execution_policy_identity,
+                        engineering_safety_source_policy_json, engineering_safety_source_policy_identity,
+                        paper_valuation_policy_json, paper_valuation_policy_identity,
+                        paper_capital_safety_policy_json, paper_capital_safety_policy_identity,
+                        paper_market_freshness_policy_json, paper_market_freshness_policy_identity
+                    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
                     expected,
                 )
-            elif tuple(metadata) != expected:
+            elif tuple(metadata[:3]) != expected[:3]:
                 raise ValueError("runtime seed identity does not match the existing isolated store")
+            elif tuple(metadata[3:5]) != expected[3:5]:
+                raise ValueError(
+                    "engineering profile identity does not match the existing isolated store"
+                )
+            elif tuple(metadata[5:7]) != expected[5:7]:
+                raise ValueError(
+                    "engineering run context identity does not match the existing isolated store"
+                )
+            elif tuple(metadata[7:9]) != expected[7:9]:
+                raise ValueError(
+                    "Engineering Paper execution policy does not match the existing isolated store"
+                )
+            elif tuple(metadata[9:11]) != expected[9:11]:
+                raise ValueError(
+                    "Binance safety source policy does not match the existing isolated store"
+                )
+            elif tuple(metadata[11:13]) != expected[11:13]:
+                raise ValueError(
+                    "Paper valuation policy does not match the existing isolated store"
+                )
+            elif tuple(metadata[13:15]) != expected[13:15]:
+                raise ValueError(
+                    "Paper capital safety policy does not match the existing isolated store"
+                )
+            elif tuple(metadata[15:]) != expected[15:]:
+                raise ValueError(
+                    "Paper market freshness policy does not match the existing isolated store"
+                )
             initial = RuntimeProjection.initial(self._seed)
             connection.execute(
                 """
@@ -1534,9 +3170,3091 @@ class SQLiteModeIsolatedRuntime:
                 (_json(_encode_projection(initial)), initial.fingerprint),
             )
 
+    def _build_current_paper_safety_in_transaction(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        decision_time: DomainTime,
+        current_ingress_sequence: int,
+        current_processing_sequence: int,
+        candidate_projection: RuntimeProjection | None = None,
+        candidate_epoch: GridPlanEpoch | None = None,
+    ) -> PaperCurrentSafetyBuildV1:
+        """Build Paper safety solely from one active transaction's bound facts."""
+        if not isinstance(connection, sqlite3.Connection) or not connection.in_transaction:
+            raise ValueError("current Paper safety requires an active SQLite transaction")
+        if not isinstance(decision_time, DomainTime):
+            raise TypeError("current Paper safety requires an explicit decision time")
+        if self._seed.environment != "ENGINEERING_PAPER":
+            raise ValueError("current Paper safety requires the Engineering Paper runtime")
+        if current_ingress_sequence <= 0 or current_processing_sequence <= 0:
+            raise ValueError("current Paper safety requires a committed runtime position")
+
+        from gridlab.accounting.allocation import Account, ManagedOrderState
+        from gridlab.runtime.binance_public import BinanceAggregateTradeReconciliationPolicy
+        from gridlab.runtime.paper_clock_venue import current_venue_rule_evidence_from_exchange_info
+        from gridlab.runtime.paper_current_safety import (
+            PaperCurrentSafetyInputsV1,
+            build_paper_current_safety_bundle,
+        )
+        from gridlab.runtime.paper_strategy_freshness import derive_strategy_input_freshness
+
+        def refuse(code: str, *facts: str) -> NoReturn:
+            raise EngineeringPaperCurrentSafetyRefusal(code, tuple(facts))
+
+        metadata = connection.execute(
+            """SELECT run_id, environment, engineering_profile_json,
+                      engineering_run_identity_json, engineering_run_context_identity,
+                      engineering_execution_policy_identity,
+                      engineering_safety_source_policy_identity,
+                      paper_valuation_policy_identity, paper_capital_safety_policy_identity,
+                      paper_market_freshness_policy_identity
+               FROM runtime_metadata WHERE singleton = 1"""
+        ).fetchone()
+        if (
+            metadata is None
+            or metadata[0] != self._seed.run_id
+            or metadata[1] != "ENGINEERING_PAPER"
+        ):
+            refuse("engineering_paper_current_safety_run_binding_missing", "persisted_run_binding")
+        (
+            _run_id,
+            _environment,
+            profile_json,
+            run_identity_json,
+            context_identity,
+            execution_policy_identity,
+            safety_policy_identity,
+            valuation_policy_identity,
+            capital_policy_identity,
+            market_policy_identity,
+        ) = metadata
+        profile = self._engineering_profile
+        run_identity = self._engineering_run_identity
+        context = self._engineering_run_context
+        execution_policy = self._engineering_execution_policy
+        capital_policy = self._paper_capital_safety_policy
+        liquidation_policy = self._paper_liquidation_cost_policy
+        valuation_age = self._paper_valuation_maximum_age
+        market_policy = self._paper_market_freshness_policy
+        clock_policy = self._engineering_safety_source_policy
+        if (
+            profile is None
+            or run_identity is None
+            or context is None
+            or execution_policy is None
+            or capital_policy is None
+            or liquidation_policy is None
+            or valuation_age is None
+            or not isinstance(market_policy, BinanceAggregateTradeReconciliationPolicy)
+            or clock_policy is None
+            or profile_json != _json(profile.evidence_metadata())
+            or run_identity_json != _json(run_identity.evidence_metadata())
+            or context_identity != context.identity
+            or execution_policy_identity != execution_policy.identity
+            or safety_policy_identity != clock_policy.identity
+            or valuation_policy_identity is None
+            or capital_policy_identity != capital_policy.identity
+            or market_policy_identity != market_policy.identity
+            or profile.credential_mode != "NONE"
+            or profile.order_submission != "LOCAL_SIMULATOR_ONLY"
+        ):
+            refuse(
+                "engineering_paper_current_safety_run_policies_incomplete", "persisted_run_policies"
+            )
+        if valuation_age.total_seconds() <= 0 or valuation_age.microseconds != 0:
+            refuse(
+                "engineering_paper_current_safety_valuation_age_invalid",
+                "valuation_maximum_age_seconds",
+            )
+
+        persisted_projection = self._projection(connection)
+        projection = persisted_projection if candidate_projection is None else candidate_projection
+        persisted_active_epoch = projection.engineering_paper_active_epoch
+        if (
+            persisted_active_epoch is None
+            or persisted_active_epoch.epoch_id != projection.active_epoch_id
+        ):
+            refuse(
+                "engineering_paper_current_safety_active_epoch_missing", "persisted_active_epoch"
+            )
+        transition_state = projection.paper_epoch_transition_state
+        if (
+            transition_state is None
+            or transition_state.active_epoch_id != persisted_active_epoch.epoch_id
+        ):
+            refuse(
+                "engineering_paper_current_safety_transition_state_missing",
+                "epoch_transition_state",
+            )
+        if (
+            projection.proposed_epoch_id is not None
+            or projection.engineering_paper_proposed_epoch is not None
+        ):
+            refuse(
+                "engineering_paper_current_safety_epoch_transition_active", "epoch_transition_state"
+            )
+        if candidate_epoch is not None:
+            if (
+                candidate_epoch.predecessor_epoch_id != persisted_active_epoch.epoch_id
+                or transition_state.phase
+                not in {
+                    TransitionPhase.CANCELLING,
+                    TransitionPhase.RECONCILING,
+                    TransitionPhase.ACTIVATING,
+                }
+                or transition_state.transition_id is None
+                or not transition_state.cancellation_submitted
+            ):
+                refuse(
+                    "engineering_paper_current_safety_candidate_epoch_unbound",
+                    "epoch_transition_state",
+                )
+            active_epoch = candidate_epoch
+        else:
+            active_epoch = persisted_active_epoch
+        if projection.operator_emergency_latched or projection.dispatch_interlock_active:
+            refuse(
+                "engineering_paper_current_safety_runtime_interlocked", "runtime_interlock_state"
+            )
+        if any(
+            command.intent.environment != "ENGINEERING_PAPER"
+            or command.intent.schema_version != "runtime-command-intent/v2"
+            for command in projection.command_states
+        ):
+            refuse("engineering_paper_current_safety_non_paper_command", "runtime_command_state")
+        outbox_rows = connection.execute("SELECT intent_json FROM runtime_outbox").fetchall()
+        for (intent_json,) in outbox_rows:
+            outbox_intent = _decode_intent(json.loads(str(intent_json)))
+            if (
+                outbox_intent.environment != "ENGINEERING_PAPER"
+                or outbox_intent.schema_version != "runtime-command-intent/v2"
+            ):
+                refuse("engineering_paper_current_safety_non_paper_command", "runtime_outbox_state")
+        if any(
+            command.intent.command_kind is CommandIntentKind.BOOTSTRAP_BUY
+            and command.lifecycle
+            not in {
+                CommandLifecycle.CONFIRMED_REJECTED,
+                CommandLifecycle.CONFIRMED_ACCEPTED,
+                CommandLifecycle.PROVEN_NO_EFFECT,
+            }
+            for command in projection.command_states
+        ):
+            refuse("engineering_paper_current_safety_bootstrap_active", "bootstrap_state")
+
+        allocation_journal = self._allocation_journal
+        if allocation_journal is None:
+            refuse("engineering_paper_current_safety_allocation_missing", "canonical_allocation")
+        allocation = allocation_journal._projection(connection)
+        baseline = (
+            projection.paper_safety_runtime_state.loss_baselines
+            if projection.paper_safety_runtime_state
+            else (
+                projection.paper_initial_risk_baseline.baselines
+                if projection.paper_initial_risk_baseline is not None
+                else None
+            )
+        )
+        if baseline is None:
+            refuse(
+                "engineering_paper_current_safety_initial_loss_baseline_missing",
+                "initial_loss_baseline",
+            )
+        if projection.paper_initial_risk_baseline is None:
+            refuse(
+                "engineering_paper_current_safety_initial_baseline_missing",
+                "source_bound_initial_baseline",
+            )
+
+        rows = connection.execute(
+            """SELECT i.ingress_sequence, i.item_id, i.admitted_at, i.item_json,
+                      i.backpressure_json, i.processed, j.committed_at
+               FROM runtime_ingress AS i
+               LEFT JOIN runtime_journal AS j ON j.ingress_sequence = i.ingress_sequence
+               WHERE i.processed = 1 OR i.ingress_sequence = ?
+               ORDER BY i.ingress_sequence""",
+            (current_ingress_sequence,),
+        ).fetchall()
+        persisted: list[tuple[int, RuntimeIngressItem, IngressAdmissionReceipt, DomainTime]] = []
+        for (
+            sequence,
+            item_id,
+            admitted_at,
+            item_json,
+            backpressure_json,
+            processed,
+            journal_committed_at,
+        ) in rows:
+            if not isinstance(backpressure_json, str):
+                refuse(
+                    "engineering_paper_current_safety_ingress_receipt_missing",
+                    "persisted_ingress_backpressure",
+                )
+            item = _decode_ingress_item(json.loads(str(item_json)))
+            if item.item_id != str(item_id):
+                refuse(
+                    "engineering_paper_current_safety_ingress_identity_mismatch",
+                    "persisted_ingress_item_identity",
+                )
+            if int(sequence) == current_ingress_sequence:
+                if int(processed) != 0 or journal_committed_at is not None:
+                    refuse(
+                        "engineering_paper_current_safety_current_ingress_already_processed",
+                        "current_ingress_position",
+                    )
+                processing_time = decision_time
+            else:
+                if int(processed) != 1 or journal_committed_at is None:
+                    continue
+                processing_time = _parse_domain_time(str(journal_committed_at))
+            receipt = IngressAdmissionReceipt(
+                schema_version="runtime-ingress-admission-receipt/v1",
+                admitted=True,
+                duplicate=False,
+                ingress_sequence=int(sequence),
+                item_id=str(item_id),
+                committed_at=_parse_domain_time(str(admitted_at)),
+                backpressure=_decode_backpressure_snapshot(json.loads(backpressure_json)),
+            )
+            persisted.append((int(sequence), item, receipt, processing_time))
+        current = next((row for row in persisted if row[0] == current_ingress_sequence), None)
+        if current is None:
+            refuse(
+                "engineering_paper_current_safety_current_ingress_missing",
+                "current_ingress_position",
+            )
+
+        aggregate_rows = [
+            row
+            for row in persisted
+            if row[1].kind is IngressItemKind.MARKET_EVENT
+            and isinstance(row[1].market_event, MarketAggregateTrade)
+            and row[1].aggregate_trade_observation is not None
+        ]
+        depth_rows = [
+            row
+            for row in persisted
+            if row[1].kind is IngressItemKind.MARKET_EVENT
+            and isinstance(row[1].market_event, DepthDerivedBBOObservation)
+        ]
+        server_rows = [
+            row
+            for row in persisted
+            if row[1].kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE
+            and isinstance(row[1].safety_source_evidence, BinanceServerTimeEvidenceV1)
+        ]
+        exchange_rows = [
+            row
+            for row in persisted
+            if row[1].kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE
+            and isinstance(row[1].safety_source_evidence, BinanceExchangeInfoEvidenceV1)
+        ]
+        if not aggregate_rows or not depth_rows or not server_rows or not exchange_rows:
+            refuse(
+                "engineering_paper_current_safety_market_or_venue_evidence_missing",
+                *tuple(
+                    label
+                    for present, label in (
+                        (bool(aggregate_rows), "rest_reconciled_aggregate_trade"),
+                        (bool(depth_rows), "depth_derived_bbo"),
+                        (bool(server_rows), "server_time_evidence"),
+                        (bool(exchange_rows), "exchange_info_evidence"),
+                    )
+                    if not present
+                ),
+            )
+        aggregate = max(aggregate_rows, key=lambda row: row[0])
+        depth = max(depth_rows, key=lambda row: row[0])
+        server = max(server_rows, key=lambda row: row[0])
+        exchange = max(exchange_rows, key=lambda row: row[0])
+        if current_processing_sequence != persisted_projection.processing_sequence + 1:
+            refuse(
+                "engineering_paper_current_safety_processing_position_invalid",
+                "current_processing_sequence",
+            )
+        if projection.processing_sequence != current_processing_sequence:
+            refuse(
+                "engineering_paper_current_safety_candidate_projection_stale",
+                "candidate_projection",
+            )
+        if current[2].committed_at.value > decision_time.value:
+            refuse(
+                "engineering_paper_current_safety_ingress_not_admitted", "current_ingress_receipt"
+            )
+
+        strategy_freshness = derive_strategy_input_freshness(
+            aggregate_item=aggregate[1],
+            aggregate_receipt=aggregate[2],
+            depth_item=depth[1],
+            depth_receipt=depth[2],
+            profile=profile,
+            run_identity=run_identity,
+            policy=market_policy,
+            decision_time=decision_time,
+        )
+        depth_observation = cast(DepthDerivedBBOObservation, depth[1].market_event)
+        safety_server = cast(BinanceServerTimeEvidenceV1, server[1].safety_source_evidence)
+        safety_exchange = cast(BinanceExchangeInfoEvidenceV1, exchange[1].safety_source_evidence)
+        scheduler_delay = server[3].value - server[2].committed_at.value
+        if scheduler_delay < timedelta(0):
+            refuse(
+                "engineering_paper_current_safety_scheduler_time_invalid",
+                "scheduler_delay_observation",
+            )
+        scheduling_delay = ExactDecimal.parse(
+            str(scheduler_delay.total_seconds()), kind="duration_seconds"
+        )
+
+        snapshot_store = EngineeringPaperSnapshotStore(
+            connection,
+            profile=profile,
+            run_context=context,
+            run_identity=run_identity,
+            market_data_generation_identity=run_identity.market_data_generation_identity,
+            execution_policy=execution_policy,
+        )
+        snapshot = snapshot_store.load()
+        if snapshot is None:
+            refuse("engineering_paper_current_safety_snapshot_missing", "persisted_paper_snapshot")
+        from gridlab.runtime.paper_snapshot_codec import encode_snapshot
+
+        simulator = snapshot_store.restore_engine(snapshot)
+        integrity = simulator.check_integrity()
+        snapshot_fingerprint = str(json.loads(encode_snapshot(snapshot))["identity"])
+        if integrity.snapshot_identity != snapshot_fingerprint:
+            refuse(
+                "engineering_paper_current_safety_snapshot_integrity_failed",
+                "paper_snapshot_integrity",
+            )
+
+        capital_policy = cast(PaperCapitalSafetyPolicy, capital_policy)
+        if capital_policy.epoch_id != active_epoch.epoch_id:
+            post_activation_rebind = (
+                candidate_epoch is None
+                and active_epoch.predecessor_epoch_id is not None
+                and transition_state.phase is TransitionPhase.ACTIVE
+                and transition_state.last_transition_completed_at is not None
+            )
+            candidate_validation_rebind = candidate_epoch is not None
+            if not (post_activation_rebind or candidate_validation_rebind):
+                refuse(
+                    "engineering_paper_current_safety_capital_epoch_unbound", "capital_policy_epoch"
+                )
+            capital_policy = replace(capital_policy, epoch_id=active_epoch.epoch_id)
+        active_commands = tuple(
+            command
+            for command in projection.command_states
+            if command.lifecycle
+            not in {
+                CommandLifecycle.CONFIRMED_REJECTED,
+                CommandLifecycle.PROVEN_NO_EFFECT,
+                CommandLifecycle.RESOLVED_ACCEPTED,
+            }
+        )
+        pending_buys: list[ExactOrderIntent] = []
+        for command in active_commands:
+            intent = command.intent.exact_order_intent
+            if command.lifecycle in {CommandLifecycle.OUTCOME_UNKNOWN, CommandLifecycle.UNRESOLVED}:
+                refuse(
+                    "engineering_paper_current_safety_command_outcome_unknown",
+                    "local_command_outcome",
+                )
+            if intent is not None and intent.side == "BUY":
+                represented_by_effective_order = any(
+                    order.grid_plan_epoch_id == intent.epoch_id
+                    and order.rung_id == intent.rung_id
+                    and order.state
+                    in {ManagedOrderState.ACTIVE, ManagedOrderState.CANCELLATION_PENDING}
+                    for order in allocation.managed_orders
+                )
+                if not represented_by_effective_order:
+                    pending_buys.append(intent)
+        current_quote_commitment = sum(
+            (
+                balance.quantity
+                for balance in allocation.balances
+                if balance.native_asset == context.quote_asset
+                and balance.account in {Account.AVAILABLE, Account.INVENTORY, Account.RETAINED}
+            ),
+            Decimal("0"),
+        )
+        current_quote_commitment += sum(
+            (
+                order.fixed_quote_principal
+                for order in allocation.managed_orders
+                if order.state in {ManagedOrderState.ACTIVE, ManagedOrderState.CANCELLATION_PENDING}
+                and order.side == "BUY"
+            ),
+            Decimal("0"),
+        )
+        current_quote_commitment += sum(
+            (intent.fixed_quote_principal.decimal for intent in pending_buys),
+            Decimal("0"),
+        )
+        lot_quantities = {
+            lot.lot_id: lot.inventory_quantity + lot.retained_quantity for lot in allocation.lots
+        }
+        # A SELL reservation moves its lot-backed base quantity from INVENTORY
+        # to RESERVED. Include that still-owned amount in the current lot
+        # coverage and cost basis. The reservation's managed-order identity
+        # must resolve to one canonical order carrying the lot provenance.
+        orders_by_id = {order.order_id: order for order in allocation.managed_orders}
+        for reservation in allocation.reservations:
+            if reservation.native_asset == context.base_asset and reservation.state.value in {
+                "ACTIVE",
+                "CANCELLATION_PENDING",
+            }:
+                order = orders_by_id.get(reservation.order_id)
+                if order is None or order.lot_id is None:
+                    refuse(
+                        "engineering_paper_current_safety_reservation_lot_binding_missing",
+                        "inventory_cost_basis",
+                    )
+                lot_quantities[order.lot_id] = (
+                    lot_quantities.get(order.lot_id, Decimal("0")) + reservation.quantity
+                )
+        cost_basis_by_lot: dict[str, Decimal] = {}
+        for obligation in allocation.pair_obligations:
+            if (
+                obligation.lot_id in cost_basis_by_lot
+                or obligation.cumulative_net_base_quantity <= 0
+            ):
+                refuse(
+                    "engineering_paper_current_safety_inventory_cost_basis_ambiguous",
+                    "inventory_cost_basis",
+                )
+            held_quantity = lot_quantities.get(obligation.lot_id, Decimal("0"))
+            if held_quantity < 0 or held_quantity > obligation.cumulative_net_base_quantity:
+                refuse(
+                    "engineering_paper_current_safety_inventory_cost_basis_invalid",
+                    "inventory_cost_basis",
+                )
+            if any(
+                fee_asset not in {context.base_asset, context.quote_asset}
+                for fee_asset, _quantity in obligation.attributable_fees
+            ):
+                refuse(
+                    "engineering_paper_current_safety_inventory_fee_asset_unsupported",
+                    "inventory_cost_basis_fee_asset",
+                )
+            quote_acquisition_fees = sum(
+                (
+                    fill.fee_quantity
+                    for fill in allocation.fills
+                    if fill.lot_id == obligation.lot_id
+                    and fill.side == "BUY"
+                    and fill.fee_asset == context.quote_asset
+                ),
+                Decimal("0"),
+            )
+            cost_basis_by_lot[obligation.lot_id] = (
+                (obligation.acquisition_quote_quantity + quote_acquisition_fees)
+                * held_quantity
+                / obligation.cumulative_net_base_quantity
+            )
+        for lot_id, held_quantity in lot_quantities.items():
+            if held_quantity > 0 and lot_id not in cost_basis_by_lot:
+                refuse(
+                    "engineering_paper_current_safety_initial_base_cost_basis_missing",
+                    "initial_base_inventory_quote_cost_basis",
+                )
+        base_holdings = sum(
+            (
+                balance.quantity
+                for balance in allocation.balances
+                if balance.native_asset == context.base_asset
+                and balance.account
+                in {Account.AVAILABLE, Account.INVENTORY, Account.RESERVED, Account.RETAINED}
+            ),
+            Decimal("0"),
+        )
+        if sum(lot_quantities.values(), Decimal("0")) != base_holdings:
+            refuse(
+                "engineering_paper_current_safety_inventory_lot_coverage_invalid",
+                "inventory_cost_basis",
+            )
+        current_quote_commitment += sum(cost_basis_by_lot.values(), Decimal("0"))
+        current_quote_commitment_exact = ExactDecimal.parse(
+            format(current_quote_commitment, "f"), kind="quote_quantity"
+        )
+        current_capital_source_identity = current_paper_capital_source_identity(
+            initial_source_identity=capital_policy.source_commitment_identity,
+            initial_source_value=capital_policy.source_commitment_value,
+            allocation_fingerprint=allocation.fingerprint,
+            current_quote_commitment=current_quote_commitment_exact,
+        )
+        capital_evidence = build_paper_capital_commitment_facts(
+            allocation=allocation,
+            expected_run_id=context.run_id,
+            expected_allocation_id=context.allocation_id,
+            epoch_id=active_epoch.epoch_id,
+            base_asset=context.base_asset,
+            quote_asset=context.quote_asset,
+            capital_envelope=capital_policy.capital_envelope,
+            still_effective_quote_commitment=current_quote_commitment_exact,
+            still_effective_quote_commitment_source_identity=current_capital_source_identity,
+            fee_reserve=capital_policy.fee_reserve,
+            projected_obligation_fees=capital_policy.projected_obligation_fees,
+            projected_terminal_fees=capital_policy.projected_terminal_fees,
+            authenticated_order_limit=execution_policy.max_open_orders,
+            # The Engineering Paper profile is credential-free and routes only
+            # to its local simulator, so this projection has no venue orders.
+            foreign_open_orders=0,
+            transition_active=False,
+            bootstrap_active=False,
+            transition_bootstrap_inventory=ExactDecimal.parse("0", kind="base_quantity"),
+            proposed_maximum_inventory=capital_policy.proposed_maximum_inventory,
+            maximum_planned_inventory=capital_policy.maximum_planned_inventory,
+            pending_buy_decisions=tuple(pending_buys),
+            fee_asset=execution_policy.fee_asset,
+            fee_rate=ExactDecimal.parse(format(execution_policy.fee_rate, "f"), kind="rate"),
+        )
+        capital_policy.assert_matches_run(
+            run_id=context.run_id,
+            allocation_id=context.allocation_id,
+            epoch_id=active_epoch.epoch_id,
+            base_asset=context.base_asset,
+            quote_asset=context.quote_asset,
+            simulator_policy_identity=profile.simulator_identity,
+            simulator_max_open_orders=execution_policy.max_open_orders,
+        )
+
+        previous_state = projection.paper_safety_runtime_state
+        initial_baselines = projection.paper_initial_risk_baseline.baselines
+        old_baselines = (
+            previous_state.loss_baselines if previous_state is not None else initial_baselines
+        )
+        old_risk_day = (
+            previous_state.risk_day_utc
+            if previous_state is not None
+            else projection.paper_initial_risk_baseline.risk_day_utc
+        )
+        prior_frozen = previous_state.prior_frozen_latched if previous_state is not None else False
+        recovery_approved = False
+        if prior_frozen and previous_state is not None:
+            resume_row = connection.execute(
+                """SELECT 1 FROM runtime_operator_commands
+                   WHERE environment = ? AND run_id = ? AND kind = ? AND lifecycle = ?
+                     AND applied_at IS NOT NULL AND applied_at > ?
+                   ORDER BY sequence DESC LIMIT 1""",
+                (
+                    "ENGINEERING_PAPER",
+                    context.run_id,
+                    OperatorCommandKind.RESUME.value,
+                    OperatorCommandLifecycle.APPLIED.value,
+                    previous_state.evaluation_time.identity_payload(),
+                ),
+            ).fetchone()
+            recovery_approved = resume_row is not None
+
+        latest_price = Decimal(cast(MarketAggregateTrade, aggregate[1].market_event).price)
+        if (
+            depth_observation.event_time.value
+            > cast(MarketAggregateTrade, aggregate[1].market_event).trade_time.value
+        ):
+            latest_price = (
+                Decimal(depth_observation.bid_price) + Decimal(depth_observation.ask_price)
+            ) / Decimal(2)
+        if latest_price <= active_epoch.plan.lower.decimal:
+            range_condition = RangeCondition.BELOW_RANGE
+        elif latest_price >= active_epoch.plan.upper.decimal:
+            range_condition = RangeCondition.ABOVE_RANGE
+        else:
+            range_condition = RangeCondition.IN_RANGE
+
+        rung_by_id = {f"rung:{rung.index}": rung for rung in active_epoch.plan.rungs}
+        reservations = {
+            reservation.order_id: reservation
+            for reservation in allocation.reservations
+            if reservation.state.value in {"ACTIVE", "CANCELLATION_PENDING"}
+        }
+        recovery_obligations: list[RecoveryObligation] = []
+        for order in allocation.managed_orders:
+            if order.state not in {
+                ManagedOrderState.ACTIVE,
+                ManagedOrderState.CANCELLATION_PENDING,
+            }:
+                continue
+            rung = rung_by_id.get(order.rung_id)
+            reservation = reservations.get(order.order_id)
+            if rung is None or reservation is None:
+                refuse(
+                    "engineering_paper_current_safety_order_binding_invalid",
+                    "order_rung_or_reservation",
+                )
+            side_price = rung.buy_price if order.side == "BUY" else rung.sell_price
+            if side_price is None:
+                refuse(
+                    "engineering_paper_current_safety_order_price_missing",
+                    "order_directional_price",
+                )
+            fully_backed = reservation.native_asset == (
+                context.base_asset if order.side == "SELL" else context.quote_asset
+            ) and reservation.quantity == (
+                order.requested_base_quantity
+                if order.side == "SELL"
+                else order.fixed_quote_principal
+            )
+            recovery_obligations.append(
+                RecoveryObligation(
+                    obligation_id=order.paired_obligation_id
+                    or content_identity("engineering-paper-recovery-obligation/v1", order.order_id),
+                    side=order.side,
+                    price=side_price,
+                    fully_backed=fully_backed,
+                    inventory_reducing=order.side == "SELL",
+                    inside_outer_rungs=0 < rung.index < len(active_epoch.plan.rungs) - 1,
+                )
+            )
+
+        lifecycle = LifecycleFacts(
+            schema_version="lifecycle-facts/v1",
+            grid_lifecycle=projection.grid_lifecycle,
+            adaptation_state=active_epoch.decision.state,
+            epoch_transition_state=transition_state.phase.value,
+            runtime_lifecycle=projection.runtime_phase.value,
+            reconciliation_state=(
+                "RECONCILED"
+                if projection.decision_readiness is DecisionReadiness.READY
+                and not projection.dispatch_interlock_active
+                else "UNRESOLVED"
+            ),
+        )
+        recovery = SafetyRecoveryFacts(
+            schema_version="safety-recovery-facts/v1",
+            prior_frozen_latched=prior_frozen,
+            frozen_recovery_approved=recovery_approved,
+        )
+        allocation_identity = allocation.fingerprint
+        observed_at = max(
+            (
+                depth_observation.event_time,
+                cast(MarketAggregateTrade, aggregate[1].market_event).trade_time,
+            ),
+            key=lambda value: value.value,
+        )
+        local_execution = EngineeringPaperLocalExecutionEvidenceV1(
+            schema_version="engineering-paper-local-execution-evidence/v1",
+            run_context_fingerprint=context.identity,
+            profile_fingerprint=profile.profile_identity,
+            policy_fingerprint=profile.simulator_identity,
+            allocation_fingerprint=allocation_identity,
+            allocation_processing_position=allocation.processing_position,
+            runtime_journal_position=current_processing_sequence,
+            paper_snapshot_fingerprint=snapshot_fingerprint,
+            accepted_order_ids=tuple(
+                order.order_id
+                for order in allocation.managed_orders
+                if order.state
+                not in {ManagedOrderState.OUTCOME_UNKNOWN, ManagedOrderState.PARTIALLY_FILLED}
+            ),
+            outcome_unknown_ids=tuple(
+                order.order_id
+                for order in allocation.managed_orders
+                if order.state is ManagedOrderState.OUTCOME_UNKNOWN
+            ),
+            market_policy_fingerprint=profile.market_data_policy_identity,
+            market_generation=run_identity.market_data_generation_identity,
+            observed_at=observed_at,
+            committed_at=decision_time,
+            max_age=valuation_age,
+            freshness=(
+                EvidenceCondition.HEALTHY
+                if integrity.snapshot_identity == snapshot_fingerprint
+                else EvidenceCondition.UNAVAILABLE
+            ),
+        )
+        market_binding = PaperMarketBindingV1(
+            schema_version="engineering-paper-market-binding/v1",
+            symbol=context.symbol,
+            base_asset=context.base_asset,
+            quote_asset=context.quote_asset,
+            market_policy_identity=profile.market_data_policy_identity,
+            market_generation_identity=run_identity.market_data_generation_identity,
+            depth_generation_identity=depth_observation.depth_generation_identity,
+        )
+        inputs = PaperCurrentSafetyInputsV1(
+            schema_version="engineering-paper-current-safety-inputs/v1",
+            decision_time=decision_time,
+            allocation=allocation,
+            active_epoch=active_epoch,
+            run_context=context,
+            profile=profile,
+            capital_policy=capital_policy,
+            capital_evidence=capital_evidence,
+            market_binding=market_binding,
+            depth_observation=depth_observation,
+            loss_baselines=old_baselines,
+            liquidation_cost_policy=liquidation_policy,
+            maximum_valuation_age_seconds=int(valuation_age.total_seconds()),
+            server_time_evidence=safety_server,
+            exchange_info_evidence=safety_exchange,
+            clock_policy=clock_policy,
+            scheduling_delay=scheduling_delay,
+            execution_evidence=local_execution,
+            run_context_fingerprint=context.identity,
+            profile_fingerprint=profile.profile_identity,
+            paper_snapshot_fingerprint=snapshot_fingerprint,
+            runtime_journal_position=current_processing_sequence,
+            lifecycle=lifecycle,
+            recovery=recovery,
+            range_condition=range_condition,
+            recovery_obligations=tuple(recovery_obligations),
+            other_freshness=(
+                strategy_freshness,
+                FreshnessEvidence(
+                    schema_version="freshness-evidence/v1",
+                    evidence_class=EvidenceClass.CONTROL_PATH,
+                    condition=EvidenceCondition.MISSING,
+                    observed_at=None,
+                    evidence_id=content_identity(
+                        "engineering-paper-local-control-path-absent/v1",
+                        {
+                            "run_context_identity": context.identity,
+                            "profile_identity": profile.profile_identity,
+                            "simulator_policy_identity": execution_policy.identity,
+                            "processing_sequence": current_processing_sequence,
+                        },
+                    ),
+                ),
+            ),
+            pending_buy_decisions=tuple(pending_buys),
+            execution_policy=execution_policy,
+            prior_global_stop_latched=old_baselines.global_stop_latched,
+        )
+        bundle = build_paper_current_safety_bundle(inputs)
+        current_venue_rules = current_venue_rule_evidence_from_exchange_info(
+            exchange_info=safety_exchange,
+            policy=clock_policy,
+            decision_time=decision_time,
+            epoch=active_epoch,
+        )
+        current_equity = bundle.valuation_evidence.conservative_equity.amount
+        if current_equity is None or current_equity <= 0:
+            refuse("engineering_paper_current_safety_equity_unavailable", "conservative_equity")
+        exact_equity = ExactDecimal.parse(format(current_equity, "f"), kind="quote_quantity")
+        risk_day = decision_time.value.date().isoformat()
+        day_baseline = exact_equity if risk_day != old_risk_day else old_baselines.risk_day_baseline
+        high_water = max(old_baselines.run_high_water_mark.decimal, current_equity)
+        day_source = content_identity(
+            "engineering-paper-current-risk-day-source/v1",
+            {
+                "bundle_identity": bundle.input_identity,
+                "risk_day_utc": risk_day,
+                "equity": exact_equity,
+            },
+        )
+        high_source = content_identity(
+            "engineering-paper-current-run-high-water-source/v1",
+            {
+                "prior_state": previous_state.identity
+                if previous_state
+                else projection.paper_initial_risk_baseline.identity,
+                "bundle_identity": bundle.input_identity,
+                "equity": exact_equity,
+            },
+        )
+        next_loss_baselines = PaperLossBaselinesV1(
+            schema_version="engineering-paper-loss-baselines/v1",
+            initial_equity=old_baselines.initial_equity,
+            risk_day_baseline=day_baseline,
+            run_high_water_mark=ExactDecimal.parse(format(high_water, "f"), kind="quote_quantity"),
+            initial_equity_identity=old_baselines.initial_equity_identity,
+            risk_day_baseline_identity=(
+                old_baselines.risk_day_baseline_identity if risk_day == old_risk_day else day_source
+            ),
+            run_high_water_mark_identity=(
+                old_baselines.run_high_water_mark_identity
+                if high_water == old_baselines.run_high_water_mark.decimal
+                else high_source
+            ),
+            prior_daily_loss_latched=bundle.safety.paper_daily_loss_latched,
+            prior_run_drawdown_latched=bundle.safety.paper_run_drawdown_latched,
+            guardrail_recovery_approved=recovery_approved,
+            global_stop_latched=bundle.safety.paper_global_stop_latched,
+        )
+        state = PaperSafetyRuntimeStateV2(
+            schema_version="engineering-paper-safety-runtime-state/v2",
+            loss_baselines=next_loss_baselines,
+            risk_day_utc=risk_day,
+            prior_frozen_latched=bundle.safety.paper_posture is SafetyPosture.FROZEN,
+            evaluation_identity=bundle.safety.fingerprint,
+            evaluation_time=decision_time,
+            evaluation_posture=bundle.safety.paper_posture,
+            allowed_command_classes=bundle.safety.paper_allowed_command_classes,
+            placement_allowed=bundle.safety.paper_placement_allowed,
+            replacement_allowed=bundle.safety.paper_replacement_allowed,
+            processing_sequence=current_processing_sequence,
+        )
+        return PaperCurrentSafetyBuildV1(
+            schema_version="engineering-paper-current-safety-build/v1",
+            bundle=bundle,
+            runtime_state=state,
+            current_venue_rules=current_venue_rules,
+        )
+
+    @staticmethod
+    def _attach_paper_safety_build(
+        entry: RuntimeJournalEntry,
+        build: PaperCurrentSafetyBuildV1,
+        *,
+        prior_fingerprint: str,
+    ) -> RuntimeJournalEntry:
+        """Bind rolling Paper safety state into the same projection/journal entry."""
+        posture = build.bundle.safety.paper_posture
+        safety_interlock = posture in {
+            SafetyPosture.FROZEN,
+            SafetyPosture.TERMINAL_LIQUIDATION,
+            SafetyPosture.CLOSED,
+        }
+        interlock = entry.projection.dispatch_interlock_active or safety_interlock
+        projection = replace(
+            entry.projection,
+            safety_posture=posture,
+            dispatch_interlock_active=interlock,
+            decision_readiness=_readiness_for(
+                entry.projection.runtime_phase,
+                posture,
+                entry.projection.command_states,
+                dispatch_interlock_active=interlock,
+            ),
+            paper_safety_runtime_state=build.runtime_state,
+            replay_fingerprint=content_identity(
+                "mode-isolated-runtime-history/v4",
+                {
+                    "prior_fingerprint": entry.projection.replay_fingerprint,
+                    "paper_safety_evaluation_identity": build.bundle.safety.fingerprint,
+                    "paper_safety_runtime_state_identity": build.runtime_state.identity,
+                    "safety_posture": posture.value,
+                    "dispatch_interlock_active": interlock,
+                },
+            ),
+        )
+        journal_fingerprint = content_identity(
+            "mode-isolated-runtime-journal-entry/v1",
+            {
+                "prior_fingerprint": prior_fingerprint,
+                "processing_sequence": entry.processing_sequence,
+                "ingress_sequence": entry.ingress_sequence,
+                "item": entry.item,
+                "projection_fingerprint": projection.fingerprint,
+                "committed_at": entry.committed_at,
+            },
+        )
+        return replace(entry, projection=projection, fingerprint=journal_fingerprint)
+
+    def _record_paper_canonical_order_decision(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        prior: RuntimeProjection,
+        entry: RuntimeJournalEntry,
+        item: RuntimeIngressItem,
+        ingress_sequence: int,
+        committed_at: DomainTime,
+    ) -> RuntimeJournalEntry:
+        """Refresh transaction-bound Paper safety and consume the canonical producer.
+
+        REST-reconciled aggregate observations cause the initial order decision
+        and any fill reaction. The exact decision, current safety identity, and
+        resulting outbox commands are committed by ``process_next`` in this same
+        SQLite transaction.
+        """
+        from gridlab.canonical.order_decisions import (
+            DecisionCause,
+            DecisionKind,
+            OrderDecisionInput,
+        )
+        from gridlab.runtime.online_decisions import (
+            decide_online_orders,
+            to_managed_command_intents,
+        )
+
+        if self._seed.environment != "ENGINEERING_PAPER":
+            return entry
+        if (
+            self._engineering_profile is None
+            or self._engineering_execution_policy is None
+            or self._engineering_run_context is None
+            or self._engineering_run_identity is None
+            or self._allocation_journal is None
+        ):
+            raise ValueError("Paper canonical decisions require the complete immutable run binding")
+        if entry.projection.runtime_phase is not RuntimePhase.OPERATING:
+            return entry
+        if entry.projection.dispatch_interlock_active:
+            return entry
+        if entry.projection.paper_initial_risk_baseline is None:
+            return entry
+
+        try:
+            safety_build = self._build_current_paper_safety_in_transaction(
+                connection,
+                decision_time=committed_at,
+                current_ingress_sequence=ingress_sequence,
+                current_processing_sequence=entry.processing_sequence,
+                candidate_projection=entry.projection,
+            )
+        except EngineeringPaperCurrentSafetyRefusal as refusal:
+            reason_facts = {
+                "reason_code": refusal.reason_code,
+                "missing_facts": list(refusal.missing_facts),
+                "source_event_id": item.event.event_id,
+                "source_generation_identity": item.source_generation_identity,
+                "run_context_identity": self._engineering_run_context.identity,
+                "processing_sequence": entry.processing_sequence,
+                "ingress_sequence": ingress_sequence,
+            }
+            refusal_identity = content_identity(
+                "engineering-paper-current-safety-refusal/v1", reason_facts
+            )
+            transition_payload = {
+                "kind": "paper-canonical-order-decision/v1",
+                "profile_kind": "ENGINEERING_PAPER",
+                "evidence_authority": "NON_QUALIFYING",
+                "source_event_id": item.event.event_id,
+                "source_generation_identity": item.source_generation_identity,
+                "safety_refusal_identity": refusal_identity,
+                "safety_refusal": reason_facts,
+                "decision": None,
+                "refusal_reason": refusal.reason_code,
+                "command_ids": [],
+            }
+            return self._finalize_paper_order_decision_entry(
+                entry,
+                prior_fingerprint=prior.fingerprint,
+                transition_payload=transition_payload,
+                changed_commands=(),
+                safety_posture=SafetyPosture.FROZEN,
+                dispatch_interlock_active=True,
+                paper_safety_runtime_state=entry.projection.paper_safety_runtime_state,
+            )
+
+        entry = self._attach_paper_safety_build(
+            entry, safety_build, prior_fingerprint=prior.fingerprint
+        )
+        if item.aggregate_trade_observation is None:
+            return entry
+
+        allocation = self._allocation_journal._projection(connection)
+        fill_ids = tuple(
+            str(value)
+            for value in (
+                entry.transition_payload.get("allocation_fill_ids", ())
+                if entry.transition_payload is not None
+                and entry.transition_payload.get("kind") == "paper-fill-transaction/v1"
+                else ()
+            )
+        )
+        active_epoch = entry.projection.engineering_paper_active_epoch
+        exact_commands_exist = any(
+            command.intent.exact_order_intent is not None
+            and active_epoch is not None
+            and command.intent.active_epoch_id == active_epoch.epoch_id
+            for command in entry.projection.command_states
+        )
+        if len(fill_ids) > 1:
+            raise ValueError("multiple_canonical_fills_per_aggregate_event_are_not_supported")
+        elif fill_ids:
+            decision_kind = DecisionKind.FILL
+            fill_id = fill_ids[0]
+        elif not exact_commands_exist:
+            decision_kind = DecisionKind.INITIAL
+            fill_id = None
+        else:
+            return entry
+        transition_evaluation = None
+        refusal_reason: str | None = None
+        decision = None
+        result = None
+        cause = None
+        transition_state = entry.projection.paper_epoch_transition_state
+        if (
+            decision_kind is DecisionKind.INITIAL
+            and transition_state is not None
+            and transition_state.phase is not TransitionPhase.ACTIVE
+        ):
+            # Keep the new grid dormant until the canonical transition handler
+            # atomically commits activation and its first INITIAL decision.
+            return entry
+        if item.market_data_generation is None or item.event.source_sequence is None:
+            refusal_reason = "paper_decision_source_identity_missing"
+            decision = None
+            result = None
+            cause = None
+        else:
+            active_epoch = entry.projection.engineering_paper_active_epoch
+            if active_epoch is None or active_epoch.epoch_id != entry.projection.active_epoch_id:
+                refusal_reason = "paper_active_epoch_identity_missing"
+                decision = None
+                result = None
+                cause = None
+            else:
+                cause = DecisionCause(
+                    schema_version="decision-cause/v1",
+                    kind=decision_kind,
+                    event_id=item.event.event_id,
+                    source_system=item.event.source.system,
+                    source_stream=item.event.source.stream,
+                    source_sequence=item.event.source_sequence,
+                    generation_id=item.market_data_generation.source_identity,
+                    fill_id=fill_id,
+                )
+                transition_evaluation = None
+                if decision_kind is DecisionKind.FILL:
+                    try:
+                        transition_evaluation = self._paper_epoch_transition_evaluation(
+                            connection,
+                            active_epoch=active_epoch,
+                            allocation=allocation,
+                            safety=safety_build.bundle.safety,
+                            current_venue_rules=safety_build.current_venue_rules,
+                            projection=entry.projection,
+                            current_ingress_sequence=ingress_sequence,
+                            admission_context=self._paper_live_plan_admission_context(
+                                safety_build, allocation
+                            ),
+                        )
+                    except _PaperTransitionEvidenceRefusal as refusal:
+                        transition_evaluation = None
+                        refusal_reason = refusal.reason_code
+                if refusal_reason is None:
+                    request = OrderDecisionInput(
+                        schema_version="order-decision-input/v3",
+                        run_id=self._engineering_run_context.run_id,
+                        allocation_id=self._engineering_run_context.allocation_id,
+                        epoch=active_epoch,
+                        allocation=allocation,
+                        cause=cause,
+                        fee_policy_id=self._engineering_execution_policy.identity,
+                        initial_roles=self._engineering_execution_policy.initial_roles,
+                        transition_evaluation=transition_evaluation,
+                        safety_evaluation=safety_build.bundle.safety,
+                    )
+                    correlation_id = content_identity(
+                        "engineering-paper-online-decision-correlation/v1",
+                        {
+                            "run_context_identity": self._engineering_run_context.identity,
+                            "source_event_id": item.event.event_id,
+                            "decision_kind": decision_kind.value,
+                            "fill_id": fill_id,
+                        },
+                    )
+                    result = decide_online_orders(
+                        seed=self._seed,
+                        profile=self._engineering_profile,
+                        run_context=self._engineering_run_context,
+                        request=request,
+                        correlation_id=correlation_id,
+                        active_epoch=active_epoch,
+                        decision_time=committed_at,
+                        journal_position=entry.processing_sequence,
+                    )
+                    decision = result.decision
+                    refusal_reason = result.refusal_reason
+
+        new_intents = ()
+        if result is not None and result.refusal_reason is None:
+            new_intents = to_managed_command_intents(result)
+        follow_on_order_ids = tuple(
+            str(value)
+            for value in (
+                entry.transition_payload.get("follow_on_order_ids", ())
+                if entry.transition_payload is not None
+                and entry.transition_payload.get("kind") == "paper-fill-transaction/v1"
+                else ()
+            )
+        )
+        if decision_kind is DecisionKind.FILL and refusal_reason is None:
+            ledger_orders = {order.order_id: order for order in allocation.managed_orders}
+            ledger_keys = sorted(
+                (order.rung_id, order.side, order.lot_id)
+                for order_id in follow_on_order_ids
+                if (order := ledger_orders.get(order_id)) is not None
+            )
+            decision_keys = sorted(
+                (
+                    intent.online_order_intent.rung_id,
+                    intent.online_order_intent.side,
+                    intent.online_order_intent.inventory_lot_id,
+                )
+                for intent in new_intents
+                if intent.online_order_intent is not None
+            )
+            if (
+                len(ledger_keys) != len(follow_on_order_ids)
+                or len(decision_keys) != len(new_intents)
+                or ledger_keys != decision_keys
+            ):
+                refusal_reason = "paper_follow_on_order_not_produced_by_canonical_decision"
+                new_intents = ()
+        if decision_kind is DecisionKind.FILL and refusal_reason is not None:
+            new_intents = ()
+        expected_transition_suppression = (
+            decision_kind is DecisionKind.FILL
+            and transition_state is not None
+            and transition_state.phase is not TransitionPhase.ACTIVE
+            and refusal_reason == "transition_blocks_exposure_increasing_replacement"
+        )
+        fill_reaction_refused = (
+            decision_kind is DecisionKind.FILL
+            and refusal_reason is not None
+            and not expected_transition_suppression
+        )
+        command_states = tuple(
+            ManagedCommandState(
+                intent=intent,
+                lifecycle=(
+                    CommandLifecycle.DISPATCH_READY
+                    if entry.projection.runtime_phase is RuntimePhase.OPERATING
+                    and not entry.projection.dispatch_interlock_active
+                    else CommandLifecycle.COMMITTED
+                ),
+                venue_order_id=None,
+                venue_order_state=None,
+                dispatch_attempts=0,
+                last_reason="canonical_paper_order_intent_committed_before_dispatch",
+                last_event_id=item.event.event_id,
+            )
+            for intent in new_intents
+        )
+        if any(
+            state.command_id in {current.command_id for current in entry.projection.command_states}
+            for state in command_states
+        ):
+            raise ValueError("canonical Paper decision reuses a persisted runtime command identity")
+        exact_cause = (
+            {
+                "schema_version": cause.schema_version,
+                "kind": cause.kind.value,
+                "event_id": cause.event_id,
+                "source_system": cause.source_system,
+                "source_stream": cause.source_stream,
+                "source_sequence": cause.source_sequence,
+                "generation_id": cause.generation_id,
+                "fill_id": cause.fill_id,
+            }
+            if cause is not None
+            else None
+        )
+        transition_payload = {
+            "kind": "paper-canonical-order-decision/v1",
+            "profile_kind": "ENGINEERING_PAPER",
+            "evidence_authority": "NON_QUALIFYING",
+            "run_context_identity": self._engineering_run_context.identity,
+            "profile_identity": self._engineering_profile.profile_identity,
+            "source_event_id": item.event.event_id,
+            "source_generation_identity": item.source_generation_identity,
+            "source_ingress_sequence": ingress_sequence,
+            "decision_cause": exact_cause,
+            "safety_identity": safety_build.bundle.safety.fingerprint,
+            "transition_evaluation_identity": (
+                transition_evaluation.fingerprint
+                if result is not None and transition_evaluation is not None
+                else None
+            ),
+            "epoch_transition": (
+                transition_evaluation.transition.to_payload()
+                if result is not None and transition_evaluation is not None
+                else None
+            ),
+            "decision": decision.to_payload() if decision is not None else None,
+            "online_intents": [binding.intent.to_payload() for binding in result.intents]
+            if result is not None and result.refusal_reason is None
+            else [],
+            "refusal_reason": refusal_reason,
+            "exposure_increasing_replacement_suppressed": expected_transition_suppression,
+            "command_ids": [state.command_id for state in command_states],
+        }
+        if entry.transition_payload is not None:
+            transition_payload["paper_market_effects"] = entry.transition_payload
+        return self._finalize_paper_order_decision_entry(
+            entry,
+            prior_fingerprint=prior.fingerprint,
+            transition_payload=transition_payload,
+            changed_commands=tuple([*entry.changed_commands, *command_states]),
+            safety_posture=(
+                SafetyPosture.FROZEN
+                if fill_reaction_refused
+                else safety_build.bundle.safety.paper_posture
+            ),
+            dispatch_interlock_active=(
+                True if fill_reaction_refused else entry.projection.dispatch_interlock_active
+            ),
+            paper_safety_runtime_state=safety_build.runtime_state,
+        )
+
+    def _latest_paper_adaptation_observation(
+        self, connection: sqlite3.Connection
+    ) -> AdaptationObservation | None:
+        """Return the latest durably processed admitted adaptation observation."""
+        rows = connection.execute(
+            """
+            SELECT item_json FROM runtime_journal
+            WHERE json_extract(item_json, '$.kind') = ?
+            ORDER BY processing_sequence DESC LIMIT 1
+            """,
+            (IngressItemKind.ADAPTATION_OBSERVATION.value,),
+        ).fetchall()
+        if not rows:
+            return None
+        return _decode_ingress_item(json.loads(rows[0][0])).adaptation_observation
+
+    @staticmethod
+    def _paper_live_plan_admission_context(
+        safety_build: PaperCurrentSafetyBuildV1,
+        allocation: AllocationProjection,
+    ) -> PlanAdmissionContext:
+        """Use current identity-bound capital evidence, never seed admission values."""
+        evidence = safety_build.bundle.capital_evidence
+        facts = evidence.capital_facts
+        if (
+            evidence.allocation_fingerprint != allocation.fingerprint
+            or facts.allocation_fingerprint != allocation.fingerprint
+            or not allocation.last_invariants.passed
+        ):
+            raise _PaperTransitionEvidenceRefusal(
+                "paper_transition_live_admission_context_mismatch"
+            )
+        return PlanAdmissionContext(
+            schema_version="plan-admission-context/v1",
+            still_effective_quote_commitment=evidence.source_quote_commitment,
+            still_effective_inventory_commitment=facts.current_inventory,
+            still_effective_order_count=facts.effective_managed_orders,
+        )
+
+    def _paper_transition_reconciliation_complete(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        allocation: AllocationProjection,
+        active_epoch: GridPlanEpoch,
+        projection: RuntimeProjection,
+        current_ingress_sequence: int | None,
+    ) -> bool:
+        """Prove old-epoch orders, simulator, obligations, and runtime queues agree."""
+        from gridlab.accounting.allocation import ManagedOrderState
+        from gridlab.runtime.paper import PaperExecutionState
+
+        state = projection.paper_epoch_transition_state
+        if (
+            state is None
+            or state.transition_id is None
+            or not state.cancellation_submitted
+            or state.active_epoch_id != active_epoch.epoch_id
+            or not allocation.last_invariants.passed
+        ):
+            return False
+        terminal_allocation_states = {ManagedOrderState.FILLED, ManagedOrderState.CANCELLED}
+        old_orders = tuple(
+            order
+            for order in allocation.managed_orders
+            if order.grid_plan_epoch_id == active_epoch.epoch_id
+        )
+        if any(order.state not in terminal_allocation_states for order in old_orders):
+            return False
+        if any(
+            obligation.origin_epoch_id == active_epoch.epoch_id
+            and obligation.residual_base_quantity > 0
+            for obligation in allocation.pair_obligations
+        ):
+            return False
+        for command in projection.command_states:
+            if command.intent.active_epoch_id != active_epoch.epoch_id:
+                continue
+            if command.lifecycle not in _TERMINAL_ORDER_COMMAND_LIFECYCLES:
+                return False
+            if command.venue_order_state is VenueOrderState.UNKNOWN:
+                raise _PaperTransitionEvidenceRefusal("paper_transition_command_outcome_unknown")
+        pending_outbox = connection.execute("SELECT lifecycle FROM runtime_outbox").fetchall()
+        if any(
+            CommandLifecycle(str(row[0])) not in _TERMINAL_ORDER_COMMAND_LIFECYCLES
+            for row in pending_outbox
+        ):
+            return False
+        if current_ingress_sequence is not None:
+            pending_ingress = connection.execute(
+                "SELECT 1 FROM runtime_ingress WHERE processed = 0 AND ingress_sequence <> ? LIMIT 1",
+                (current_ingress_sequence,),
+            ).fetchone()
+        else:
+            pending_ingress = connection.execute(
+                "SELECT 1 FROM runtime_ingress WHERE processed = 0 LIMIT 1"
+            ).fetchone()
+        if pending_ingress is not None:
+            return False
+
+        profile = self._engineering_profile
+        context = self._engineering_run_context
+        run_identity = self._engineering_run_identity
+        policy = self._engineering_execution_policy
+        if profile is None or context is None or run_identity is None or policy is None:
+            raise _PaperTransitionEvidenceRefusal("paper_transition_snapshot_binding_missing")
+        snapshot_store = EngineeringPaperSnapshotStore(
+            connection,
+            profile=profile,
+            run_context=context,
+            run_identity=run_identity,
+            market_data_generation_identity=run_identity.market_data_generation_identity,
+            execution_policy=policy,
+        )
+        snapshot = snapshot_store.load()
+        if snapshot is None:
+            raise _PaperTransitionEvidenceRefusal("paper_transition_snapshot_missing")
+        engine = snapshot_store.restore_engine(snapshot)
+        simulator_orders = tuple(
+            order
+            for order in engine.snapshot().state.orders
+            if order.epoch_id == active_epoch.epoch_id
+        )
+        allocation_by_id = {order.order_id: order for order in old_orders}
+        simulator_by_accepted_id = {
+            order.accepted_order_id: order
+            for order in simulator_orders
+            if order.accepted_order_id is not None
+        }
+        command_by_order = {
+            command.venue_order_id or command.managed_order_id: command
+            for command in projection.command_states
+            if command.intent.active_epoch_id == active_epoch.epoch_id
+        }
+        if len(simulator_by_accepted_id) != sum(
+            order.accepted_order_id is not None for order in simulator_orders
+        ):
+            raise _PaperTransitionEvidenceRefusal(
+                "paper_transition_simulator_order_identity_ambiguous"
+            )
+        for order_id, order in allocation_by_id.items():
+            paper_order = simulator_by_accepted_id.get(order_id)
+            if paper_order is None:
+                command = command_by_order.get(order_id)
+                if (
+                    order.state is ManagedOrderState.CANCELLED
+                    and command is not None
+                    and command.lifecycle is CommandLifecycle.PROVEN_NO_EFFECT
+                    and command.venue_order_id is None
+                    and command.dispatch_attempts == 0
+                ):
+                    continue
+                raise _PaperTransitionEvidenceRefusal(
+                    "paper_transition_order_missing_from_snapshot"
+                )
+            expected = (
+                PaperExecutionState.FILLED
+                if order.state is ManagedOrderState.FILLED
+                else PaperExecutionState.CANCELLED
+            )
+            if paper_order.state is not expected:
+                return False
+        if any(
+            item.state in {PaperExecutionState.ACKNOWLEDGED, PaperExecutionState.PARTIALLY_FILLED}
+            for item in simulator_orders
+        ):
+            return False
+        return True
+
+    def _cancel_eligible_paper_transition_orders(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        allocation: AllocationProjection,
+        active_epoch: GridPlanEpoch,
+        projection: RuntimeProjection,
+        transition_id: str,
+        item: RuntimeIngressItem,
+        cancelled_at: DomainTime,
+    ) -> tuple[tuple[ManagedCommandState, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        """Cancel only proven open, unpaired Paper orders and settle in SQLite."""
+        from gridlab.accounting.allocation import (
+            ManagedOrderState,
+            apply_posting_batch,
+        )
+        from gridlab.runtime.paper import PaperExecutionState
+        from gridlab.runtime.paper_snapshot_codec import encode_snapshot
+        from gridlab.runtime.paper_reservations import build_paper_order_cancellation_batch
+
+        profile = self._engineering_profile
+        context = self._engineering_run_context
+        run_identity = self._engineering_run_identity
+        policy = self._engineering_execution_policy
+        journal = self._allocation_journal
+        if (
+            profile is None
+            or context is None
+            or run_identity is None
+            or policy is None
+            or journal is None
+        ):
+            raise _PaperTransitionEvidenceRefusal("paper_transition_run_binding_missing")
+        snapshot_store = EngineeringPaperSnapshotStore(
+            connection,
+            profile=profile,
+            run_context=context,
+            run_identity=run_identity,
+            market_data_generation_identity=run_identity.market_data_generation_identity,
+            execution_policy=policy,
+        )
+        snapshot = snapshot_store.load()
+        if snapshot is None:
+            raise _PaperTransitionEvidenceRefusal("paper_transition_snapshot_missing")
+        simulator = snapshot_store.restore_engine(snapshot)
+        integrity = simulator.check_integrity()
+        if integrity.snapshot_identity != json.loads(encode_snapshot(snapshot))["identity"]:
+            raise _PaperTransitionEvidenceRefusal("paper_transition_snapshot_integrity_failed")
+
+        changed_commands: list[ManagedCommandState] = []
+        cancelled_order_ids: list[str] = []
+        cancellation_batch_ids: list[str] = []
+        draining_paired_order_ids: list[str] = []
+        command_by_order: dict[str, ManagedCommandState] = {}
+        for command in projection.command_states:
+            if command.intent.active_epoch_id == active_epoch.epoch_id:
+                command_by_order.setdefault(
+                    command.venue_order_id or command.managed_order_id,
+                    command,
+                )
+                command_by_order.setdefault(command.managed_order_id, command)
+        for order in allocation.managed_orders:
+            if order.grid_plan_epoch_id != active_epoch.epoch_id:
+                continue
+            if order.state in {
+                ManagedOrderState.OUTCOME_UNKNOWN,
+                ManagedOrderState.PARTIALLY_FILLED,
+                ManagedOrderState.CANCELLATION_PENDING,
+            }:
+                raise _PaperTransitionEvidenceRefusal(
+                    "paper_transition_old_order_not_terminally_known"
+                )
+            if order.state is not ManagedOrderState.ACTIVE:
+                continue
+            linked = [
+                obligation
+                for obligation in allocation.pair_obligations
+                if obligation.paired_order_id == order.order_id
+                or obligation.obligation_id == order.paired_obligation_id
+            ]
+            if linked:
+                if (
+                    order.side != "SELL"
+                    or order.paired_obligation_id is None
+                    or len(linked) != 1
+                    or linked[0].paired_order_id != order.order_id
+                    or linked[0].obligation_id != order.paired_obligation_id
+                    or linked[0].residual_base_quantity <= 0
+                ):
+                    raise _PaperTransitionEvidenceRefusal(
+                        "paper_transition_paired_order_obligation_conflict"
+                    )
+                draining_paired_order_ids.append(order.order_id)
+                continue
+            command = command_by_order.get(order.order_id)
+            if (
+                command is not None
+                and order.side == "BUY"
+                and command.lifecycle
+                in {
+                    CommandLifecycle.COMMITTED,
+                    CommandLifecycle.DEFERRED,
+                    CommandLifecycle.DISPATCH_READY,
+                }
+                and command.dispatch_attempts == 0
+                and command.venue_order_id is None
+            ):
+                current_allocation = journal._projection(connection)
+                batch = build_paper_order_cancellation_batch(
+                    allocation=current_allocation,
+                    order_id=order.order_id,
+                    transition_id=transition_id,
+                    event_time=cancelled_at,
+                )
+                apply_posting_batch(current_allocation, batch)
+                journal.append_in_transaction(connection, batch)
+                updated = journal._projection(connection)
+                if not updated.last_invariants.passed:
+                    raise _PaperTransitionEvidenceRefusal(
+                        "paper_transition_unsubmitted_buy_settlement_invariant_failed"
+                    )
+                changed = replace(
+                    command,
+                    lifecycle=CommandLifecycle.PROVEN_NO_EFFECT,
+                    last_reason="paper_epoch_transition_suppressed_before_dispatch",
+                    last_event_id=item.event.event_id,
+                )
+                changed_commands.append(changed)
+                command_by_order[order.order_id] = changed
+                cancelled_order_ids.append(order.order_id)
+                cancellation_batch_ids.append(batch.batch_id)
+                continue
+            if (
+                command is None
+                or command.lifecycle
+                not in {
+                    CommandLifecycle.CONFIRMED_ACCEPTED,
+                    CommandLifecycle.RESOLVED_ACCEPTED,
+                }
+                or command.venue_order_state is not VenueOrderState.OPEN
+                or command.venue_order_id is None
+            ):
+                raise _PaperTransitionEvidenceRefusal(
+                    "paper_transition_order_acceptance_not_reconciled"
+                )
+            matching_paper_orders = [
+                paper_order
+                for paper_order in simulator.snapshot().state.orders
+                if paper_order.order_id == command.managed_order_id
+            ]
+            if len(matching_paper_orders) != 1:
+                raise _PaperTransitionEvidenceRefusal(
+                    "paper_transition_simulator_order_identity_missing_or_ambiguous"
+                )
+            paper_order = matching_paper_orders[0]
+            online = command.intent.online_order_intent
+            if (
+                paper_order.state is not PaperExecutionState.ACKNOWLEDGED
+                or paper_order.accepted_order_id != command.venue_order_id
+                or paper_order.accepted_price is None
+                or paper_order.accepted_quantity is None
+                or command.intent.price is None
+                or paper_order.accepted_price != command.intent.price.decimal
+                or paper_order.accepted_quantity != command.intent.quantity.decimal
+                or paper_order.accepted_quantity != order.requested_base_quantity
+                or online is None
+                or paper_order.epoch_id != active_epoch.epoch_id
+                or paper_order.rung_id != order.rung_id
+                or paper_order.paired_rung_id != order.paired_rung_id
+                or paper_order.strategy_intent_id != command.intent.strategy_intent_id
+            ):
+                raise _PaperTransitionEvidenceRefusal(
+                    "paper_transition_simulator_accepted_terms_mismatch"
+                )
+            current_allocation = journal._projection(connection)
+            batch = build_paper_order_cancellation_batch(
+                allocation=current_allocation,
+                order_id=order.order_id,
+                transition_id=transition_id,
+                event_time=cancelled_at,
+            )
+            apply_posting_batch(current_allocation, batch)
+            cancelled = simulator.cancel(paper_order.order_id, cancelled_at=cancelled_at)
+            if cancelled.state is not PaperExecutionState.CANCELLED:
+                raise _PaperTransitionEvidenceRefusal("paper_transition_simulator_cancel_failed")
+            journal.append_in_transaction(connection, batch)
+            updated = journal._projection(connection)
+            if not updated.last_invariants.passed:
+                raise _PaperTransitionEvidenceRefusal(
+                    "paper_transition_cancellation_allocation_invariant_failed"
+                )
+            changed = replace(
+                command,
+                lifecycle=CommandLifecycle.RESOLVED_ACCEPTED,
+                venue_order_state=VenueOrderState.CANCELLED,
+                last_reason="paper_epoch_transition_cancelled_and_settled",
+                last_event_id=item.event.event_id,
+            )
+            changed_commands.append(changed)
+            command_by_order[order.order_id] = changed
+            cancelled_order_ids.append(order.order_id)
+            cancellation_batch_ids.append(batch.batch_id)
+
+        # A committed but never-dispatched BUY has no Paper/ledger order to
+        # cancel. Mark its no-effect outcome durably so it cannot dispatch after
+        # the transition request; leave inventory-reducing SELL commands queued.
+        for command in projection.command_states:
+            if (
+                command.intent.active_epoch_id != active_epoch.epoch_id
+                or command.intent.side != "BUY"
+                or command.lifecycle
+                not in {
+                    CommandLifecycle.COMMITTED,
+                    CommandLifecycle.DEFERRED,
+                    CommandLifecycle.DISPATCH_READY,
+                }
+            ):
+                continue
+            if command.dispatch_attempts != 0 or command.venue_order_id is not None:
+                raise _PaperTransitionEvidenceRefusal(
+                    "paper_transition_unaccepted_buy_has_dispatch_attempt"
+                )
+            changed = replace(
+                command,
+                lifecycle=CommandLifecycle.PROVEN_NO_EFFECT,
+                last_reason="paper_epoch_transition_suppressed_before_dispatch",
+                last_event_id=item.event.event_id,
+            )
+            if not any(item.command_id == command.command_id for item in changed_commands):
+                changed_commands.append(changed)
+
+        if cancelled_order_ids:
+            final_snapshot = simulator.snapshot()
+            final_integrity = simulator.check_integrity()
+            snapshot_identity = snapshot_store.save(final_snapshot)
+            if snapshot_identity != final_integrity.snapshot_identity:
+                raise _PaperTransitionEvidenceRefusal(
+                    "paper_transition_cancelled_snapshot_integrity_failed"
+                )
+        return (
+            tuple(changed_commands),
+            tuple(cancelled_order_ids),
+            tuple(cancellation_batch_ids),
+            tuple(draining_paired_order_ids),
+        )
+
+    def _admit_paper_adaptation_for_kline(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        item: RuntimeIngressItem,
+        active_epoch: GridPlanEpoch | None,
+        committed_at: DomainTime,
+    ) -> str | None:
+        """Derive and durably queue adaptation only from admitted closed Klines.
+
+        The child observation is inserted in the same SQLite transaction that
+        processes its causative Kline. Its rolling window is read from the
+        processed runtime journal, bound to this run's symbol and transport
+        generation, and evaluated only by the canonical candle/adaptation
+        policy. An incomplete warm-up window creates no observation; malformed
+        or discontinuous complete windows freeze with a journaled refusal.
+        """
+        market_event = item.market_event
+        if (
+            self._seed.environment != "ENGINEERING_PAPER"
+            or item.kind is not IngressItemKind.MARKET_EVENT
+            or not isinstance(market_event, MarketKline)
+        ):
+            return None
+        profile = self._engineering_profile
+        run_identity = self._engineering_run_identity
+        context = self._engineering_run_context
+        generation = item.market_data_generation
+        if (
+            profile is None
+            or run_identity is None
+            or context is None
+            or active_epoch is None
+            or generation is None
+        ):
+            return "paper_adaptation_run_binding_missing"
+        if (
+            item.event.schema != "market-kline/v1"
+            or item.event.source.system != "binance-public"
+            or not item.event.source.stream.endswith("@kline_1m")
+            or market_event.interval != "1m"
+            or market_event.symbol != context.symbol
+            or generation.source_name != "binance-public"
+            or generation.source_identity != run_identity.market_data_generation_identity
+            or generation.continuity != "new"
+            or generation.predecessor_identity is not None
+            or generation.ended_at is not None
+            or active_epoch.configuration.configuration_id
+            != context.strategy_configuration_identity
+        ):
+            return "paper_adaptation_kline_run_binding_mismatch"
+
+        policy = active_epoch.configuration.adaptation_policy
+        interval = timedelta(minutes=1)
+        if policy.observation_window % interval != timedelta(0):
+            return "paper_adaptation_window_is_not_a_whole_minute_count"
+        expected_count = max(2, int(policy.observation_window / interval))
+        prior_rows = connection.execute(
+            """
+            SELECT journal.item_json
+            FROM runtime_journal AS journal
+            JOIN runtime_ingress AS ingress
+              ON ingress.ingress_sequence = journal.ingress_sequence
+            WHERE ingress.source_system = ?
+              AND ingress.source_stream = ?
+              AND ingress.source_generation_identity = ?
+              AND ingress.processed = 1
+            ORDER BY journal.processing_sequence DESC
+            LIMIT ?
+            """,
+            (
+                item.event.source.system,
+                item.event.source.stream,
+                generation.source_identity,
+                expected_count - 1,
+            ),
+        ).fetchall()
+        prior_klines: list[MarketKline] = []
+        for (item_json,) in reversed(prior_rows):
+            prior_item = _decode_ingress_item(json.loads(item_json))
+            if (
+                prior_item.kind is not IngressItemKind.MARKET_EVENT
+                or not isinstance(prior_item.market_event, MarketKline)
+                or prior_item.market_data_generation is None
+                or prior_item.market_data_generation.source_identity != generation.source_identity
+            ):
+                return "paper_adaptation_journal_window_has_invalid_source"
+            prior_klines.append(prior_item.market_event)
+
+        candles = tuple((*prior_klines, market_event))
+        if len(candles) < expected_count:
+            return None
+
+        prior_decision = None
+        decision_rows = connection.execute(
+            """
+            SELECT transition_json
+            FROM runtime_journal
+            WHERE json_extract(item_json, '$.kind') = ?
+            ORDER BY processing_sequence DESC
+            LIMIT 1
+            """,
+            (IngressItemKind.ADAPTATION_OBSERVATION.value,),
+        ).fetchall()
+        if decision_rows:
+            from gridlab.canonical.adaptation import AdaptationState, PriorDecisionEvidence
+
+            transition_raw = decision_rows[0][0]
+            try:
+                transition = json.loads(transition_raw)
+                evidence = transition["evidence"]
+                if transition.get("schema_version") != "epoch-transition-evaluation/v1":
+                    return "paper_adaptation_prior_decision_schema_unsupported"
+                prior_decision = PriorDecisionEvidence(
+                    state=AdaptationState(evidence["adaptation_state"]),
+                    decision_id=str(evidence["decision_id"]),
+                    decision_time=_parse_domain_time(transition["decision_time"]),
+                )
+            except (KeyError, TypeError, ValueError):
+                return "paper_adaptation_prior_decision_invalid"
+
+        from gridlab.runtime.paper_adaptation import build_paper_adaptation_ingress_item
+
+        try:
+            observation_item = build_paper_adaptation_ingress_item(
+                policy=policy,
+                candles=candles,
+                symbol=context.symbol,
+                generation_identity=generation.source_identity,
+                decision_time=committed_at,
+                causation_event_id=item.event.event_id,
+                prior_decision=prior_decision,
+            )
+        except (TypeError, ValueError) as exc:
+            return f"paper_adaptation_window_invalid:{type(exc).__name__}"
+
+        encoded_item = _json(_encode_ingress_item(observation_item))
+        item_bytes = len(encoded_item.encode("utf-8"))
+        existing_item = connection.execute(
+            "SELECT item_json FROM runtime_ingress WHERE item_id = ?",
+            (observation_item.item_id,),
+        ).fetchone()
+        if existing_item is not None:
+            if str(existing_item[0]) != encoded_item:
+                return "paper_adaptation_item_identity_conflict"
+            return None
+        existing_source = connection.execute(
+            """
+            SELECT item_id FROM runtime_ingress
+            WHERE source_system = ? AND source_stream = ?
+              AND source_generation_identity = ? AND source_event_key = ?
+            """,
+            (
+                observation_item.event.source.system,
+                observation_item.event.source.stream,
+                observation_item.source_generation_identity,
+                observation_item.event.source_event_key,
+            ),
+        ).fetchone()
+        if existing_source is not None:
+            return "paper_adaptation_source_identity_conflict"
+        backpressure = self._backpressure_snapshot(
+            connection,
+            candidate_bytes=item_bytes,
+            candidate_received_at=observation_item.event.received_time,
+            candidate_event_time=observation_item.event.event_time,
+            committed_at=committed_at,
+        )
+        if backpressure.consequence in {
+            BackpressureConsequence.DECLARE_GAP,
+            BackpressureConsequence.FREEZE_RUNTIME,
+        }:
+            return "paper_adaptation_ingress_backpressure"
+        connection.execute(
+            """
+            INSERT INTO runtime_ingress (
+                item_id, source_system, source_stream,
+                source_generation_identity, source_event_key,
+                admitted_at, item_json, item_bytes, backpressure_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                observation_item.item_id,
+                observation_item.event.source.system,
+                observation_item.event.source.stream,
+                observation_item.source_generation_identity,
+                observation_item.event.source_event_key,
+                committed_at.identity_payload(),
+                encoded_item,
+                item_bytes,
+                _json(_encode_backpressure_snapshot(backpressure)),
+            ),
+        )
+        return None
+
+    def _paper_epoch_transition_evaluation(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        active_epoch: GridPlanEpoch,
+        allocation,
+        safety,
+        current_venue_rules: VenueRuleEvidence,
+        projection: RuntimeProjection | None = None,
+        observation: AdaptationObservation | None = None,
+        current_ingress_sequence: int | None = None,
+        activation_committed: bool = False,
+        admission_context: PlanAdmissionContext | None = None,
+    ):
+        """Evaluate the active Paper epoch against canonical run and ledger facts."""
+        from gridlab.accounting.allocation import Account, ManagedOrderState
+        from gridlab.canonical.epoch_transition import (
+            ManagedOrderState as TransitionOrderState,
+            OldEpochOrder,
+            PaperEpochTransitionBindingV2,
+            evaluate_paper_epoch_transition,
+        )
+        from gridlab.canonical.operator_controls import InventoryBasis
+
+        projection = projection or self._projection(connection)
+        state = projection.paper_epoch_transition_state
+        if state is None or state.active_epoch_id != active_epoch.epoch_id:
+            raise _PaperTransitionEvidenceRefusal("paper_transition_state_missing_or_mismatched")
+        observation = observation or self._latest_paper_adaptation_observation(connection)
+        if observation is None:
+            raise _PaperTransitionEvidenceRefusal("paper_fresh_adaptation_observation_missing")
+        if safety.paper_decision_time.value < observation.event_time.value:
+            raise _PaperTransitionEvidenceRefusal(
+                "paper_fill_transition_observation_is_from_the_future"
+            )
+        if (
+            self._seed.environment != "ENGINEERING_PAPER"
+            or allocation.run_id != self._seed.run_id
+            or not allocation.last_invariants.passed
+        ):
+            raise ValueError("paper_fill_transition_active_context_mismatch")
+
+        base_holdings = sum(
+            (
+                balance.quantity
+                for balance in allocation.balances
+                if balance.native_asset == active_epoch.configuration.base_asset
+                and balance.account in {Account.INVENTORY, Account.RESERVED, Account.RETAINED}
+            ),
+            Decimal("0"),
+        )
+        inventory_basis = InventoryBasis(
+            basis_id=content_identity(
+                "engineering-paper-current-inventory-basis/v1",
+                {
+                    "allocation_fingerprint": allocation.fingerprint,
+                    "processing_position": allocation.processing_position,
+                    "active_epoch_id": active_epoch.epoch_id,
+                },
+            ),
+            source="canonical_engineering_paper_allocation",
+            base_asset=active_epoch.configuration.base_asset,
+            quantity=ExactDecimal.parse(format(base_holdings, "f"), kind="base_quantity"),
+            authoritative=True,
+            reconciled_at=safety.paper_decision_time,
+        )
+        state_map = {
+            ManagedOrderState.ACTIVE: TransitionOrderState.OPEN,
+            ManagedOrderState.CANCELLATION_PENDING: TransitionOrderState.CANCEL_PENDING,
+            ManagedOrderState.OUTCOME_UNKNOWN: TransitionOrderState.UNKNOWN,
+            ManagedOrderState.CANCELLED: TransitionOrderState.CANCELLED,
+            ManagedOrderState.FILLED: TransitionOrderState.FILLED,
+        }
+        effective_states = {
+            ManagedOrderState.ACTIVE,
+            ManagedOrderState.CANCELLATION_PENDING,
+            ManagedOrderState.OUTCOME_UNKNOWN,
+        }
+        old_orders = tuple(
+            OldEpochOrder(
+                order_id=order.order_id,
+                epoch_id=order.grid_plan_epoch_id,
+                side=order.side,
+                state=state_map[order.state],
+                exposure_increasing=order.side == "BUY",
+                inventory_reducing=order.side == "SELL",
+                terminal_proven=order.state
+                in {ManagedOrderState.CANCELLED, ManagedOrderState.FILLED},
+                outcome_unknown=order.state is ManagedOrderState.OUTCOME_UNKNOWN,
+            )
+            for order in allocation.managed_orders
+            if order.grid_plan_epoch_id == active_epoch.epoch_id and order.state in effective_states
+        )
+        if admission_context is None:
+            raise _PaperTransitionEvidenceRefusal("paper_transition_live_admission_context_missing")
+        facts = replace(
+            self._seed.transition_facts(observation),
+            admission_context=admission_context,
+            decision_time=safety.paper_decision_time,
+            active_epoch=active_epoch,
+            active_epoch_started_at=state.active_epoch_started_at,
+            last_transition_completed_at=state.last_transition_completed_at,
+            transitions_in_current_day=(
+                state.transitions_in_current_day
+                if state.transition_count_day_utc
+                == safety.paper_decision_time.value.date().isoformat()
+                else 0
+            ),
+            derivation_causation_id=active_epoch.derivation_causation_id,
+            venue_rules=current_venue_rules,
+            safety=self._seed.safety,
+            inventory_basis=inventory_basis,
+            old_orders=old_orders,
+            late_fill_postings=(),
+            request_submitted=state.transition_id is not None,
+            cancellation_submitted=state.cancellation_submitted,
+            reconciliation_complete=self._paper_transition_reconciliation_complete(
+                connection,
+                allocation=allocation,
+                active_epoch=active_epoch,
+                projection=projection,
+                current_ingress_sequence=current_ingress_sequence,
+            )
+            if state.transition_id is not None and state.cancellation_submitted
+            else False,
+            activation_committed=activation_committed,
+            replacement_order_ids=(),
+            transition_requested_at=state.transition_requested_at,
+        )
+        if self._engineering_execution_policy is None:
+            raise _PaperTransitionEvidenceRefusal("paper_transition_execution_policy_missing")
+        binding = PaperEpochTransitionBindingV2(
+            schema_version="engineering-paper-epoch-transition-binding/v2",
+            facts=facts,
+            safety=safety,
+            paper_input_fingerprint=safety.paper_input_fingerprint,
+            active_epoch_id=active_epoch.epoch_id,
+            initial_roles=self._engineering_execution_policy.initial_roles,
+        )
+        return evaluate_paper_epoch_transition(binding)
+
+    def _activate_reconciled_paper_epoch(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        prior: RuntimeProjection,
+        entry: RuntimeJournalEntry,
+        item: RuntimeIngressItem,
+        ingress_sequence: int,
+        committed_at: DomainTime,
+        active_epoch: GridPlanEpoch,
+        allocation: AllocationProjection,
+        evaluation,
+    ) -> RuntimeJournalEntry:
+        """Activate one fully reconciled exact successor and its first decisions."""
+        from gridlab.canonical.order_decisions import (
+            DecisionCause,
+            DecisionKind,
+            OrderDecisionInput,
+        )
+        from gridlab.runtime.online_decisions import (
+            decide_online_orders,
+            to_managed_command_intents,
+        )
+
+        transition = evaluation.transition
+        candidate = transition.proposed_epoch
+        state = entry.projection.paper_epoch_transition_state
+        if (
+            state is None
+            or state.phase not in {TransitionPhase.CANCELLING, TransitionPhase.RECONCILING}
+            or not state.cancellation_submitted
+            or transition.current_phase is not TransitionPhase.ACTIVATING
+            or transition.refusal_reason is not None
+            or candidate is None
+            or candidate.predecessor_epoch_id != active_epoch.epoch_id
+            or transition.proposed_epoch_id != candidate.epoch_id
+            or transition.replacement_activation is None
+            or not transition.replacement_activation.ladder_placement_allowed
+        ):
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=entry,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_transition_replacement_not_ready_for_activation",
+                transition_evaluation=transition.to_payload(),
+            )
+        if (
+            self._engineering_execution_policy is None
+            or self._engineering_profile is None
+            or self._engineering_run_context is None
+            or self._allocation_journal is None
+        ):
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=entry,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_transition_execution_binding_missing",
+                transition_evaluation=transition.to_payload(),
+            )
+
+        reconciling_state = replace(
+            state,
+            phase=TransitionPhase.RECONCILING,
+            reconciliation_complete=True,
+            last_evaluation_fingerprint=evaluation.fingerprint,
+        )
+        reconciling_projection = replace(
+            entry.projection,
+            paper_epoch_transition_state=reconciling_state,
+        )
+        candidate_safety = self._build_current_paper_safety_in_transaction(
+            connection,
+            decision_time=committed_at,
+            current_ingress_sequence=ingress_sequence,
+            current_processing_sequence=entry.processing_sequence,
+            candidate_projection=reconciling_projection,
+            candidate_epoch=candidate,
+        )
+        candidate_allocation = self._allocation_journal._projection(connection)
+        candidate_admission = self._paper_live_plan_admission_context(
+            candidate_safety, candidate_allocation
+        )
+        committed_evaluation = self._paper_epoch_transition_evaluation(
+            connection,
+            active_epoch=active_epoch,
+            allocation=candidate_allocation,
+            safety=candidate_safety.bundle.safety,
+            current_venue_rules=candidate_safety.current_venue_rules,
+            projection=reconciling_projection,
+            observation=self._latest_paper_adaptation_observation(connection),
+            current_ingress_sequence=ingress_sequence,
+            activation_committed=True,
+            admission_context=candidate_admission,
+        )
+        committed_transition = committed_evaluation.transition
+        if (
+            committed_transition.current_phase is not TransitionPhase.ACTIVE
+            or committed_transition.refusal_reason is not None
+            or committed_transition.proposed_epoch != candidate
+            or committed_transition.proposed_epoch_id != candidate.epoch_id
+            or committed_transition.replacement_activation is None
+            or not committed_transition.replacement_activation.ladder_placement_allowed
+        ):
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=replace(entry, projection=reconciling_projection),
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason=(
+                    committed_transition.refusal_reason
+                    or "paper_transition_activation_proof_mismatch"
+                ),
+                transition_evaluation=committed_transition.to_payload(),
+            )
+
+        if item.event.source_sequence is None or not item.source_generation_identity:
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=replace(entry, projection=reconciling_projection),
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_transition_activation_market_cause_unbound",
+                transition_evaluation=committed_transition.to_payload(),
+            )
+        cause = DecisionCause(
+            schema_version="decision-cause/v1",
+            kind=DecisionKind.INITIAL,
+            event_id=item.event.event_id,
+            source_system=item.event.source.system,
+            source_stream=item.event.source.stream,
+            source_sequence=item.event.source_sequence,
+            generation_id=item.source_generation_identity,
+        )
+        request = OrderDecisionInput(
+            schema_version="order-decision-input/v3",
+            run_id=self._engineering_run_context.run_id,
+            allocation_id=self._engineering_run_context.allocation_id,
+            epoch=candidate,
+            allocation=candidate_allocation,
+            cause=cause,
+            fee_policy_id=self._engineering_execution_policy.identity,
+            initial_roles=self._engineering_execution_policy.initial_roles,
+            transition_evaluation=committed_evaluation,
+            safety_evaluation=candidate_safety.bundle.safety,
+        )
+        correlation_id = content_identity(
+            "engineering-paper-online-decision-correlation/v1",
+            {
+                "run_context_identity": self._engineering_run_context.identity,
+                "source_event_id": item.event.event_id,
+                "decision_kind": DecisionKind.INITIAL.value,
+                "fill_id": None,
+            },
+        )
+        result = decide_online_orders(
+            seed=self._seed,
+            profile=self._engineering_profile,
+            run_context=self._engineering_run_context,
+            request=request,
+            correlation_id=correlation_id,
+            active_epoch=candidate,
+            decision_time=committed_at,
+            journal_position=entry.processing_sequence,
+        )
+        if result.refusal_reason is not None or not result.intents:
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=replace(entry, projection=reconciling_projection),
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason=result.refusal_reason or "paper_transition_initial_decision_empty",
+                transition_evaluation=committed_transition.to_payload(),
+            )
+        intents = to_managed_command_intents(result)
+        existing_ids = {command.command_id for command in reconciling_projection.command_states}
+        if any(command.command_id in existing_ids for command in intents):
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=replace(entry, projection=reconciling_projection),
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_transition_initial_command_identity_reused",
+                transition_evaluation=committed_transition.to_payload(),
+            )
+
+        utc_day = committed_at.value.date().isoformat()
+        transition_count = (
+            state.transitions_in_current_day + 1 if state.transition_count_day_utc == utc_day else 1
+        )
+        active_state = EngineeringPaperEpochTransitionStateV1(
+            schema_version="engineering-paper-epoch-transition-state/v1",
+            active_epoch_id=candidate.epoch_id,
+            active_epoch_started_at=committed_at,
+            last_transition_completed_at=committed_at,
+            transitions_in_current_day=transition_count,
+            transition_count_day_utc=utc_day,
+            phase=TransitionPhase.ACTIVE,
+            last_evaluation_fingerprint=committed_evaluation.fingerprint,
+        )
+        command_states = tuple(
+            ManagedCommandState(
+                intent=intent,
+                lifecycle=(
+                    CommandLifecycle.DISPATCH_READY
+                    if entry.projection.runtime_phase is RuntimePhase.OPERATING
+                    and not entry.projection.dispatch_interlock_active
+                    else CommandLifecycle.COMMITTED
+                ),
+                venue_order_id=None,
+                venue_order_state=None,
+                dispatch_attempts=0,
+                last_reason="canonical_paper_order_intent_committed_before_dispatch",
+                last_event_id=item.event.event_id,
+            )
+            for intent in intents
+        )
+        projection = replace(
+            reconciling_projection,
+            active_epoch_id=candidate.epoch_id,
+            proposed_epoch_id=None,
+            engineering_paper_active_epoch=candidate,
+            engineering_paper_proposed_epoch=None,
+            paper_epoch_transition_state=active_state,
+            command_states=tuple((*reconciling_projection.command_states, *command_states)),
+        )
+        transition_payload = {
+            "kind": "paper-epoch-transition-activated/v1",
+            "profile_kind": "ENGINEERING_PAPER",
+            "evidence_authority": "NON_QUALIFYING",
+            "source_event_id": item.event.event_id,
+            "source_generation_identity": item.source_generation_identity,
+            "transition_id": state.transition_id,
+            "prior_active_epoch_id": active_epoch.epoch_id,
+            "active_epoch_id": candidate.epoch_id,
+            "transition_evaluation_identity": committed_evaluation.fingerprint,
+            "transition_evaluation": committed_transition.to_payload(),
+            "initial_decision": result.decision.to_payload(),
+            "online_intents": [binding.intent.to_payload() for binding in result.intents],
+            "command_ids": [command.command_id for command in command_states],
+        }
+        entry = replace(entry, projection=projection)
+        return self._finalize_paper_order_decision_entry(
+            entry,
+            prior_fingerprint=prior.fingerprint,
+            transition_payload=transition_payload,
+            changed_commands=tuple([*entry.changed_commands, *command_states]),
+            safety_posture=candidate_safety.bundle.safety.paper_posture,
+            dispatch_interlock_active=projection.dispatch_interlock_active,
+            paper_safety_runtime_state=candidate_safety.runtime_state,
+        )
+
+    def _process_paper_epoch_transition(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        prior: RuntimeProjection,
+        entry: RuntimeJournalEntry,
+        item: RuntimeIngressItem,
+        ingress_sequence: int,
+        committed_at: DomainTime,
+    ) -> RuntimeJournalEntry:
+        """Persist a confirmed transition request and atomically drain safe Paper orders.
+
+        Replacement activation consumes current candidate-bound safety and
+        admission evidence, then commits the successor and canonical INITIAL
+        commands through the existing process_next SQLite transaction.
+        """
+        if self._seed.environment != "ENGINEERING_PAPER":
+            return entry
+        state = entry.projection.paper_epoch_transition_state
+        active_epoch = entry.projection.engineering_paper_active_epoch
+        allocation_journal = self._allocation_journal
+        if (
+            state is None
+            or active_epoch is None
+            or state.active_epoch_id != entry.projection.active_epoch_id
+            or active_epoch.epoch_id != state.active_epoch_id
+            or allocation_journal is None
+        ):
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=entry,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_transition_state_or_allocation_missing",
+            )
+        observation = (
+            item.adaptation_observation
+            if item.kind is IngressItemKind.ADAPTATION_OBSERVATION
+            else self._latest_paper_adaptation_observation(connection)
+        )
+        if observation is None:
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=entry,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_fresh_adaptation_observation_missing",
+            )
+
+        try:
+            safety_build = self._build_current_paper_safety_in_transaction(
+                connection,
+                decision_time=committed_at,
+                current_ingress_sequence=ingress_sequence,
+                current_processing_sequence=entry.processing_sequence,
+                candidate_projection=entry.projection,
+            )
+            allocation = allocation_journal._projection(connection)
+            admission_context = self._paper_live_plan_admission_context(safety_build, allocation)
+            evaluation = self._paper_epoch_transition_evaluation(
+                connection,
+                active_epoch=active_epoch,
+                allocation=allocation,
+                safety=safety_build.bundle.safety,
+                current_venue_rules=safety_build.current_venue_rules,
+                projection=entry.projection,
+                observation=observation,
+                current_ingress_sequence=ingress_sequence,
+                admission_context=admission_context,
+            )
+        except (
+            EngineeringPaperCurrentSafetyRefusal,
+            _PaperTransitionEvidenceRefusal,
+            ValueError,
+        ) as refusal:
+            reason = (
+                refusal.reason_code
+                if isinstance(refusal, EngineeringPaperCurrentSafetyRefusal)
+                else refusal.reason_code
+                if isinstance(refusal, _PaperTransitionEvidenceRefusal)
+                else f"paper_transition_evidence_invalid:{type(refusal).__name__}"
+            )
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=entry,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason=reason,
+            )
+
+        transition = evaluation.transition
+        if transition.current_phase is TransitionPhase.ACTIVATING:
+            try:
+                return self._activate_reconciled_paper_epoch(
+                    connection,
+                    prior=prior,
+                    entry=entry,
+                    item=item,
+                    ingress_sequence=ingress_sequence,
+                    committed_at=committed_at,
+                    active_epoch=active_epoch,
+                    allocation=allocation,
+                    evaluation=evaluation,
+                )
+            except (
+                EngineeringPaperCurrentSafetyRefusal,
+                _PaperTransitionEvidenceRefusal,
+                ValueError,
+            ) as refusal:
+                reason = (
+                    refusal.reason_code
+                    if isinstance(refusal, EngineeringPaperCurrentSafetyRefusal)
+                    else refusal.reason_code
+                    if isinstance(refusal, _PaperTransitionEvidenceRefusal)
+                    else f"paper_transition_activation_invalid:{type(refusal).__name__}"
+                )
+                return self._paper_transition_refusal(
+                    prior=prior,
+                    entry=entry,
+                    item=item,
+                    ingress_sequence=ingress_sequence,
+                    committed_at=committed_at,
+                    reason=reason,
+                    transition_evaluation=transition.to_payload(),
+                )
+        if state.phase is TransitionPhase.ACTIVE:
+            if transition.current_phase is not TransitionPhase.CHANGE_CONFIRMED:
+                payload = {
+                    "kind": "paper-epoch-transition-observation/v1",
+                    "profile_kind": "ENGINEERING_PAPER",
+                    "evidence_authority": "NON_QUALIFYING",
+                    "source_event_id": item.event.event_id,
+                    "transition_evaluation": transition.to_payload(),
+                    "transition_evaluation_identity": evaluation.fingerprint,
+                    "transition_state_identity": state.identity,
+                    "refusal_reason": transition.refusal_reason,
+                    "command_ids": [],
+                }
+                return self._finalize_paper_order_decision_entry(
+                    entry,
+                    prior_fingerprint=prior.fingerprint,
+                    transition_payload=payload,
+                    changed_commands=(),
+                    safety_posture=safety_build.bundle.safety.paper_posture,
+                    dispatch_interlock_active=entry.projection.dispatch_interlock_active,
+                    paper_safety_runtime_state=safety_build.runtime_state,
+                )
+            if not transition.permissions.cancellation_allowed:
+                return self._paper_transition_refusal(
+                    prior=prior,
+                    entry=entry,
+                    item=item,
+                    ingress_sequence=ingress_sequence,
+                    committed_at=committed_at,
+                    reason="paper_safety_blocks_epoch_transition_cancellation",
+                    transition_evaluation=transition.to_payload(),
+                )
+            transition_id = content_identity(
+                "engineering-paper-epoch-transition-request/v1",
+                {
+                    "run_id": self._seed.run_id,
+                    "active_epoch_id": active_epoch.epoch_id,
+                    "request_observation_id": observation.observation_id,
+                    "request_observation_time": observation.event_time,
+                },
+            )
+            state = replace(
+                state,
+                phase=TransitionPhase.TRANSITION_REQUESTED,
+                transition_id=transition_id,
+                request_observation_id=observation.observation_id,
+                request_observation_time=observation.event_time,
+                transition_requested_at=committed_at,
+                cancellation_submitted=False,
+                reconciliation_complete=False,
+                last_evaluation_fingerprint=evaluation.fingerprint,
+            )
+            entry = replace(
+                entry,
+                projection=replace(entry.projection, paper_epoch_transition_state=state),
+            )
+            evaluation = self._paper_epoch_transition_evaluation(
+                connection,
+                active_epoch=active_epoch,
+                allocation=allocation,
+                safety=safety_build.bundle.safety,
+                current_venue_rules=safety_build.current_venue_rules,
+                projection=entry.projection,
+                observation=observation,
+                current_ingress_sequence=ingress_sequence,
+                admission_context=admission_context,
+            )
+            transition = evaluation.transition
+
+        if state.phase is TransitionPhase.RECONCILING:
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=entry,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_transition_replacement_activation_contract_unavailable",
+                transition_evaluation=transition.to_payload(),
+            )
+        if not transition.permissions.cancellation_allowed:
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=entry,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_safety_blocks_epoch_transition_cancellation",
+                transition_evaluation=transition.to_payload(),
+            )
+
+        transition_id = state.transition_id
+        if transition_id is None:
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=entry,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_transition_request_identity_missing",
+                transition_evaluation=transition.to_payload(),
+            )
+        connection.execute("SAVEPOINT paper_epoch_transition_cancellation")
+        try:
+            (
+                changed_commands,
+                cancelled_order_ids,
+                cancellation_batch_ids,
+                draining_paired_order_ids,
+            ) = self._cancel_eligible_paper_transition_orders(
+                connection,
+                allocation=allocation,
+                active_epoch=active_epoch,
+                projection=entry.projection,
+                transition_id=transition_id,
+                item=item,
+                cancelled_at=committed_at,
+            )
+            connection.execute("RELEASE paper_epoch_transition_cancellation")
+        except (_PaperTransitionEvidenceRefusal, ValueError) as refusal:
+            connection.execute("ROLLBACK TO paper_epoch_transition_cancellation")
+            connection.execute("RELEASE paper_epoch_transition_cancellation")
+            reason = (
+                refusal.reason_code
+                if isinstance(refusal, _PaperTransitionEvidenceRefusal)
+                else f"paper_transition_cancellation_invalid:{type(refusal).__name__}"
+            )
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=entry,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason=reason,
+                transition_evaluation=transition.to_payload(),
+            )
+
+        command_states = entry.projection.command_states
+        for changed in changed_commands:
+            command_states = _replace_command(command_states, changed.command_id, changed)
+        projection = replace(
+            entry.projection,
+            command_states=command_states,
+            paper_epoch_transition_state=replace(
+                state,
+                phase=TransitionPhase.CANCELLING,
+                cancellation_submitted=True,
+                reconciliation_complete=False,
+                last_evaluation_fingerprint=evaluation.fingerprint,
+            ),
+        )
+        allocation = allocation_journal._projection(connection)
+        reconciliation_complete = False
+        if not cancelled_order_ids and not changed_commands:
+            try:
+                reconciliation_complete = self._paper_transition_reconciliation_complete(
+                    connection,
+                    allocation=allocation,
+                    active_epoch=active_epoch,
+                    projection=projection,
+                    current_ingress_sequence=ingress_sequence,
+                )
+            except _PaperTransitionEvidenceRefusal as refusal:
+                return self._paper_transition_refusal(
+                    prior=prior,
+                    entry=replace(entry, projection=projection),
+                    item=item,
+                    ingress_sequence=ingress_sequence,
+                    committed_at=committed_at,
+                    reason=refusal.reason_code,
+                    transition_evaluation=transition.to_payload(),
+                    changed_commands=tuple([*entry.changed_commands, *changed_commands]),
+                )
+        if reconciliation_complete:
+            projection = replace(
+                projection,
+                paper_epoch_transition_state=replace(
+                    projection.paper_epoch_transition_state,
+                    phase=TransitionPhase.RECONCILING,
+                    reconciliation_complete=True,
+                ),
+            )
+            return self._paper_transition_refusal(
+                prior=prior,
+                entry=replace(entry, projection=projection),
+                item=item,
+                ingress_sequence=ingress_sequence,
+                committed_at=committed_at,
+                reason="paper_transition_replacement_activation_contract_unavailable",
+                transition_evaluation=transition.to_payload(),
+                cancellation_batch_ids=cancellation_batch_ids,
+                cancelled_order_ids=cancelled_order_ids,
+                draining_paired_order_ids=draining_paired_order_ids,
+                changed_commands=tuple([*entry.changed_commands, *changed_commands]),
+            )
+        payload = {
+            "kind": "paper-epoch-transition/v1",
+            "profile_kind": "ENGINEERING_PAPER",
+            "evidence_authority": "NON_QUALIFYING",
+            "source_event_id": item.event.event_id,
+            "transition_id": transition_id,
+            "request_observation_id": state.request_observation_id,
+            "active_epoch_id": active_epoch.epoch_id,
+            "phase": TransitionPhase.CANCELLING.value,
+            "transition_evaluation_identity": evaluation.fingerprint,
+            "transition_evaluation": transition.to_payload(),
+            "cancelled_order_ids": list(cancelled_order_ids),
+            "cancellation_batch_ids": list(cancellation_batch_ids),
+            "draining_paired_order_ids": list(draining_paired_order_ids),
+            "reconciliation_complete": False,
+            "command_ids": [command.command_id for command in changed_commands],
+        }
+        entry = replace(entry, projection=projection)
+        return self._finalize_paper_order_decision_entry(
+            entry,
+            prior_fingerprint=prior.fingerprint,
+            transition_payload=payload,
+            changed_commands=tuple([*entry.changed_commands, *changed_commands]),
+            safety_posture=safety_build.bundle.safety.paper_posture,
+            dispatch_interlock_active=entry.projection.dispatch_interlock_active,
+            paper_safety_runtime_state=(
+                entry.projection.paper_safety_runtime_state
+                if cancelled_order_ids
+                else safety_build.runtime_state
+            ),
+        )
+
+    def _paper_transition_refusal(
+        self,
+        *,
+        prior: RuntimeProjection,
+        entry: RuntimeJournalEntry,
+        item: RuntimeIngressItem,
+        ingress_sequence: int,
+        committed_at: DomainTime,
+        reason: str,
+        transition_evaluation: dict[str, Any] | None = None,
+        cancellation_batch_ids: tuple[str, ...] = (),
+        cancelled_order_ids: tuple[str, ...] = (),
+        draining_paired_order_ids: tuple[str, ...] = (),
+        changed_commands: tuple[ManagedCommandState, ...] = (),
+    ) -> RuntimeJournalEntry:
+        """Journal a fail-closed transition refusal in the current writer transaction."""
+        payload = {
+            "kind": "paper-epoch-transition-refusal/v1",
+            "profile_kind": "ENGINEERING_PAPER",
+            "evidence_authority": "NON_QUALIFYING",
+            "source_event_id": item.event.event_id,
+            "source_generation_identity": item.source_generation_identity,
+            "reason_code": reason,
+            "transition_evaluation": transition_evaluation,
+            "cancelled_order_ids": list(cancelled_order_ids),
+            "cancellation_batch_ids": list(cancellation_batch_ids),
+            "draining_paired_order_ids": list(draining_paired_order_ids),
+            "command_ids": [command.command_id for command in changed_commands],
+        }
+        entry = replace(
+            entry,
+            projection=replace(
+                entry.projection,
+                safety_posture=SafetyPosture.FROZEN,
+                dispatch_interlock_active=True,
+            ),
+        )
+        return self._finalize_paper_order_decision_entry(
+            entry,
+            prior_fingerprint=prior.fingerprint,
+            transition_payload=payload,
+            changed_commands=tuple([*entry.changed_commands, *changed_commands]),
+            safety_posture=SafetyPosture.FROZEN,
+            dispatch_interlock_active=True,
+            paper_safety_runtime_state=entry.projection.paper_safety_runtime_state,
+        )
+
+    @staticmethod
+    def _finalize_paper_order_decision_entry(
+        entry: RuntimeJournalEntry,
+        *,
+        prior_fingerprint: str,
+        transition_payload: dict[str, Any],
+        changed_commands: tuple[ManagedCommandState, ...],
+        safety_posture: SafetyPosture,
+        dispatch_interlock_active: bool,
+        paper_safety_runtime_state: PaperSafetyRuntimeStateV2 | None,
+    ) -> RuntimeJournalEntry:
+        transition_fingerprint = content_identity(
+            "engineering-paper-order-decision-transition/v1", transition_payload
+        )
+        command_states = entry.projection.command_states
+        for state in changed_commands:
+            current = next(
+                (item for item in command_states if item.command_id == state.command_id),
+                None,
+            )
+            command_states = (
+                _replace_command(command_states, state.command_id, state)
+                if current is not None
+                else (*command_states, state)
+            )
+        projection = replace(
+            entry.projection,
+            safety_posture=safety_posture,
+            dispatch_interlock_active=dispatch_interlock_active,
+            decision_readiness=_readiness_for(
+                entry.projection.runtime_phase,
+                safety_posture,
+                command_states,
+                dispatch_interlock_active=dispatch_interlock_active,
+            ),
+            command_states=command_states,
+            paper_safety_runtime_state=paper_safety_runtime_state,
+            last_transition_fingerprint=transition_fingerprint,
+            replay_fingerprint=content_identity(
+                "mode-isolated-runtime-history/v5",
+                {
+                    "prior_fingerprint": entry.projection.replay_fingerprint,
+                    "transition_fingerprint": transition_fingerprint,
+                    "command_ids": [item.command_id for item in changed_commands],
+                    "runtime_phase": entry.projection.runtime_phase.value,
+                    "safety_posture": safety_posture.value,
+                    "dispatch_interlock_active": dispatch_interlock_active,
+                },
+            ),
+        )
+        journal_fingerprint = content_identity(
+            "mode-isolated-runtime-journal-entry/v1",
+            {
+                "prior_fingerprint": prior_fingerprint,
+                "processing_sequence": entry.processing_sequence,
+                "ingress_sequence": entry.ingress_sequence,
+                "item": entry.item,
+                "transition_fingerprint": transition_fingerprint,
+                "projection_fingerprint": projection.fingerprint,
+                "committed_at": entry.committed_at,
+            },
+        )
+        return replace(
+            entry,
+            transition_payload=transition_payload,
+            transition_fingerprint=transition_fingerprint,
+            changed_commands=changed_commands,
+            projection=projection,
+            fingerprint=journal_fingerprint,
+        )
+
     def projection(self) -> RuntimeProjection:
         with self._connect() as connection:
             return self._projection(connection)
+
+    def allocation_projection(self) -> AllocationProjection:
+        if self._allocation_journal is None:
+            raise ValueError("allocation projection requires an Engineering Paper run context")
+        return self._allocation_journal.projection()
+
+    def _record_initial_paper_risk_baseline_refusal(
+        self,
+        *,
+        prior: RuntimeProjection,
+        entry: RuntimeJournalEntry,
+        item: RuntimeIngressItem,
+        ingress_sequence: int,
+        committed_at: DomainTime,
+        refusal: PaperInitialRiskBaselineRefusal,
+    ) -> RuntimeJournalEntry:
+        observation = item.market_event
+        assert isinstance(observation, DepthDerivedBBOObservation)
+        maximum_age = self._paper_valuation_maximum_age
+        assert isinstance(maximum_age, timedelta)
+        refusal_facts = {
+            "reason_code": refusal.reason_code,
+            "reason": refusal.reason,
+            "source_event_identity": item.event.event_id,
+            "depth_observation_identity": observation.content_identity,
+            "source_ingress_sequence": ingress_sequence,
+            "processing_sequence": entry.processing_sequence,
+            "observed_at": observation.event_time.identity_payload(),
+            "received_at": observation.received_time.identity_payload(),
+            "captured_at": committed_at.identity_payload(),
+            "maximum_age_microseconds": _timedelta_microseconds(maximum_age),
+        }
+        refusal_identity = content_identity(
+            "engineering-paper-initial-risk-baseline-refusal/v1", refusal_facts
+        )
+        transition_payload = {
+            "kind": "paper-initial-risk-baseline-refused/v1",
+            "refusal_identity": refusal_identity,
+            "baseline_identity": None,
+            **refusal_facts,
+        }
+        transition_fingerprint = content_identity(
+            "paper-initial-risk-baseline-refusal-transition/v1", transition_payload
+        )
+        projection = replace(
+            entry.projection,
+            runtime_phase=RuntimePhase.FROZEN_READY,
+            safety_posture=SafetyPosture.FROZEN,
+            decision_readiness=_readiness_for(
+                RuntimePhase.FROZEN_READY,
+                SafetyPosture.FROZEN,
+                entry.projection.command_states,
+                dispatch_interlock_active=True,
+            ),
+            dispatch_interlock_active=True,
+            replay_fingerprint=content_identity(
+                "mode-isolated-runtime-history/v2",
+                {
+                    "prior_fingerprint": prior.fingerprint,
+                    "processing_sequence": entry.processing_sequence,
+                    "ingress_sequence": ingress_sequence,
+                    "item_id": item.item_id,
+                    "paper_initial_risk_baseline_refusal_identity": refusal_identity,
+                    "runtime_phase": RuntimePhase.FROZEN_READY.value,
+                    "dispatch_interlock_active": True,
+                },
+            ),
+        )
+        projection = replace(
+            projection,
+            last_transition_fingerprint=transition_fingerprint,
+            replay_fingerprint=content_identity(
+                "mode-isolated-runtime-history/v2",
+                {
+                    "prior_fingerprint": prior.fingerprint,
+                    "processing_sequence": entry.processing_sequence,
+                    "ingress_sequence": ingress_sequence,
+                    "item_id": item.item_id,
+                    "paper_initial_risk_baseline_refusal_identity": refusal_identity,
+                    "transition_fingerprint": transition_fingerprint,
+                    "runtime_phase": RuntimePhase.FROZEN_READY.value,
+                    "dispatch_interlock_active": True,
+                },
+            ),
+        )
+        journal_fingerprint = content_identity(
+            "mode-isolated-runtime-journal-entry/v1",
+            {
+                "prior_fingerprint": prior.fingerprint,
+                "processing_sequence": entry.processing_sequence,
+                "ingress_sequence": ingress_sequence,
+                "item": entry.item,
+                "projection_fingerprint": projection.fingerprint,
+                "committed_at": committed_at,
+            },
+        )
+        return replace(
+            entry,
+            transition_payload=transition_payload,
+            transition_fingerprint=transition_fingerprint,
+            projection=projection,
+            fingerprint=journal_fingerprint,
+        )
+
+    def _build_initial_paper_risk_baseline(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        item: RuntimeIngressItem,
+        ingress_sequence: int,
+        processing_sequence: int,
+        committed_at: DomainTime,
+    ) -> PaperInitialRiskBaselineV1:
+        context = self._engineering_run_context
+        profile = self._engineering_profile
+        run_identity = self._engineering_run_identity
+        execution_policy = self._engineering_execution_policy
+        liquidation_policy = self._paper_liquidation_cost_policy
+        maximum_age = self._paper_valuation_maximum_age
+        observation = item.market_event
+        if (
+            self._seed.environment != "ENGINEERING_PAPER"
+            or context is None
+            or profile is None
+            or run_identity is None
+            or execution_policy is None
+            or liquidation_policy is None
+            or maximum_age is None
+            or not isinstance(observation, DepthDerivedBBOObservation)
+            or item.market_data_generation is None
+        ):
+            raise ValueError("Paper initial risk baseline requires all explicit run-bound inputs")
+        _validate_depth_bbo_ingress(
+            item,
+            expected_policy_identity=profile.market_data_policy_identity,
+        )
+        if (
+            item.market_data_generation.source_identity
+            != run_identity.market_data_generation_identity
+        ):
+            raise ValueError("Paper baseline depth event generation differs from the run")
+        if item.event.received_time != observation.received_time:
+            raise ValueError("Paper baseline depth event receive time differs from its observation")
+        allocation_journal = self._allocation_journal
+        if allocation_journal is None:
+            raise ValueError("Paper initial risk baseline requires its allocation journal")
+        allocation = allocation_journal._projection(connection)
+        if allocation.processing_position <= 0:
+            raise PaperInitialRiskBaselineRefusal(
+                "allocation_not_committed",
+                "initial allocation has not been committed before depth ingress",
+            )
+        if (
+            allocation.run_id != context.run_id
+            or allocation.allocation_id != context.allocation_id
+            or not allocation.last_invariants.passed
+        ):
+            raise ValueError("Paper initial risk baseline requires a committed valid allocation")
+
+        snapshot_table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'engineering_paper_snapshots'"
+        ).fetchone()
+        if snapshot_table is None:
+            raise PaperSnapshotStoreError("Paper baseline cannot proceed without a stored snapshot")
+        snapshot_store = EngineeringPaperSnapshotStore(
+            connection,
+            profile=profile,
+            run_context=context,
+            run_identity=run_identity,
+            market_data_generation_identity=run_identity.market_data_generation_identity,
+            execution_policy=execution_policy,
+        )
+        snapshot = snapshot_store.load()
+        if snapshot is None:
+            raise PaperSnapshotStoreError("Paper baseline cannot proceed without a stored snapshot")
+        snapshot_row = connection.execute(
+            "SELECT snapshot_identity FROM engineering_paper_snapshots WHERE run_id = ?",
+            (context.run_id,),
+        ).fetchone()
+        if snapshot_row is None:
+            raise PaperSnapshotStoreError("Paper baseline snapshot identity is missing")
+        snapshot_identity = str(snapshot_row[0])
+        base_holdings = allocation.balance(context.base_asset)
+        quote_holdings = allocation.balance(context.quote_asset)
+        if (
+            snapshot.state.base_holdings != base_holdings
+            or snapshot.state.quote_holdings != quote_holdings
+            or base_holdings != context.initial_base_holdings.decimal
+            or quote_holdings != context.initial_quote_holdings.decimal
+            or snapshot.state.orders
+            or snapshot.state.fills
+            or snapshot.engineering_sequences_by_generation
+            or snapshot.engineering_seen_aggregate_ids
+            or snapshot.last_source_sequence != 0
+        ):
+            raise PaperInitialRiskBaselineRefusal(
+                "opening_snapshot_changed",
+                "Paper baseline requires the unchanged opening allocation snapshot",
+            )
+
+        market_binding = PaperMarketBindingV1(
+            schema_version="engineering-paper-market-binding/v1",
+            symbol=context.symbol,
+            base_asset=context.base_asset,
+            quote_asset=context.quote_asset,
+            market_policy_identity=profile.market_data_policy_identity,
+            market_generation_identity=run_identity.market_data_generation_identity,
+            depth_generation_identity=observation.depth_generation_identity,
+        )
+        if liquidation_policy.fee_asset != context.quote_asset:
+            raise ValueError("Paper baseline liquidation fee must use the quote asset")
+        if observation.symbol != context.symbol:
+            raise PaperInitialRiskBaselineRefusal(
+                "depth_symbol_mismatch", "depth observation symbol does not match the run"
+            )
+        if observation.event_time.value > observation.received_time.value:
+            raise PaperInitialRiskBaselineRefusal(
+                "depth_event_after_receipt", "depth observation event time follows receipt time"
+            )
+        if observation.received_time.value > committed_at.value:
+            raise PaperInitialRiskBaselineRefusal(
+                "depth_received_after_decision", "depth observation was received after capture time"
+            )
+        if (
+            committed_at.value - observation.event_time.value > maximum_age
+            or committed_at.value - observation.received_time.value > maximum_age
+        ):
+            raise PaperInitialRiskBaselineRefusal(
+                "depth_observation_stale", "depth valuation observation is stale"
+            )
+        if observation.coverage_status != "WITHIN_INITIAL_SNAPSHOT":
+            raise PaperInitialRiskBaselineRefusal(
+                "depth_coverage_incomplete", "depth observation does not prove known-level coverage"
+            )
+        if base_holdings < 0:
+            raise PaperInitialRiskBaselineRefusal(
+                "negative_base_holdings", "allocated base holdings cannot be negative"
+            )
+        if base_holdings > Decimal(observation.bid_quantity):
+            raise PaperInitialRiskBaselineRefusal(
+                "best_bid_quantity_insufficient",
+                "known best-bid quantity does not cover allocated base holdings",
+            )
+        owned_assets = {
+            balance.native_asset
+            for balance in allocation.balances
+            if balance.quantity != 0
+            and balance.account.value in {"AVAILABLE", "INVENTORY", "RESERVED", "RETAINED"}
+        }
+        unsupported_assets = sorted(owned_assets - {context.base_asset, context.quote_asset})
+        if unsupported_assets:
+            raise PaperInitialRiskBaselineRefusal(
+                "unvalued_allocation_assets",
+                f"unvalued allocation assets: {', '.join(unsupported_assets)}",
+            )
+        age_microseconds = _timedelta_microseconds(maximum_age)
+        valuation_policy_identity = content_identity(
+            "engineering-paper-valuation-policy-binding/v1",
+            {
+                "schema_version": "engineering-paper-valuation-policy-binding/v1",
+                "liquidation_cost_policy": {
+                    "schema_version": liquidation_policy.schema_version,
+                    "fee_asset": liquidation_policy.fee_asset,
+                    "quote_fee_rate": liquidation_policy.quote_fee_rate.to_payload(),
+                    "price_impact_rate": liquidation_policy.price_impact_rate.to_payload(),
+                    "policy_identity": liquidation_policy.policy_identity,
+                },
+                "maximum_age_microseconds": age_microseconds,
+            },
+        )
+        bid = Decimal(observation.bid_price)
+        ask = Decimal(observation.ask_price)
+        conservative_rate = (
+            bid
+            * (Decimal(1) - liquidation_policy.price_impact_rate.decimal)
+            * (Decimal(1) - liquidation_policy.quote_fee_rate.decimal)
+        )
+        valuation = ValuationObservation.create(
+            context.base_asset,
+            context.quote_asset,
+            format((bid + ask) / Decimal(2), "f"),
+            format(conservative_rate, "f"),
+        )
+        equity_projection = conservative_liquidation_equity(
+            allocation,
+            quote_asset=context.quote_asset,
+            observations=(valuation,),
+        )
+        if equity_projection.amount is None or equity_projection.amount <= 0:
+            raise PaperInitialRiskBaselineRefusal(
+                "conservative_equity_unavailable",
+                "Paper baseline allocation cannot be conservatively valued",
+            )
+        equity = ExactDecimal.parse(
+            format(equity_projection.amount, "f"),
+            kind="quote_quantity",
+        )
+        risk_day_utc = committed_at.value.date().isoformat()
+        source_facts = {
+            "run_id": allocation.run_id,
+            "allocation_id": allocation.allocation_id,
+            "allocation_fingerprint": allocation.fingerprint,
+            "allocation_processing_position": allocation.processing_position,
+            "market_binding": market_binding,
+            "depth_observation_identity": observation.content_identity,
+            "source_event_identity": item.event.event_id,
+            "source_ingress_sequence": ingress_sequence,
+            "processing_sequence": processing_sequence,
+            "snapshot_identity": snapshot_identity,
+            "valuation_policy_identity": valuation_policy_identity,
+            "liquidation_cost_policy_identity": liquidation_policy.identity,
+            "maximum_age_microseconds": age_microseconds,
+            "observed_at": observation.event_time,
+            "received_at": observation.received_time,
+            "captured_at": committed_at,
+            "risk_day_utc": risk_day_utc,
+            "conservative_equity": equity,
+        }
+        source_fingerprint = content_identity(
+            "engineering-paper-initial-risk-source/v1", source_facts
+        )
+        baselines = PaperLossBaselinesV1(
+            schema_version="engineering-paper-loss-baselines/v1",
+            initial_equity=equity,
+            risk_day_baseline=equity,
+            run_high_water_mark=equity,
+            initial_equity_identity=content_identity(
+                "engineering-paper-initial-equity/v1",
+                {"source_fingerprint": source_fingerprint, "value": equity},
+            ),
+            risk_day_baseline_identity=content_identity(
+                "engineering-paper-risk-day-baseline/v1",
+                {
+                    "source_fingerprint": source_fingerprint,
+                    "risk_day_utc": risk_day_utc,
+                    "value": equity,
+                },
+            ),
+            run_high_water_mark_identity=content_identity(
+                "engineering-paper-run-high-water-mark/v1",
+                {"source_fingerprint": source_fingerprint, "value": equity},
+            ),
+            prior_daily_loss_latched=False,
+            prior_run_drawdown_latched=False,
+            guardrail_recovery_approved=False,
+            global_stop_latched=False,
+        )
+        valuation_evidence = build_paper_valuation_loss_evidence(
+            allocation=allocation,
+            expected_run_id=context.run_id,
+            expected_allocation_id=context.allocation_id,
+            market_binding=market_binding,
+            expected_market_policy_identity=profile.market_data_policy_identity,
+            observation=observation,
+            decision_time=committed_at,
+            maximum_age=maximum_age,
+            loss_baselines=baselines,
+            liquidation_cost_policy=liquidation_policy,
+        )
+        if valuation_evidence.conservative_equity.amount != equity_projection.amount:
+            raise ValueError("Paper baseline valuation calculations did not agree")
+        return PaperInitialRiskBaselineV1(
+            schema_version="engineering-paper-initial-risk-baseline/v1",
+            baselines=baselines,
+            conservative_equity=equity,
+            allocation_run_id=allocation.run_id,
+            allocation_id=allocation.allocation_id,
+            allocation_fingerprint=allocation.fingerprint,
+            allocation_processing_position=allocation.processing_position,
+            market_binding=market_binding,
+            depth_observation_identity=observation.content_identity,
+            source_event_identity=item.event.event_id,
+            source_ingress_sequence=ingress_sequence,
+            processing_sequence=processing_sequence,
+            snapshot_identity=snapshot_identity,
+            valuation_policy_identity=source_facts["valuation_policy_identity"],
+            liquidation_cost_policy_identity=liquidation_policy.identity,
+            maximum_age_microseconds=age_microseconds,
+            observed_at=observation.event_time,
+            received_at=observation.received_time,
+            captured_at=committed_at,
+            risk_day_utc=risk_day_utc,
+            source_fingerprint=source_fingerprint,
+        )
 
     def _projection(self, connection: sqlite3.Connection) -> RuntimeProjection:
         row = connection.execute(
@@ -1544,10 +6262,122 @@ class SQLiteModeIsolatedRuntime:
         ).fetchone()
         if row is None:
             raise RuntimeError("runtime projection is not initialized")
-        return _effective_runtime_projection(
-            self._seed,
-            _decode_projection(json.loads(row[0])),
+        projection = _decode_projection(json.loads(row[0]))
+        if (
+            self._seed.environment == "ENGINEERING_PAPER"
+            and projection.engineering_paper_active_epoch is None
+        ):
+            raise ValueError("Engineering Paper projection has no persisted active epoch")
+        if projection.paper_initial_risk_baseline is not None:
+            self._validate_paper_baseline_journal(
+                connection, projection.paper_initial_risk_baseline
+            )
+        if projection.paper_safety_runtime_state is not None:
+            self._validate_paper_safety_runtime_state_journal(
+                connection, projection.paper_safety_runtime_state
+            )
+        return _effective_runtime_projection(self._seed, projection)
+
+    def _validate_paper_safety_runtime_state_journal(
+        self,
+        connection: sqlite3.Connection,
+        state: PaperSafetyRuntimeStateV2,
+    ) -> None:
+        row = connection.execute(
+            """SELECT projection_json, projection_fingerprint
+               FROM runtime_journal WHERE processing_sequence = ?""",
+            (state.processing_sequence,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Paper current safety state has no committed journal entry")
+        historical_projection = _decode_projection(json.loads(str(row[0])))
+        if (
+            historical_projection.paper_safety_runtime_state is None
+            or historical_projection.paper_safety_runtime_state.identity != state.identity
+            or historical_projection.fingerprint != str(row[1])
+        ):
+            raise ValueError("Paper current safety state does not match its journal projection")
+
+    def _validate_paper_baseline_journal(
+        self,
+        connection: sqlite3.Connection,
+        baseline: PaperInitialRiskBaselineV1,
+    ) -> None:
+        row = connection.execute(
+            """SELECT ingress_sequence, item_json, transition_json, transition_fingerprint,
+                      projection_json, projection_fingerprint, committed_at, journal_fingerprint
+               FROM runtime_journal WHERE processing_sequence = ?""",
+            (baseline.processing_sequence,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Paper initial risk baseline has no committed journal entry")
+        (
+            ingress_sequence,
+            item_json,
+            transition_json,
+            transition_fingerprint,
+            historical_projection_json,
+            historical_projection_fingerprint,
+            committed_at,
+            journal_fingerprint,
+        ) = row
+        item = _decode_ingress_item(json.loads(item_json))
+        if (
+            int(ingress_sequence) != baseline.source_ingress_sequence
+            or not isinstance(item.market_event, DepthDerivedBBOObservation)
+            or item.event.event_id != baseline.source_event_identity
+            or item.market_event.content_identity != baseline.depth_observation_identity
+        ):
+            raise ValueError(
+                "Paper initial risk baseline does not match its journaled depth source"
+            )
+        if not isinstance(transition_json, str) or not isinstance(transition_fingerprint, str):
+            raise ValueError("Paper initial risk baseline journal transition is missing")
+        transition = json.loads(transition_json)
+        encoded_baseline = transition.get("baseline")
+        if (
+            transition.get("kind") != "paper-initial-risk-baseline/v1"
+            or transition.get("baseline_identity") != baseline.identity
+            or transition.get("source_fingerprint") != baseline.source_fingerprint
+            or not isinstance(encoded_baseline, dict)
+            or _decode_paper_risk_baseline(encoded_baseline).identity != baseline.identity
+            or content_identity("paper-initial-risk-baseline-transition/v1", transition)
+            != transition_fingerprint
+        ):
+            raise ValueError("Paper initial risk baseline journal transition identity is invalid")
+        historical_projection = _decode_projection(json.loads(historical_projection_json))
+        if (
+            historical_projection.paper_initial_risk_baseline is None
+            or historical_projection.paper_initial_risk_baseline.identity != baseline.identity
+            or historical_projection.fingerprint != historical_projection_fingerprint
+            or historical_projection.last_transition_fingerprint != transition_fingerprint
+        ):
+            raise ValueError("Paper initial risk baseline journal projection is invalid")
+        previous_row = connection.execute(
+            "SELECT projection_json FROM runtime_journal WHERE processing_sequence < ? "
+            "ORDER BY processing_sequence DESC LIMIT 1",
+            (baseline.processing_sequence,),
+        ).fetchone()
+        prior = (
+            RuntimeProjection.initial(self._seed)
+            if previous_row is None
+            else _effective_runtime_projection(
+                self._seed, _decode_projection(json.loads(previous_row[0]))
+            )
         )
+        expected_journal_fingerprint = content_identity(
+            "mode-isolated-runtime-journal-entry/v1",
+            {
+                "prior_fingerprint": prior.fingerprint,
+                "processing_sequence": baseline.processing_sequence,
+                "ingress_sequence": baseline.source_ingress_sequence,
+                "item": item,
+                "projection_fingerprint": historical_projection.fingerprint,
+                "committed_at": _parse_domain_time(str(committed_at)),
+            },
+        )
+        if expected_journal_fingerprint != journal_fingerprint:
+            raise ValueError("Paper initial risk baseline journal fingerprint is invalid")
 
     @staticmethod
     def _write_projection(
@@ -1630,6 +6460,7 @@ class SQLiteModeIsolatedRuntime:
             resume_plan_valid=True,
             resume_authority_ok=True,
             operator_stop_disposition=operator_stop_disposition,
+            paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
             late_fill_ids=tuple(
                 sorted(posting.fill_id for posting in self._seed.late_fill_postings)
             ),
@@ -1642,9 +6473,11 @@ class SQLiteModeIsolatedRuntime:
     def _start_preview(
         self, projection: RuntimeProjection, *, at: DomainTime
     ) -> OperatorCommandPreview:
+        baseline_refusal = self._paper_start_baseline_refusal(projection, at=at)
         available = (
             projection.runtime_phase is RuntimePhase.FROZEN_READY
             and not projection.operator_emergency_latched
+            and baseline_refusal is None
         )
         return OperatorCommandPreview(
             action="START",
@@ -1682,13 +6515,105 @@ class SQLiteModeIsolatedRuntime:
                     else GateOutcome.PASSED,
                     "start is refused while an operator emergency stop remains latched",
                 ),
+                PreviewGate(
+                    "persisted_source_bound_safety_baseline",
+                    GateOutcome.FAILED if baseline_refusal is not None else GateOutcome.PASSED,
+                    "Engineering Paper START requires a persisted source-bound safety baseline",
+                ),
             ),
-            reason_codes=()
-            if available
-            else ("start_requires_frozen_ready_and_no_emergency_latch",),
+            reason_codes=(
+                ()
+                if available
+                else (baseline_refusal or "start_requires_frozen_ready_and_no_emergency_latch",)
+            ),
             available_dispositions=(),
             selected_disposition=None,
         )
+
+    def _paper_start_baseline_refusal(
+        self, projection: RuntimeProjection, *, at: DomainTime
+    ) -> str | None:
+        """Permit Paper START only when its untouched, source-bound seed is current."""
+        if self._engineering_profile is None:
+            return None
+        baseline = projection.paper_initial_risk_baseline
+        context = self._engineering_run_context
+        run_identity = self._engineering_run_identity
+        profile = self._engineering_profile
+        policy = self._engineering_execution_policy
+        maximum_age = self._paper_valuation_maximum_age
+        allocation_journal = self._allocation_journal
+        if baseline is None:
+            return "engineering_paper_start_requires_persisted_source_bound_safety_baseline"
+        if (
+            context is None
+            or run_identity is None
+            or policy is None
+            or self._paper_liquidation_cost_policy is None
+            or maximum_age is None
+            or allocation_journal is None
+        ):
+            return "engineering_paper_start_run_binding_incomplete"
+        if (
+            baseline.allocation_run_id != context.run_id
+            or baseline.allocation_id != context.allocation_id
+            or baseline.market_binding.symbol != context.symbol
+            or baseline.market_binding.base_asset != context.base_asset
+            or baseline.market_binding.quote_asset != context.quote_asset
+            or baseline.market_binding.market_policy_identity != profile.market_data_policy_identity
+            or baseline.market_binding.market_generation_identity
+            != run_identity.market_data_generation_identity
+            or baseline.valuation_policy_identity
+            != content_identity(
+                "engineering-paper-valuation-policy-binding/v1",
+                {
+                    "schema_version": "engineering-paper-valuation-policy-binding/v1",
+                    "liquidation_cost_policy": {
+                        "schema_version": self._paper_liquidation_cost_policy.schema_version,
+                        "fee_asset": self._paper_liquidation_cost_policy.fee_asset,
+                        "quote_fee_rate": self._paper_liquidation_cost_policy.quote_fee_rate.to_payload(),
+                        "price_impact_rate": self._paper_liquidation_cost_policy.price_impact_rate.to_payload(),
+                        "policy_identity": self._paper_liquidation_cost_policy.policy_identity,
+                    },
+                    "maximum_age_microseconds": _timedelta_microseconds(maximum_age),
+                },
+            )
+        ):
+            return "engineering_paper_start_safety_baseline_binding_mismatch"
+        if at.value < baseline.captured_at.value or (
+            at.value - baseline.captured_at.value > maximum_age
+        ):
+            return "engineering_paper_start_safety_baseline_stale"
+
+        try:
+            allocation = allocation_journal.projection()
+            if allocation.fingerprint != baseline.allocation_fingerprint:
+                return "engineering_paper_start_allocation_changed_after_baseline"
+            with self._connect() as connection:
+                snapshot_store = EngineeringPaperSnapshotStore(
+                    connection,
+                    profile=profile,
+                    run_context=context,
+                    run_identity=run_identity,
+                    market_data_generation_identity=run_identity.market_data_generation_identity,
+                    execution_policy=policy,
+                )
+                snapshot = snapshot_store.load()
+                if snapshot is None:
+                    return "engineering_paper_start_snapshot_missing"
+                from gridlab.runtime.paper_snapshot_codec import encode_snapshot
+
+                snapshot_identity = json.loads(encode_snapshot(snapshot))["identity"]
+                simulator = snapshot_store.restore_engine(snapshot)
+                integrity_identity = simulator.check_integrity().snapshot_identity
+            if (
+                snapshot_identity != baseline.snapshot_identity
+                or integrity_identity != baseline.snapshot_identity
+            ):
+                return "engineering_paper_start_snapshot_changed_after_baseline"
+        except (PaperSnapshotStoreError, sqlite3.Error, TypeError, ValueError):
+            return "engineering_paper_start_safety_baseline_invalid"
+        return None
 
     def _preview_for(
         self,
@@ -1704,6 +6629,7 @@ class SQLiteModeIsolatedRuntime:
             projection,
             at=at,
             operator_stop_disposition=disposition,
+            paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
             emergency_stop_requested=kind is OperatorCommandKind.EMERGENCY_STOP,
         )
         evaluation = evaluate_operator_controls(facts)
@@ -1769,6 +6695,11 @@ class SQLiteModeIsolatedRuntime:
             operator_paused=operator_paused,
             operator_emergency_latched=operator_emergency_latched,
             operator_stop_disposition=operator_stop_disposition,
+            paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
+            engineering_paper_active_epoch=projection.engineering_paper_active_epoch,
+            engineering_paper_proposed_epoch=projection.engineering_paper_proposed_epoch,
+            paper_safety_runtime_state=projection.paper_safety_runtime_state,
+            paper_epoch_transition_state=projection.paper_epoch_transition_state,
             replay_fingerprint=content_identity(
                 "mode-isolated-runtime-history/v1",
                 {
@@ -2215,12 +7146,195 @@ class SQLiteModeIsolatedRuntime:
             consequence=consequence,
         )
 
+    def require_market_data_identity(
+        self,
+        *,
+        policy_identity: str,
+        generation_identity: str | None = None,
+    ) -> None:
+        if self._engineering_profile is None or self._engineering_run_identity is None:
+            raise ValueError("market-data identity requires an Engineering Paper profile")
+        if not isinstance(policy_identity, str) or not policy_identity:
+            raise ValueError("market-data policy identity is required")
+        if self._engineering_profile.market_data_policy_identity != policy_identity:
+            raise ValueError(
+                "market-data policy identity does not match the Engineering Paper profile"
+            )
+        if generation_identity is not None:
+            if not isinstance(generation_identity, str) or not generation_identity:
+                raise ValueError("market-data generation identity is required")
+            if (
+                self._engineering_run_identity.market_data_generation_identity
+                != generation_identity
+            ):
+                raise ValueError("market-data generation identity does not match the run identity")
+
+    def admit_binance_safety_source_evidence(
+        self,
+        evidence: BinanceServerTimeEvidenceV1 | BinanceExchangeInfoEvidenceV1,
+        *,
+        generation: MarketDataGeneration,
+        committed_at: DomainTime,
+    ) -> IngressAdmissionReceipt:
+        """Persist clock/rule observations as non-economic run-bound evidence."""
+        if not isinstance(evidence, (BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1)):
+            raise TypeError("Binance safety ingress requires typed clock or exchangeInfo evidence")
+        if self._engineering_profile is None or self._engineering_run_identity is None:
+            raise ValueError("Binance safety evidence requires an Engineering Paper run")
+        safety_policy = self._engineering_safety_source_policy
+        if safety_policy is None:
+            raise ValueError("Binance safety evidence requires an explicit safety source policy")
+        if not isinstance(generation, MarketDataGeneration):
+            raise TypeError("Binance safety evidence requires the bound market-data generation")
+        if evidence.policy_identity != safety_policy.identity:
+            raise ValueError("safety source policy identity does not match the configured policy")
+        if (
+            generation.source_identity
+            != self._engineering_run_identity.market_data_generation_identity
+        ):
+            raise ValueError("market-data generation identity does not match the run identity")
+        if (
+            generation.source_name != "binance-public"
+            or generation.continuity != "new"
+            or generation.predecessor_identity is not None
+            or generation.ended_at is not None
+            or evidence.endpoint
+            not in {
+                BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time",
+                BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo",
+            }
+            or hashlib.sha256(evidence.raw_payload).hexdigest() != evidence.payload_sha256
+        ):
+            raise ValueError(
+                "Binance safety evidence does not match an allowed source or run generation"
+            )
+        if isinstance(evidence, BinanceServerTimeEvidenceV1):
+            if evidence.endpoint != BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time":
+                raise ValueError("server-time evidence endpoint is invalid")
+            event_time = evidence.server_time
+            stream = "server-time"
+        else:
+            configuration = self._seed.active_epoch.configuration
+            if (
+                evidence.endpoint != BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo"
+                or evidence.symbol != configuration.symbol
+                or evidence.base_asset != configuration.base_asset
+                or evidence.quote_asset != configuration.quote_asset
+            ):
+                raise ValueError("exchangeInfo evidence does not match the run symbol and assets")
+            event_time = evidence.received_at
+            stream = "exchange-info"
+        if evidence.identity == "" or evidence.received_at.value > committed_at.value:
+            raise ValueError("Binance safety evidence has invalid identity or future receive time")
+        payload = _safety_source_event_payload(
+            evidence,
+            profile_identity=self._engineering_profile.profile_identity,
+            run_identity=self._engineering_run_identity.identity,
+            generation_identity=generation.source_identity,
+        )
+        event = CanonicalEvent.create(
+            schema="binance-safety-source-evidence/v1",
+            source=EventSource(system="binance-public", stream=stream),
+            source_event_key=evidence.identity,
+            source_sequence=0,
+            event_time=event_time,
+            received_time=evidence.received_at,
+            correlation_id=f"run:{self._engineering_run_identity.identity}",
+            causation_id=None,
+            payload=payload,
+        )
+        item = RuntimeIngressItem(
+            schema_version="runtime-ingress-item/v4",
+            kind=IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE,
+            event=event,
+            market_data_generation=generation,
+            safety_source_evidence=evidence,
+        )
+        return self.admit_transport_observation(item, committed_at=committed_at)
+
     def admit_transport_observation(
         self,
         item: RuntimeIngressItem,
         *,
         committed_at: DomainTime,
     ) -> IngressAdmissionReceipt:
+        if item.kind in {
+            IngressItemKind.MARKET_EVENT,
+            IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE,
+        }:
+            generation = item.market_data_generation
+            assert generation is not None
+            if self._engineering_run_identity is None:
+                raise ValueError("market-data ingress requires an Engineering Paper run identity")
+            if (
+                generation.source_identity
+                != self._engineering_run_identity.market_data_generation_identity
+            ):
+                raise ValueError("market-data generation identity does not match the run identity")
+            if (
+                generation.predecessor_identity is not None
+                or generation.continuity != "new"
+                or generation.ended_at is not None
+            ):
+                raise ValueError(
+                    "market-data reconnect or gap requires persisted predecessor closure evidence"
+                )
+        if item.kind is IngressItemKind.MARKET_EVENT and isinstance(
+            item.market_event, DepthDerivedBBOObservation
+        ):
+            if self._engineering_profile is None:
+                raise ValueError("depth-derived BBO requires an Engineering Paper profile")
+            _validate_depth_bbo_ingress(
+                item,
+                expected_policy_identity=self._engineering_profile.market_data_policy_identity,
+            )
+        if item.kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE:
+            evidence = item.safety_source_evidence
+            generation = item.market_data_generation
+            profile = self._engineering_profile
+            run_identity = self._engineering_run_identity
+            safety_policy = self._engineering_safety_source_policy
+            if (
+                evidence is None
+                or generation is None
+                or profile is None
+                or run_identity is None
+                or safety_policy is None
+            ):
+                raise ValueError("Binance safety evidence requires a bound Engineering Paper run")
+            if (
+                evidence.policy_identity != safety_policy.identity
+                or hashlib.sha256(evidence.raw_payload).hexdigest() != evidence.payload_sha256
+                or evidence.identity != item.event.source_event_key
+                or generation.source_name != "binance-public"
+                or item.event.payload
+                != _safety_source_event_payload(
+                    evidence,
+                    profile_identity=profile.profile_identity,
+                    run_identity=run_identity.identity,
+                    generation_identity=generation.source_identity,
+                )
+            ):
+                raise ValueError(
+                    "Binance safety event payload does not match typed run-bound evidence"
+                )
+            if isinstance(evidence, BinanceServerTimeEvidenceV1):
+                expected_endpoint = BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time"
+            else:
+                configuration = self._seed.active_epoch.configuration
+                expected_endpoint = BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo"
+                if (
+                    evidence.symbol != configuration.symbol
+                    or evidence.base_asset != configuration.base_asset
+                    or evidence.quote_asset != configuration.quote_asset
+                ):
+                    raise ValueError(
+                        "exchangeInfo evidence does not match the run symbol and assets"
+                    )
+            if evidence.endpoint != expected_endpoint:
+                raise ValueError(
+                    "Binance safety evidence endpoint does not match its evidence type"
+                )
         item_json = _json(_encode_ingress_item(item))
         connection = self._connect()
         try:
@@ -2243,6 +7357,42 @@ class SQLiteModeIsolatedRuntime:
                     admitted=False,
                     duplicate=True,
                     ingress_sequence=int(existing[0]),
+                    item_id=item.item_id,
+                    committed_at=committed_at,
+                    backpressure=snapshot,
+                )
+            existing_source = connection.execute(
+                """
+                SELECT ingress_sequence, item_id
+                FROM runtime_ingress
+                WHERE source_system = ? AND source_stream = ?
+                  AND source_generation_identity = ? AND source_event_key = ?
+                """,
+                (
+                    item.event.source.system,
+                    item.event.source.stream,
+                    item.source_generation_identity,
+                    item.event.source_event_key,
+                ),
+            ).fetchone()
+            if existing_source is not None:
+                if str(existing_source[1]) != item.item_id:
+                    raise ValueError(
+                        "runtime source event identity conflicts with previously admitted content"
+                    )
+                snapshot = self._backpressure_snapshot(
+                    connection,
+                    candidate_bytes=0,
+                    candidate_received_at=item.event.received_time,
+                    candidate_event_time=item.event.event_time,
+                    committed_at=committed_at,
+                )
+                connection.commit()
+                return IngressAdmissionReceipt(
+                    schema_version="runtime-ingress-admission-receipt/v1",
+                    admitted=False,
+                    duplicate=True,
+                    ingress_sequence=int(existing_source[0]),
                     item_id=item.item_id,
                     committed_at=committed_at,
                     backpressure=snapshot,
@@ -2271,18 +7421,21 @@ class SQLiteModeIsolatedRuntime:
             cursor = connection.execute(
                 """
                 INSERT INTO runtime_ingress (
-                    item_id, source_system, source_stream, source_event_key,
-                    admitted_at, item_json, item_bytes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    item_id, source_system, source_stream,
+                    source_generation_identity, source_event_key,
+                    admitted_at, item_json, item_bytes, backpressure_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item.item_id,
                     item.event.source.system,
                     item.event.source.stream,
+                    item.source_generation_identity,
                     item.event.source_event_key,
                     committed_at.identity_payload(),
                     item_json,
                     len(item_json.encode("utf-8")),
+                    _json(_encode_backpressure_snapshot(snapshot)),
                 ),
             )
             connection.commit()
@@ -2326,6 +7479,122 @@ class SQLiteModeIsolatedRuntime:
                 return None
             ingress_sequence = int(row[0])
             item = _decode_ingress_item(json.loads(row[1]))
+            if item.kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE:
+                evidence = item.safety_source_evidence
+                generation = item.market_data_generation
+                profile = self._engineering_profile
+                run_identity = self._engineering_run_identity
+                safety_policy = self._engineering_safety_source_policy
+                if (
+                    evidence is None
+                    or generation is None
+                    or profile is None
+                    or run_identity is None
+                    or safety_policy is None
+                ):
+                    raise ValueError("Binance safety evidence has no bound Engineering Paper run")
+                if (
+                    evidence.policy_identity != safety_policy.identity
+                    or generation.source_identity != run_identity.market_data_generation_identity
+                    or generation.source_name != "binance-public"
+                    or generation.continuity != "new"
+                    or generation.predecessor_identity is not None
+                    or generation.ended_at is not None
+                    or hashlib.sha256(evidence.raw_payload).hexdigest() != evidence.payload_sha256
+                    or evidence.identity != item.event.source_event_key
+                    or item.event.payload
+                    != _safety_source_event_payload(
+                        evidence,
+                        profile_identity=profile.profile_identity,
+                        run_identity=run_identity.identity,
+                        generation_identity=generation.source_identity,
+                    )
+                ):
+                    raise ValueError(
+                        "Binance safety evidence does not match the persisted run binding"
+                    )
+            if item.kind is IngressItemKind.MARKET_EVENT and isinstance(
+                item.market_event, DepthDerivedBBOObservation
+            ):
+                profile = self._engineering_profile
+                if profile is None:
+                    raise ValueError("depth-derived BBO requires an Engineering Paper profile")
+                _validate_depth_bbo_ingress(
+                    item,
+                    expected_policy_identity=profile.market_data_policy_identity,
+                )
+            if item.kind is IngressItemKind.ALLOCATION_COMMITMENT:
+                context = self._engineering_run_context
+                journal = self._allocation_journal
+                if context is None or journal is None:
+                    raise ValueError("allocation commitment requires an Engineering Paper context")
+                expected_payload = {
+                    "run_context_identity": context.identity,
+                    "allocation_id": context.allocation_id,
+                    "allocation_source_identity": context.allocation_source_identity,
+                    "initial_base_holdings": context.initial_base_holdings.to_payload(),
+                    "initial_quote_holdings": context.initial_quote_holdings.to_payload(),
+                }
+                if (
+                    item.event.source.system != "operator"
+                    or item.event.source.stream != "allocation-admission"
+                    or item.event.source_event_key != context.allocation_source_identity
+                    or item.event.payload != expected_payload
+                ):
+                    raise ValueError(
+                        "allocation commitment does not match the admitted run context"
+                    )
+                basis = self._seed.inventory_basis
+                if (
+                    not basis.authoritative
+                    or basis.base_asset != context.base_asset
+                    or basis.quantity != context.initial_base_holdings
+                    or basis.reconciled_at is None
+                    or basis.reconciled_at.value > item.event.event_time.value
+                ):
+                    raise ValueError(
+                        "allocation base holdings differ from authoritative inventory basis"
+                    )
+                if journal._projection(connection).processing_position != 0:
+                    raise ValueError("Engineering Paper allocation is already committed")
+                if self._engineering_execution_policy is not None:
+                    snapshot_store = EngineeringPaperSnapshotStore(
+                        connection,
+                        profile=self._engineering_profile,
+                        run_context=context,
+                        run_identity=self._engineering_run_identity,
+                        market_data_generation_identity=(
+                            self._engineering_run_identity.market_data_generation_identity
+                        ),
+                        execution_policy=self._engineering_execution_policy,
+                    )
+                    if snapshot_store.load() is not None:
+                        raise ValueError(
+                            "Engineering Paper snapshot exists before allocation commitment"
+                        )
+                    snapshot_store.save(snapshot_store.create_engine().snapshot())
+                assets = {
+                    asset: ExactDecimal.parse(
+                        format(quantity.decimal, "f"), kind="native_asset_quantity"
+                    )
+                    for asset, quantity in (
+                        (context.base_asset, context.initial_base_holdings),
+                        (context.quote_asset, context.initial_quote_holdings),
+                    )
+                    if quantity.decimal > 0
+                }
+                if assets:
+                    batch = allocation_funding_batch(
+                        run_id=context.run_id,
+                        allocation_id=context.allocation_id,
+                        grid_plan_epoch_id=self._seed.active_epoch.epoch_id,
+                        source_event_id=item.event.event_id,
+                        event_time=item.event.event_time,
+                        processing_position=1,
+                        assets=assets,
+                        inventory_assets=frozenset({context.base_asset}),
+                    )
+                    journal.append_in_transaction(connection, batch)
             prior = self._projection(connection)
             entry = apply_ingress_item(
                 seed=self._seed,
@@ -2335,6 +7604,230 @@ class SQLiteModeIsolatedRuntime:
                 committed_at=committed_at,
                 runtime_phase=runtime_phase,
                 dispatch_interlock_active=dispatch_interlock_active,
+            )
+            if (
+                item.kind is IngressItemKind.COMMAND_ACKNOWLEDGEMENT
+                and item.command_observation is not None
+                and item.command_observation.acknowledgement is CommandAcknowledgement.ACCEPTED
+                and self._engineering_execution_policy is not None
+            ):
+                entry = self._persist_paper_accepted_order(
+                    connection,
+                    prior=prior,
+                    entry=entry,
+                    item=item,
+                    ingress_sequence=ingress_sequence,
+                    committed_at=committed_at,
+                )
+            if (
+                self._seed.environment == "ENGINEERING_PAPER"
+                and prior.paper_initial_risk_baseline is None
+                and isinstance(item.market_event, DepthDerivedBBOObservation)
+            ):
+                try:
+                    baseline = self._build_initial_paper_risk_baseline(
+                        connection,
+                        item=item,
+                        ingress_sequence=ingress_sequence,
+                        processing_sequence=entry.processing_sequence,
+                        committed_at=committed_at,
+                    )
+                except PaperInitialRiskBaselineRefusal as refusal:
+                    entry = self._record_initial_paper_risk_baseline_refusal(
+                        prior=prior,
+                        entry=entry,
+                        item=item,
+                        ingress_sequence=ingress_sequence,
+                        committed_at=committed_at,
+                        refusal=refusal,
+                    )
+                    baseline = None
+                if baseline is not None:
+                    projection = replace(
+                        entry.projection,
+                        paper_initial_risk_baseline=baseline,
+                        replay_fingerprint=content_identity(
+                            "mode-isolated-runtime-history/v2",
+                            {
+                                "prior_fingerprint": prior.fingerprint,
+                                "processing_sequence": entry.processing_sequence,
+                                "ingress_sequence": ingress_sequence,
+                                "item_id": item.item_id,
+                                "paper_initial_risk_baseline_identity": baseline.identity,
+                                "runtime_phase": entry.projection.runtime_phase.value,
+                                "dispatch_interlock_active": entry.projection.dispatch_interlock_active,
+                            },
+                        ),
+                    )
+                    transition_payload = {
+                        "kind": "paper-initial-risk-baseline/v1",
+                        "baseline_identity": baseline.identity,
+                        "source_fingerprint": baseline.source_fingerprint,
+                        "baseline": _encode_paper_risk_baseline(baseline),
+                    }
+                    transition_fingerprint = content_identity(
+                        "paper-initial-risk-baseline-transition/v1", transition_payload
+                    )
+                    projection = replace(
+                        projection,
+                        last_transition_fingerprint=transition_fingerprint,
+                        replay_fingerprint=content_identity(
+                            "mode-isolated-runtime-history/v2",
+                            {
+                                "prior_fingerprint": prior.fingerprint,
+                                "processing_sequence": entry.processing_sequence,
+                                "ingress_sequence": ingress_sequence,
+                                "item_id": item.item_id,
+                                "paper_initial_risk_baseline_identity": baseline.identity,
+                                "transition_fingerprint": transition_fingerprint,
+                                "runtime_phase": entry.projection.runtime_phase.value,
+                                "dispatch_interlock_active": entry.projection.dispatch_interlock_active,
+                            },
+                        ),
+                    )
+                    journal_fingerprint = content_identity(
+                        "mode-isolated-runtime-journal-entry/v1",
+                        {
+                            "prior_fingerprint": prior.fingerprint,
+                            "processing_sequence": entry.processing_sequence,
+                            "ingress_sequence": entry.ingress_sequence,
+                            "item": entry.item,
+                            "projection_fingerprint": projection.fingerprint,
+                            "committed_at": committed_at,
+                        },
+                    )
+                    entry = replace(
+                        entry,
+                        transition_payload=transition_payload,
+                        transition_fingerprint=transition_fingerprint,
+                        projection=projection,
+                        fingerprint=journal_fingerprint,
+                    )
+            fill_refusal: str | None = None
+            if (
+                self._engineering_profile is not None
+                and self._engineering_execution_policy is not None
+                and item.kind is IngressItemKind.MARKET_EVENT
+                and (
+                    item.aggregate_trade_observation is not None
+                    or isinstance(item.market_event, MarketAggregateTrade)
+                )
+            ):
+                entry_before_fill = entry
+                connection.execute("SAVEPOINT paper_fill_effects")
+                try:
+                    entry = self._persist_paper_aggregate_trade_fill(
+                        connection,
+                        prior=prior,
+                        entry=entry,
+                        item=item,
+                        ingress_sequence=ingress_sequence,
+                    )
+                    connection.execute("RELEASE paper_fill_effects")
+                except ValueError as exc:
+                    # Unsupported or malformed fill shapes must not strand
+                    # ingress or leave partial accounting: discard every
+                    # effect of this event and freeze durably instead.
+                    connection.execute("ROLLBACK TO paper_fill_effects")
+                    connection.execute("RELEASE paper_fill_effects")
+                    fill_refusal = str(exc) or type(exc).__name__
+                    refusal_facts = {
+                        "reason_code": fill_refusal,
+                        "source_event_id": item.event.event_id,
+                        "source_generation_identity": item.source_generation_identity,
+                        "processing_sequence": entry_before_fill.processing_sequence,
+                        "ingress_sequence": ingress_sequence,
+                    }
+                    entry = self._finalize_paper_order_decision_entry(
+                        entry_before_fill,
+                        prior_fingerprint=prior.fingerprint,
+                        transition_payload={
+                            "kind": "paper-fill-refusal/v1",
+                            "profile_kind": "ENGINEERING_PAPER",
+                            "evidence_authority": "NON_QUALIFYING",
+                            "source_event_id": item.event.event_id,
+                            "source_generation_identity": item.source_generation_identity,
+                            "refusal_reason": fill_refusal,
+                            "refusal_identity": content_identity(
+                                "engineering-paper-fill-refusal/v1", refusal_facts
+                            ),
+                            "command_ids": [],
+                        },
+                        changed_commands=(),
+                        safety_posture=SafetyPosture.FROZEN,
+                        dispatch_interlock_active=True,
+                        paper_safety_runtime_state=entry_before_fill.projection.paper_safety_runtime_state,
+                    )
+            if (
+                self._seed.environment == "ENGINEERING_PAPER"
+                and fill_refusal is None
+                and item.kind
+                in {
+                    IngressItemKind.MARKET_EVENT,
+                    IngressItemKind.COMMAND_ACKNOWLEDGEMENT,
+                    IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE,
+                }
+            ):
+                entry = self._record_paper_canonical_order_decision(
+                    connection,
+                    prior=prior,
+                    entry=entry,
+                    item=item,
+                    ingress_sequence=ingress_sequence,
+                    committed_at=committed_at,
+                )
+            adaptation_refusal = self._admit_paper_adaptation_for_kline(
+                connection,
+                item=item,
+                active_epoch=entry.projection.engineering_paper_active_epoch,
+                committed_at=committed_at,
+            )
+            if adaptation_refusal is not None:
+                entry = self._finalize_paper_order_decision_entry(
+                    entry,
+                    prior_fingerprint=prior.fingerprint,
+                    transition_payload={
+                        "kind": "paper-adaptation-refusal/v1",
+                        "profile_kind": "ENGINEERING_PAPER",
+                        "evidence_authority": "NON_QUALIFYING",
+                        "source_event_id": item.event.event_id,
+                        "source_generation_identity": item.source_generation_identity,
+                        "refusal_reason": adaptation_refusal,
+                        "prior_transition": entry.transition_payload,
+                        "command_ids": [command.command_id for command in entry.changed_commands],
+                    },
+                    changed_commands=entry.changed_commands,
+                    safety_posture=SafetyPosture.FROZEN,
+                    dispatch_interlock_active=True,
+                    paper_safety_runtime_state=entry.projection.paper_safety_runtime_state,
+                )
+            transition_state = entry.projection.paper_epoch_transition_state
+            transition_market_recheck = (
+                fill_refusal is None
+                and transition_state is not None
+                and transition_state.phase is not TransitionPhase.ACTIVE
+                and item.kind is IngressItemKind.MARKET_EVENT
+                and item.aggregate_trade_observation is not None
+            )
+            if self._seed.environment == "ENGINEERING_PAPER" and (
+                item.kind is IngressItemKind.ADAPTATION_OBSERVATION or transition_market_recheck
+            ):
+                entry = self._process_paper_epoch_transition(
+                    connection,
+                    prior=prior,
+                    entry=entry,
+                    item=item,
+                    ingress_sequence=ingress_sequence,
+                    committed_at=committed_at,
+                )
+            existing_command_ids = {command.command_id for command in prior.command_states}
+            self._reject_unprovenanced_engineering_placements(
+                tuple(
+                    command.intent
+                    for command in entry.changed_commands
+                    if command.command_id not in existing_command_ids
+                ),
+                active_epoch_id=entry.projection.active_epoch_id,
             )
             if crash_after is RuntimeCrashBoundary.CONSEQUENCE_COMPUTED:
                 raise RuntimeError(f"injected crash after {crash_after.value}")
@@ -2434,9 +7927,31 @@ class SQLiteModeIsolatedRuntime:
                 """,
                 (CommandLifecycle.DISPATCH_READY.value,),
             ).fetchall()
+            if self._engineering_profile is not None:
+                self._reject_unprovenanced_engineering_placements(
+                    tuple(_decode_intent(json.loads(candidate[1])) for candidate in candidate_rows),
+                    active_epoch_id=projection.active_epoch_id,
+                )
             row = None
             for candidate in candidate_rows:
                 candidate_intent = _decode_intent(json.loads(candidate[1]))
+                transition_state = projection.paper_epoch_transition_state
+                if (
+                    transition_state is not None
+                    and transition_state.phase is not TransitionPhase.ACTIVE
+                ):
+                    online = candidate_intent.online_order_intent
+                    if (
+                        candidate_intent.active_epoch_id != projection.active_epoch_id
+                        or candidate_intent.side != "SELL"
+                        or online is None
+                        or online.side != "SELL"
+                        or online.role != "paired_sell"
+                        or online.paired_obligation_id is None
+                        or online.origin_order_id is None
+                        or online.inventory_lot_id is None
+                    ):
+                        continue
                 if projection.operator_paused and candidate_intent.side == "BUY":
                     # Pause blocks new exposure-increasing buys but still lets
                     # inventory-reducing paired rung sells complete.
@@ -2448,6 +7963,7 @@ class SQLiteModeIsolatedRuntime:
                 return None
             command_id = str(row[0])
             intent = _decode_intent(json.loads(row[1]))
+            self._require_engineering_paper_dispatch(adapter, intent)
             attempt_number = int(row[2]) + 1
             current = next(
                 command for command in projection.command_states if command.command_id == command_id
@@ -2506,6 +8022,11 @@ class SQLiteModeIsolatedRuntime:
                     operator_paused=projection.operator_paused,
                     operator_emergency_latched=projection.operator_emergency_latched,
                     operator_stop_disposition=projection.operator_stop_disposition,
+                    paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
+                    engineering_paper_active_epoch=projection.engineering_paper_active_epoch,
+                    engineering_paper_proposed_epoch=projection.engineering_paper_proposed_epoch,
+                    paper_safety_runtime_state=projection.paper_safety_runtime_state,
+                    paper_epoch_transition_state=projection.paper_epoch_transition_state,
                     replay_fingerprint=content_identity(
                         "mode-isolated-runtime-history/v1",
                         {
@@ -2520,6 +8041,7 @@ class SQLiteModeIsolatedRuntime:
             connection.commit()
         finally:
             connection.close()
+
         if crash_after is RuntimeCrashBoundary.DISPATCH_ATTEMPTED:
             raise RuntimeError(f"injected crash after {crash_after.value}")
         result = adapter.dispatch(
@@ -2577,6 +8099,11 @@ class SQLiteModeIsolatedRuntime:
                         operator_paused=projection.operator_paused,
                         operator_emergency_latched=projection.operator_emergency_latched,
                         operator_stop_disposition=projection.operator_stop_disposition,
+                        paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
+                        engineering_paper_active_epoch=projection.engineering_paper_active_epoch,
+                        engineering_paper_proposed_epoch=projection.engineering_paper_proposed_epoch,
+                        paper_safety_runtime_state=projection.paper_safety_runtime_state,
+                        paper_epoch_transition_state=projection.paper_epoch_transition_state,
                         replay_fingerprint=content_identity(
                             "mode-isolated-runtime-history/v1",
                             {
@@ -2591,6 +8118,633 @@ class SQLiteModeIsolatedRuntime:
                 connection.commit()
             return None
         return result.ingress_item
+
+    def _require_engineering_paper_dispatch(
+        self,
+        adapter: ModeAdapter,
+        intent: ManagedCommandIntent,
+    ) -> None:
+        if self._engineering_profile is None:
+            return
+        if intent.schema_version != "runtime-command-intent/v2":
+            raise ValueError("Engineering Paper dispatch requires exact v2 order provenance")
+        from gridlab.runtime.paper import PaperModeAdapter
+
+        policy = self._engineering_execution_policy
+        if (
+            policy is None
+            or not isinstance(adapter, PaperModeAdapter)
+            or adapter.execution_policy_identity != policy.identity
+            or self._engineering_profile.simulator_identity != policy.identity
+        ):
+            raise ValueError("Engineering Paper dispatch requires its bound local simulator policy")
+        # The adapter returns only deterministic exact acknowledgement terms.
+        # Economic effects are applied later by process_next in the same
+        # transaction as the runtime journal and processed-ingress marker.
+
+    def _persist_paper_accepted_order(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        prior: RuntimeProjection,
+        entry: RuntimeJournalEntry,
+        item: RuntimeIngressItem,
+        ingress_sequence: int,
+        committed_at: DomainTime,
+    ) -> RuntimeJournalEntry:
+        """Persist one exact Engineering Paper acknowledgement atomically."""
+        from gridlab.runtime.paper import (
+            PaperExecutionState,
+            PaperOrderRequest,
+        )
+        from gridlab.runtime.paper_acceptance import accept_exact_paper_order
+        from gridlab.runtime.paper_transaction import build_paper_accepted_order_transaction
+
+        profile = self._engineering_profile
+        context = self._engineering_run_context
+        run_identity = self._engineering_run_identity
+        policy = self._engineering_execution_policy
+        allocation_journal = self._allocation_journal
+        observation = item.command_observation
+        if (
+            profile is None
+            or context is None
+            or run_identity is None
+            or policy is None
+            or allocation_journal is None
+            or observation is None
+        ):
+            raise ValueError("accepted Paper acknowledgement has no complete run binding")
+        command_state = next(
+            (
+                command
+                for command in prior.command_states
+                if command.command_id == observation.command_id
+            ),
+            None,
+        )
+        if command_state is None:
+            raise ValueError("accepted Paper acknowledgement references no persisted command")
+        active_epoch = prior.engineering_paper_active_epoch
+        if active_epoch is None or active_epoch.epoch_id != prior.active_epoch_id:
+            raise ValueError("accepted Paper acknowledgement has no durable active epoch")
+        command = command_state.intent
+        intent = command.online_order_intent
+        if (
+            command.schema_version != "runtime-command-intent/v2"
+            or command.environment != "ENGINEERING_PAPER"
+            or intent is None
+            or command_state.lifecycle
+            not in {
+                CommandLifecycle.DISPATCHING,
+                CommandLifecycle.OUTCOME_UNKNOWN,
+            }
+            or observation.managed_order_id != command.managed_order_id
+            or observation.venue_order_state is not VenueOrderState.OPEN
+            or observation.attempt_number != command_state.dispatch_attempts
+            or intent.grid_plan_epoch_id != active_epoch.epoch_id
+            or command.price is None
+        ):
+            raise ValueError(
+                "accepted Paper acknowledgement requires a persisted dispatch attempt "
+                f"and exact terms (found {command_state.lifecycle.value})"
+            )
+        venue_rules = active_epoch.venue_rules
+        if (
+            command.quantity.decimal < venue_rules.minimum_quantity.decimal
+            or command.quantity.decimal * command.price.decimal
+            < venue_rules.minimum_notional.decimal
+        ):
+            raise ValueError("accepted Paper order is below the active epoch venue minimum")
+
+        snapshot_store = EngineeringPaperSnapshotStore(
+            connection,
+            profile=profile,
+            run_context=context,
+            run_identity=run_identity,
+            market_data_generation_identity=run_identity.market_data_generation_identity,
+            execution_policy=policy,
+        )
+        prior_snapshot = snapshot_store.load()
+        if prior_snapshot is None:
+            raise PaperSnapshotStoreError("accepted Paper order requires a durable prior snapshot")
+        simulator = snapshot_store.restore_engine(prior_snapshot)
+        submitted = simulator.submit(
+            PaperOrderRequest(
+                schema_version="paper-order-request/v1",
+                order_id=command.managed_order_id,
+                symbol=context.symbol,
+                side=command.side,
+                quantity=command.quantity.decimal,
+                limit_price=command.price.decimal,
+                submitted_at=observation.observed_at,
+                queue_ahead=policy.queue_ahead,
+                strategy_intent_id=command.strategy_intent_id,
+                epoch_id=intent.grid_plan_epoch_id,
+                rung_id=intent.rung_id,
+                paired_rung_id=intent.paired_rung_id,
+            )
+        )
+        if (
+            submitted.schema_version != "paper-order-record/v2"
+            or submitted.state is not PaperExecutionState.ACKNOWLEDGED
+            or submitted.accepted_order_id != observation.venue_order_id
+            or submitted.accepted_price is None
+            or submitted.accepted_quantity is None
+        ):
+            raise ValueError(
+                "Paper acknowledgement does not match deterministic simulated acceptance"
+            )
+        accepted = accept_exact_paper_order(
+            command=command,
+            observation=observation,
+            accepted_price=ExactDecimal.parse(str(submitted.accepted_price), kind="price"),
+            accepted_base_quantity=ExactDecimal.parse(
+                str(submitted.accepted_quantity), kind="base_quantity"
+            ),
+        )
+        allocation = allocation_journal._projection(connection)
+        if (
+            allocation.run_id != context.run_id
+            or allocation.allocation_id != context.allocation_id
+            or not allocation.last_invariants.passed
+        ):
+            raise ValueError("accepted Paper order requires the valid run-bound allocation")
+        transaction = build_paper_accepted_order_transaction(
+            command=command,
+            accepted=accepted,
+            profile=profile,
+            policy=policy,
+            allocation=allocation,
+            snapshot=simulator.snapshot(),
+            processing_position=allocation.processing_position + 1,
+            venue_minimum_quantity=ExactDecimal.parse(
+                format(venue_rules.minimum_quantity.decimal, "f"),
+                kind="native_asset_quantity",
+            ),
+        )
+        integrity = simulator.check_integrity()
+        # Some canonical replacements produce both a managed-order batch and
+        # a replacement binding. Each batch advances the allocation sequence.
+        batches = []
+        next_position = allocation.processing_position + 1
+        for batch in transaction.allocation_batches:
+            postings = tuple(
+                replace(posting, processing_position=next_position) for posting in batch.postings
+            )
+            batches.append(replace(batch, processing_position=next_position, postings=postings))
+            next_position += 1
+        transaction = replace(
+            transaction,
+            allocation_batches=tuple(batches),
+            transaction_id=content_identity(
+                "engineering-paper-accepted-order-transaction/v1",
+                {
+                    "accepted_terms_id": transaction.accepted_terms_id,
+                    "policy_identity": transaction.policy_identity,
+                    "snapshot": transaction.snapshot,
+                    "allocation_batches": tuple(batches),
+                },
+            ),
+        )
+        snapshot_identity = snapshot_store.save(transaction.snapshot)
+        if snapshot_identity != integrity.snapshot_identity:
+            raise ValueError("persisted Paper snapshot identity differs from simulator integrity")
+        for batch in transaction.allocation_batches:
+            allocation_journal.append_in_transaction(connection, batch)
+
+        transition_payload = {
+            "kind": "paper-accepted-order-transaction/v1",
+            "transaction_id": transaction.transaction_id,
+            "accepted_terms_id": accepted.accepted_terms_id,
+            "snapshot_identity": snapshot_identity,
+            "allocation_batch_ids": [batch.batch_id for batch in transaction.allocation_batches],
+        }
+        transition_fingerprint = content_identity(
+            "paper-accepted-order-transaction-transition/v1", transition_payload
+        )
+        projection = replace(
+            entry.projection,
+            last_transition_fingerprint=transition_fingerprint,
+            replay_fingerprint=content_identity(
+                "mode-isolated-runtime-history/v2",
+                {
+                    "prior_fingerprint": prior.fingerprint,
+                    "processing_sequence": entry.processing_sequence,
+                    "ingress_sequence": ingress_sequence,
+                    "item_id": item.item_id,
+                    "paper_accepted_order_transaction_id": transaction.transaction_id,
+                    "transition_fingerprint": transition_fingerprint,
+                    "runtime_phase": entry.projection.runtime_phase.value,
+                    "dispatch_interlock_active": entry.projection.dispatch_interlock_active,
+                },
+            ),
+        )
+        journal_fingerprint = content_identity(
+            "mode-isolated-runtime-journal-entry/v1",
+            {
+                "prior_fingerprint": prior.fingerprint,
+                "processing_sequence": entry.processing_sequence,
+                "ingress_sequence": entry.ingress_sequence,
+                "item": entry.item,
+                "projection_fingerprint": projection.fingerprint,
+                "committed_at": committed_at,
+            },
+        )
+        return replace(
+            entry,
+            transition_payload=transition_payload,
+            transition_fingerprint=transition_fingerprint,
+            projection=projection,
+            fingerprint=journal_fingerprint,
+        )
+
+    def _persist_paper_aggregate_trade_fill(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        prior: RuntimeProjection,
+        entry: RuntimeJournalEntry,
+        item: RuntimeIngressItem,
+        ingress_sequence: int,
+    ) -> RuntimeJournalEntry:
+        """Apply one REST-observed Paper market event and its full fill atomically."""
+        from gridlab.runtime.paper import PaperEvidenceKind, PaperExecutionState
+        from gridlab.runtime.paper_acceptance import accept_exact_paper_order
+        from gridlab.runtime.paper_fill_economics import paper_fill_batch
+        from gridlab.runtime.paper_reservations import build_paper_order_reservation_batch
+        from gridlab.runtime.paper_snapshot_codec import encode_snapshot
+        from gridlab.accounting.allocation import ManagedOrderState, apply_posting_batch
+
+        profile = self._engineering_profile
+        context = self._engineering_run_context
+        run_identity = self._engineering_run_identity
+        policy = self._engineering_execution_policy
+        allocation_journal = self._allocation_journal
+        market = item.aggregate_trade_observation
+        if (
+            profile is None
+            or context is None
+            or run_identity is None
+            or policy is None
+            or allocation_journal is None
+            or market is None
+        ):
+            raise ValueError("Engineering Paper aggregate fill has no complete run binding")
+        if not isinstance(item.market_event, MarketAggregateTrade):
+            raise ValueError("REST aggregate observation is not bound to a typed aggregate trade")
+        if (
+            item.market_data_generation != market.generation
+            or item.market_event != market.observation.aggregate_trade
+            or market.policy_identity != profile.market_data_policy_identity
+            or market.generation.source_identity != run_identity.market_data_generation_identity
+            or market.generation.source_name != "binance-public"
+            or market.generation.continuity != "new"
+            or market.generation.predecessor_identity is not None
+            or market.generation.ended_at is not None
+            or item.event != binance_aggregate_trade_event(market)
+        ):
+            raise ValueError("Paper aggregate-trade ingress differs from its bound source identity")
+        _validate_aggregate_trade_rest_observation(market.observation)
+
+        snapshot_store = EngineeringPaperSnapshotStore(
+            connection,
+            profile=profile,
+            run_context=context,
+            run_identity=run_identity,
+            market_data_generation_identity=run_identity.market_data_generation_identity,
+            execution_policy=policy,
+        )
+        prior_snapshot = snapshot_store.load()
+        if prior_snapshot is None:
+            raise PaperSnapshotStoreError("Paper market event requires a durable prior snapshot")
+        prior_snapshot_identity = json.loads(encode_snapshot(prior_snapshot))["identity"]
+
+        # The current codec decodes str-backed enums as their string value.
+        # Reconstitute only known enum values before identity-based simulator
+        # invariants run; codec identity is unchanged because these enums
+        # serialize to their exact underlying strings.
+        def restore_reference(reference):
+            return replace(
+                reference,
+                kind=(
+                    reference.kind
+                    if isinstance(reference.kind, PaperEvidenceKind)
+                    else PaperEvidenceKind(reference.kind)
+                ),
+            )
+
+        typed_state = replace(
+            prior_snapshot.state,
+            orders=tuple(
+                replace(
+                    order,
+                    state=(
+                        order.state
+                        if isinstance(order.state, PaperExecutionState)
+                        else PaperExecutionState(order.state)
+                    ),
+                    acknowledgements=tuple(
+                        restore_reference(ref) for ref in order.acknowledgements
+                    ),
+                    fills=tuple(restore_reference(ref) for ref in order.fills),
+                )
+                for order in prior_snapshot.state.orders
+            ),
+            fills=tuple(
+                replace(
+                    fill,
+                    state=(
+                        fill.state
+                        if isinstance(fill.state, PaperExecutionState)
+                        else PaperExecutionState(fill.state)
+                    ),
+                    evidence=tuple(restore_reference(ref) for ref in fill.evidence),
+                )
+                for fill in prior_snapshot.state.fills
+            ),
+        )
+        typed_snapshot = replace(prior_snapshot, state=typed_state)
+        if json.loads(encode_snapshot(typed_snapshot))["identity"] != prior_snapshot_identity:
+            raise PaperSnapshotStoreError("typed Paper snapshot differs from its stored identity")
+        simulator = snapshot_store.restore_engine(typed_snapshot)
+        if simulator.check_integrity().snapshot_identity != prior_snapshot_identity:
+            raise PaperSnapshotStoreError(
+                "prior Paper simulator integrity differs from its snapshot"
+            )
+
+        # A partial or multi-order event is rejected before the snapshot or
+        # allocation writer is touched. Ticket 117 currently supports only one
+        # full fill reaction at a time; no partial economic effect is admitted.
+        fills = simulator.process_market_event(market)
+        if len(fills) > 1:
+            raise ValueError("multiple_paper_fills_per_aggregate_event_are_not_supported")
+
+        allocation = allocation_journal._projection(connection)
+        if (
+            allocation.run_id != context.run_id
+            or allocation.allocation_id != context.allocation_id
+            or not allocation.last_invariants.passed
+        ):
+            raise ValueError("Paper aggregate fill requires the valid run-bound allocation")
+
+        allocation_batches = []
+        accepted_terms_ids = []
+        canonical_fill_ids = []
+        follow_on_order_ids: list[str] = []
+        changed_commands = []
+        if fills:
+            fill = fills[0]
+            command_state = next(
+                (
+                    command
+                    for command in prior.command_states
+                    if command.managed_order_id == fill.order_id
+                ),
+                None,
+            )
+            if (
+                command_state is None
+                or command_state.intent.schema_version != "runtime-command-intent/v2"
+                or command_state.lifecycle
+                not in {CommandLifecycle.CONFIRMED_ACCEPTED, CommandLifecycle.RESOLVED_ACCEPTED}
+                or command_state.venue_order_state is not VenueOrderState.OPEN
+                or command_state.venue_order_id is None
+                or command_state.last_event_id is None
+            ):
+                raise ValueError("Paper fill has no exact durably accepted runtime command")
+            paper_order = next(
+                (
+                    order
+                    for order in typed_snapshot.state.orders
+                    if order.order_id == command_state.managed_order_id
+                ),
+                None,
+            )
+            if (
+                paper_order is None
+                or paper_order.state is not PaperExecutionState.ACKNOWLEDGED
+                or paper_order.accepted_order_id != command_state.venue_order_id
+                or paper_order.accepted_price is None
+                or paper_order.accepted_quantity is None
+            ):
+                raise ValueError("Paper fill snapshot differs from the accepted runtime order")
+
+            ack_rows = connection.execute(
+                "SELECT item_json, transition_json FROM runtime_journal "
+                "WHERE item_json LIKE ? ORDER BY processing_sequence DESC",
+                (f"%{command_state.intent.command_id}%",),
+            ).fetchall()
+            accepted = None
+            for item_json, transition_json in ack_rows:
+                acknowledged_item = _decode_ingress_item(json.loads(item_json))
+                acknowledgement = acknowledged_item.command_observation
+                if (
+                    acknowledged_item.kind is not IngressItemKind.COMMAND_ACKNOWLEDGEMENT
+                    or acknowledgement is None
+                    or acknowledgement.command_id != command_state.intent.command_id
+                    or acknowledged_item.event.event_id != command_state.last_event_id
+                ):
+                    continue
+                if (
+                    acknowledgement.acknowledgement is not CommandAcknowledgement.ACCEPTED
+                    or acknowledgement.venue_order_id != command_state.venue_order_id
+                    or acknowledgement.venue_order_state is not VenueOrderState.OPEN
+                    or transition_json is None
+                ):
+                    raise ValueError("Paper accepted-order journal evidence is inconsistent")
+                transition = json.loads(transition_json)
+                candidate = accept_exact_paper_order(
+                    command=command_state.intent,
+                    observation=acknowledgement,
+                    accepted_price=ExactDecimal.parse(
+                        format(paper_order.accepted_price, "f"), kind="price"
+                    ),
+                    accepted_base_quantity=ExactDecimal.parse(
+                        format(paper_order.accepted_quantity, "f"), kind="base_quantity"
+                    ),
+                )
+                if (
+                    transition.get("kind") != "paper-accepted-order-transaction/v1"
+                    or transition.get("accepted_terms_id") != candidate.accepted_terms_id
+                ):
+                    raise ValueError("Paper accepted terms differ from the durable acknowledgement")
+                accepted = candidate
+                break
+            if accepted is None:
+                raise ValueError(
+                    "Paper fill cannot find its durable accepted-order acknowledgement"
+                )
+
+            batch = paper_fill_batch(
+                fill=fill,
+                accepted=accepted,
+                command=command_state.intent,
+                profile=profile,
+                policy=policy,
+                allocation=allocation,
+                market=market,
+                expected_generation_identity=run_identity.market_data_generation_identity,
+                prior_snapshot=typed_snapshot,
+                prior_snapshot_identity=prior_snapshot_identity,
+                processing_position=allocation.processing_position + 1,
+            )
+            preview = apply_posting_batch(allocation, batch)
+            prior_order_ids = {order.order_id for order in allocation.managed_orders}
+            newly_created_orders = tuple(
+                order for order in preview.managed_orders if order.order_id not in prior_order_ids
+            )
+            if len(newly_created_orders) > 1:
+                raise ValueError("multiple_canonical_follow_on_orders_per_fill_are_not_supported")
+            if newly_created_orders:
+                follow_on_order = newly_created_orders[0]
+                if follow_on_order.state is not ManagedOrderState.ACTIVE:
+                    raise ValueError("canonical follow-on order is not active")
+                # Safety and capital evaluation require every effective managed
+                # order to carry its one-to-one reservation, and the ledger has
+                # no unwind for the order the fill batch creates. The reservation
+                # therefore commits atomically with the fill; dispatch remains
+                # gated by the canonical fill decision.
+                reservation = build_paper_order_reservation_batch(
+                    run_id=context.run_id,
+                    allocation_id=context.allocation_id,
+                    epoch_id=follow_on_order.grid_plan_epoch_id,
+                    source_event_id=batch.source_event_id,
+                    event_time=batch.event_time,
+                    processing_position=batch.processing_position,
+                    order_id=follow_on_order.order_id,
+                    reservation_id=content_identity(
+                        "engineering-paper-order-reservation/v1",
+                        {"paper_venue_order_id": follow_on_order.order_id},
+                    ),
+                    side=follow_on_order.side,
+                    base_asset=follow_on_order.base_asset,
+                    quote_asset=follow_on_order.quote_asset,
+                    requested_base_quantity=ExactDecimal.parse(
+                        format(follow_on_order.requested_base_quantity, "f"),
+                        kind="native_asset_quantity",
+                    ),
+                    fixed_quote_principal=ExactDecimal.parse(
+                        format(follow_on_order.fixed_quote_principal, "f"),
+                        kind="native_asset_quantity",
+                    ),
+                    fee_asset=policy.fee_asset,
+                    fee_rate=ExactDecimal.parse(format(policy.fee_rate, "f"), kind="rate"),
+                    lot_id=follow_on_order.lot_id,
+                    origin_epoch_id=follow_on_order.grid_plan_epoch_id,
+                )
+                batch = replace(batch, postings=(*batch.postings, *reservation.postings))
+                follow_on_order_ids.append(follow_on_order.order_id)
+            # Validate the combined fill and follow-on reservation before SQLite
+            # records either economic effect. Insufficient backing fails closed.
+            apply_posting_batch(allocation, batch)
+            allocation_journal.append_in_transaction(connection, batch)
+            updated_allocation = allocation_journal._projection(connection)
+            if not updated_allocation.last_invariants.passed:
+                raise ValueError("Paper fill allocation posting failed canonical invariants")
+            allocation_batches.append(batch.batch_id)
+            accepted_terms_ids.append(accepted.accepted_terms_id)
+            if batch.fill_evidence is None:
+                raise ValueError("Paper fill posting omitted its canonical fill identity")
+            canonical_fill_ids.append(batch.fill_evidence.fill_id)
+            changed_commands.append(
+                replace(
+                    command_state,
+                    venue_order_state=VenueOrderState.FILLED,
+                    last_reason="paper_full_fill_processed",
+                    last_event_id=item.event.event_id,
+                )
+            )
+
+        simulator_integrity = simulator.check_integrity()
+        snapshot_identity = snapshot_store.save(simulator.snapshot())
+        if snapshot_identity != simulator_integrity.snapshot_identity:
+            raise ValueError("persisted Paper snapshot differs from simulator integrity")
+
+        transition_payload = {
+            "kind": "paper-fill-transaction/v1" if fills else "paper-market-observation/v1",
+            "source_event_id": item.event.event_id,
+            "aggregate_trade_identity": market.observation.aggregate_trade.normalized_content_identity,
+            "market_data_generation_identity": market.generation.source_identity,
+            "market_data_policy_identity": market.policy_identity,
+            "snapshot_identity": snapshot_identity,
+            "fill_ids": [fill.fill_id for fill in fills],
+            "allocation_fill_ids": canonical_fill_ids,
+            "accepted_terms_ids": accepted_terms_ids,
+            "allocation_batch_ids": allocation_batches,
+            "follow_on_order_ids": follow_on_order_ids,
+        }
+        transition_fingerprint = content_identity(
+            "paper-fill-transaction-transition/v1", transition_payload
+        )
+        command_states = entry.projection.command_states
+        for updated in changed_commands:
+            command_states = _replace_command(command_states, updated.command_id, updated)
+        projection = replace(
+            entry.projection,
+            command_states=command_states,
+            last_transition_fingerprint=transition_fingerprint,
+            replay_fingerprint=content_identity(
+                "mode-isolated-runtime-history/v2",
+                {
+                    "prior_fingerprint": prior.fingerprint,
+                    "processing_sequence": entry.processing_sequence,
+                    "ingress_sequence": ingress_sequence,
+                    "item_id": item.item_id,
+                    "paper_fill_transition_fingerprint": transition_fingerprint,
+                    "runtime_phase": entry.projection.runtime_phase.value,
+                    "dispatch_interlock_active": entry.projection.dispatch_interlock_active,
+                },
+            ),
+        )
+        journal_fingerprint = content_identity(
+            "mode-isolated-runtime-journal-entry/v1",
+            {
+                "prior_fingerprint": prior.fingerprint,
+                "processing_sequence": entry.processing_sequence,
+                "ingress_sequence": entry.ingress_sequence,
+                "item": entry.item,
+                "transition_fingerprint": transition_fingerprint,
+                "projection_fingerprint": projection.fingerprint,
+                "committed_at": entry.committed_at,
+            },
+        )
+        return replace(
+            entry,
+            transition_payload=transition_payload,
+            transition_fingerprint=transition_fingerprint,
+            changed_commands=tuple(changed_commands),
+            projection=projection,
+            fingerprint=journal_fingerprint,
+        )
+
+    def _reject_unprovenanced_engineering_placements(
+        self,
+        intents: tuple[ManagedCommandIntent, ...],
+        *,
+        active_epoch_id: str,
+    ) -> None:
+        if self._engineering_profile is None:
+            return
+        for intent in intents:
+            if intent.command_kind not in {
+                CommandIntentKind.BOOTSTRAP_BUY,
+                CommandIntentKind.PLACE_RUNG_ORDER,
+            }:
+                continue
+            online = intent.online_order_intent
+            if (
+                intent.command_kind is CommandIntentKind.BOOTSTRAP_BUY
+                or intent.schema_version != "runtime-command-intent/v2"
+                or online is None
+                or self._engineering_run_context is None
+                or online.run_context_identity != self._engineering_run_context.identity
+                or online.grid_plan_epoch_id != active_epoch_id
+            ):
+                raise ValueError(
+                    "Engineering Paper placement requires a validated exact canonical "
+                    "online order intent bound to the active run and epoch"
+                )
 
     def recover(self, *, recovered_at: DomainTime) -> RuntimeProjection:
         connection = self._connect()
@@ -2651,6 +8805,11 @@ class SQLiteModeIsolatedRuntime:
                         operator_paused=projection.operator_paused,
                         operator_emergency_latched=projection.operator_emergency_latched,
                         operator_stop_disposition=projection.operator_stop_disposition,
+                        paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
+                        engineering_paper_active_epoch=projection.engineering_paper_active_epoch,
+                        engineering_paper_proposed_epoch=projection.engineering_paper_proposed_epoch,
+                        paper_safety_runtime_state=projection.paper_safety_runtime_state,
+                        paper_epoch_transition_state=projection.paper_epoch_transition_state,
                         replay_fingerprint=content_identity(
                             "mode-isolated-runtime-history/v1",
                             {
@@ -2671,6 +8830,34 @@ class SQLiteModeIsolatedRuntime:
             )
             if entry is None:
                 break
+        if (
+            self._engineering_execution_policy is not None
+            and self._allocation_journal is not None
+            and self._allocation_journal.projection().processing_position > 0
+        ):
+            with self._connect() as connection:
+                snapshot_table = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'engineering_paper_snapshots'"
+                ).fetchone()
+                if snapshot_table is None:
+                    raise PaperSnapshotStoreError(
+                        "committed Engineering Paper allocation has no stored snapshot"
+                    )
+                snapshot_store = EngineeringPaperSnapshotStore(
+                    connection,
+                    profile=self._engineering_profile,
+                    run_context=self._engineering_run_context,
+                    run_identity=self._engineering_run_identity,
+                    market_data_generation_identity=(
+                        self._engineering_run_identity.market_data_generation_identity
+                    ),
+                    execution_policy=self._engineering_execution_policy,
+                )
+                if snapshot_store.load() is None:
+                    raise PaperSnapshotStoreError(
+                        "committed Engineering Paper allocation has no stored snapshot"
+                    )
         projection = self.projection()
         final = RuntimeProjection(
             schema_version=projection.schema_version,
@@ -2694,6 +8881,11 @@ class SQLiteModeIsolatedRuntime:
             operator_paused=projection.operator_paused,
             operator_emergency_latched=projection.operator_emergency_latched,
             operator_stop_disposition=projection.operator_stop_disposition,
+            paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
+            engineering_paper_active_epoch=projection.engineering_paper_active_epoch,
+            engineering_paper_proposed_epoch=projection.engineering_paper_proposed_epoch,
+            paper_safety_runtime_state=projection.paper_safety_runtime_state,
+            paper_epoch_transition_state=projection.paper_epoch_transition_state,
             replay_fingerprint=content_identity(
                 "mode-isolated-runtime-history/v1",
                 {
@@ -2714,6 +8906,8 @@ class SQLiteModeIsolatedRuntime:
                 (_json(_encode_projection(final)), final.fingerprint),
             )
             connection.commit()
+        if self._allocation_journal is not None:
+            self._allocation_journal.rebuild_projection()
         return final
 
     def reconciliation_case(

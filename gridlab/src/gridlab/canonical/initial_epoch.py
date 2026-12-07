@@ -731,6 +731,7 @@ def derive_initial_epoch(
     venue_rules: VenueRuleEvidence,
     bootstrap_evidence: BootstrapEvidence,
     admission_context: PlanAdmissionContext | None = None,
+    initial_roles: tuple[str, ...] = ("BUY", "SELL"),
 ) -> InitialEpochActivation:
     # Import locally to keep canonical package initialization independent from
     # the legacy execution package's convenience exports.
@@ -739,6 +740,13 @@ def derive_initial_epoch(
 
     if activation_price.kind != "price" or activation_price.decimal <= 0:
         raise ValueError("activation price must be a positive exact price")
+    if (
+        not isinstance(initial_roles, tuple)
+        or not initial_roles
+        or any(role not in {"BUY", "SELL"} for role in initial_roles)
+        or len(initial_roles) != len(set(initial_roles))
+    ):
+        raise ValueError("initial order roles must be a unique explicit BUY/SELL tuple")
     context = admission_context or PlanAdmissionContext.initial()
     post_only_retry_policy = PostOnlyRetryPolicy.accepted()
     rule_fee_contract = RuleFeeContract(
@@ -1146,7 +1154,8 @@ def derive_initial_epoch(
         venue_rules=venue_rules,
         plan=plan,
     )
-    bootstrap_complete = (
+    bootstrap_required = "SELL" in initial_roles
+    bootstrap_complete = not bootstrap_required or (
         bootstrap_evidence.complete
         and bootstrap_evidence.net_base_confirmed.decimal
         >= bootstrap_obligation.net_base_required.decimal
@@ -1155,7 +1164,9 @@ def derive_initial_epoch(
         "bootstrap_inventory_complete",
         (ActivationGateOutcome.PASSED if bootstrap_complete else ActivationGateOutcome.BLOCKED),
         (
-            "required_backing_inventory_confirmed"
+            "no_initial_sell_orders_require_bootstrap_inventory"
+            if not bootstrap_required
+            else "required_backing_inventory_confirmed"
             if bootstrap_complete
             else "required_backing_inventory_not_confirmed"
         ),

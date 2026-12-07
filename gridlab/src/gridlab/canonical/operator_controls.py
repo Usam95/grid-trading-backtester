@@ -187,6 +187,8 @@ class OperatorControlFacts:
     golden_replay_cases: tuple[GoldenReplayCase, ...]
 
     def __post_init__(self) -> None:
+        if type(self.safety) is not SafetyEvaluation:
+            raise TypeError("formal operator controls require a formal SafetyEvaluation")
         object.__setattr__(self, "managed_obligations", tuple(self.managed_obligations))
         object.__setattr__(self, "late_fill_ids", tuple(sorted(self.late_fill_ids)))
         object.__setattr__(self, "disposal_waves", tuple(self.disposal_waves))

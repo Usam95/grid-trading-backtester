@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from gridlab.canonical.events import DomainTime, EventSource
 from gridlab.runtime import (
@@ -21,9 +21,22 @@ class FakeMarketSource:
         return list(self._events)
 
 
-def _event(seq: int, kind: str, payload: dict[str, object], *, update_id: int | None = None, first_update_id: int | None = None) -> dict[str, object]:
+def _event(
+    seq: int,
+    kind: str,
+    payload: dict[str, object],
+    *,
+    update_id: int | None = None,
+    first_update_id: int | None = None,
+) -> dict[str, object]:
+    schema_version = {
+        "TRADE": "market-trade/v1",
+        "AGGREGATE_TRADE": "market-aggregate-trade/v1",
+        "BBO": "market-bbo/v1",
+        "DEPTH_DIFF": "market-depth-diff/v1",
+    }[kind]
     raw = {
-        "schema_version": "market-trade/v1" if kind == "TRADE" else "market-bbo/v1" if kind == "BBO" else "market-depth-diff/v1",
+        "schema_version": schema_version,
         "kind": kind,
         "source_event_key": f"{kind.lower()}-{seq}",
         "source_sequence": seq,
@@ -62,11 +75,55 @@ def test_normalization_and_generation_metadata():
     assert generation.source_identity == "sha256:gen-1"
 
 
+def test_aggregate_and_raw_trade_sequences_remain_stream_scoped() -> None:
+    aggregate = _event(
+        101,
+        "AGGREGATE_TRADE",
+        {
+            "aggregate_id": 101,
+            "first_trade_id": 300,
+            "last_trade_id": 303,
+            "price": "0.00100",
+            "quantity": "2.00",
+            "buyer_is_maker": True,
+            "is_best_match": True,
+        },
+    )
+    raw_trade = _event(
+        17,
+        "TRADE",
+        {"price": "0.00100", "quantity": "1.00", "side": "BUY"},
+    )
+    engine = MarketDataCaptureEngine(
+        policy=MarketCapturePolicy(
+            schema_version="market-capture-policy/v1",
+            max_incidents=2,
+            max_depth_ring=2,
+            max_queue_age_seconds=10,
+            max_disk_growth_bytes=10000,
+        )
+    )
+
+    result = engine.capture(
+        source=FakeMarketSource([aggregate, raw_trade]),
+        source_name="binance-public",
+        endpoint="wss://example",
+        subscriptions=("btceur@aggTrade", "btceur@trade"),
+        source_identity="sha256:aggregate-streams",
+        predecessor_identity=None,
+        started_at=DomainTime(datetime(2026, 8, 25, 7, 0, tzinfo=timezone.utc)),
+    )
+
+    assert [trade.aggregate_id for trade in result.snapshot.aggregate_trades] == [101]
+    assert [trade.source_sequence for trade in result.snapshot.trades] == [17]
+    assert not any(incident.kind == "OUT_OF_ORDER" for incident in result.incidents)
+
+
 def test_capture_rotation_and_anomalies_and_bbo_retention():
     source = FakeMarketSource([
         _event(1, "TRADE", {"price": 1, "quantity": 2, "side": "BUY"}),
         _event(2, "BBO", {"bid_price": 1, "bid_quantity": 2, "ask_price": 3, "ask_quantity": 4}),
-        _event(2, "TRADE", {"price": 5, "quantity": 6, "side": "SELL"}),
+        _event(1, "TRADE", {"price": 5, "quantity": 6, "side": "SELL"}),
         _event(3, "DEPTH_DIFF", {"bids": ((1, 2),), "asks": ((3, 4),)}, update_id=10, first_update_id=10),
         _event(4, "DEPTH_DIFF", {"bids": ((1, 2),), "asks": ((3, 4),)}, update_id=9, first_update_id=9),
     ])

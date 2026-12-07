@@ -83,6 +83,30 @@ def test_atomic_journal_batch_rolls_back_on_injected_crash(tmp_path) -> None:
     assert journal.replay() == (funding(),)
 
 
+def test_allocation_batch_joins_callers_sqlite_transaction(tmp_path) -> None:
+    path = tmp_path / "runtime.db"
+    journal = SQLiteAllocationJournal(path, RUN_ID, ALLOCATION_ID)
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE runtime_marker (value TEXT NOT NULL)")
+        connection.execute("BEGIN IMMEDIATE")
+        projected = journal.append_in_transaction(connection, funding())
+        connection.execute("INSERT INTO runtime_marker VALUES ('first')")
+        assert projected.processing_position == 1
+        connection.rollback()
+
+    assert journal.projection() == AllocationProjection.initial(RUN_ID, ALLOCATION_ID)
+    assert journal.replay() == ()
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT value FROM runtime_marker").fetchall() == []
+        connection.execute("BEGIN IMMEDIATE")
+        journal.append_in_transaction(connection, funding())
+        connection.execute("INSERT INTO runtime_marker VALUES ('committed')")
+        connection.commit()
+
+    assert journal.replay() == (funding(),)
+    assert journal.projection().processing_position == 1
+
+
 def test_exact_replay_projection_rebuild_and_fingerprint_are_deterministic(tmp_path) -> None:
     first = SQLiteAllocationJournal(tmp_path / "first.db", RUN_ID, ALLOCATION_ID)
     second = SQLiteAllocationJournal(tmp_path / "second.db", RUN_ID, ALLOCATION_ID)

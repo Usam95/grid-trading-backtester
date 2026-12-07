@@ -41,7 +41,10 @@ def venue_rules_from_exchange_info(
     symbol: str,
     source: EventSource,
     observed_at: DomainTime,
+    environment: str = "testnet",
 ) -> VenueRuleEvidence:
+    if environment not in {"production", "testnet"}:
+        raise TestnetDiscoveryError("venue-rule environment must be production or testnet")
     symbol_entry = _symbol_entry(exchange_info, symbol)
     filters = _require_sequence(symbol_entry, "filters")
     filter_map = _filters_by_type(filters)
@@ -130,7 +133,7 @@ def venue_rules_from_exchange_info(
             schema_version="venue-rules/v1",
             source=source,
             observed_at=observed_at,
-            environment="testnet",
+            environment=environment,
             tick_size=tick_size,
             step_size=step_size,
             minimum_price=minimum_price,

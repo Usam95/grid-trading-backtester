@@ -94,6 +94,8 @@ from gridlab.canonical.safety import (
     ClockEvidence,
     EvidenceClass,
     EvidenceCondition,
+    EngineeringPaperLocalExecutionEvidenceV1,
+    EngineeringPaperSafetyEvaluationV1,
     FreshnessEvidence,
     LifecycleFacts,
     LossFacts,
@@ -105,6 +107,7 @@ from gridlab.canonical.safety import (
     SymbolCondition,
     VenueConditionEvidence,
     evaluate_safety_posture,
+    evaluate_engineering_paper_safety_posture,
 )
 from gridlab.canonical.values import ExactDecimal
 
@@ -139,6 +142,8 @@ __all__ = [
     "EventSource",
     "EvidenceClass",
     "EvidenceCondition",
+    "EngineeringPaperLocalExecutionEvidenceV1",
+    "EngineeringPaperSafetyEvaluationV1",
     "EvidenceQuality",
     "ExactDecimal",
     "FakeTransitionRuntime",
@@ -191,6 +196,7 @@ __all__ = [
     "evaluate_epoch_transition",
     "evaluate_operator_controls",
     "evaluate_safety_posture",
+    "evaluate_engineering_paper_safety_posture",
     "InitialEpochActivation",
     "ParitySimulationSnapshot",
     "ParitySnapshots",

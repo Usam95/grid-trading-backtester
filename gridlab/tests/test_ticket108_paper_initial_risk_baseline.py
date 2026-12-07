@@ -1,0 +1,471 @@
+from __future__ import annotations
+
+import json
+import hashlib
+import sqlite3
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+import pytest
+
+from gridlab.canonical._identity import content_identity
+from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
+from gridlab.canonical.values import ExactDecimal
+from gridlab.runtime.engineering_profile import EngineeringPaperProfile
+from gridlab.runtime.isolated import (
+    RuntimeCrashBoundary,
+    SQLiteModeIsolatedRuntime,
+    _encode_ingress_item,
+    make_engineering_allocation_ingress_item,
+)
+from gridlab.runtime.market_data import MarketDataGeneration
+from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
+from gridlab.runtime.paper_safety_inputs import PaperLiquidationCostPolicyV1
+from gridlab.runtime.paper_store import PaperSnapshotStoreError
+from test_ticket21_online_runtime import (
+    depth_derived_bbo_item,
+    ingress_policy,
+    runtime_seed,
+)
+
+
+AT = DomainTime(datetime(2025, 1, 2, 8, 0, tzinfo=timezone.utc))
+MARKET_POLICY_ID = f"sha256:{'a' * 64}"
+GENERATION_ID = f"sha256:{'b' * 64}"
+
+
+def _generation() -> MarketDataGeneration:
+    return MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-public",
+        endpoint="wss://stream.binance.com:9443/ws",
+        subscriptions=("btceur@depth@100ms",),
+        source_identity=GENERATION_ID,
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=AT,
+        ended_at=None,
+    )
+
+
+def _cost_policy(*, fee_rate: str = "0.001") -> PaperLiquidationCostPolicyV1:
+    values = {
+        "fee_asset": "EUR",
+        "quote_fee_rate": ExactDecimal.parse(fee_rate, kind="rate"),
+        "price_impact_rate": ExactDecimal.parse("0.002", kind="rate"),
+    }
+    return PaperLiquidationCostPolicyV1(
+        schema_version="engineering-paper-liquidation-cost-policy/v1",
+        **values,
+        policy_identity=content_identity("engineering-paper-liquidation-cost-policy/v1", values),
+    )
+
+
+def _configured_runtime(path, *, maximum_age: timedelta = timedelta(seconds=4)):
+    seed = replace(runtime_seed(), environment="ENGINEERING_PAPER")
+    execution_policy = EngineeringPaperExecutionPolicy(
+        fee_rate=Decimal("0.001"),
+        fee_asset="EUR",
+        base_asset="BTC",
+        quote_asset="EUR",
+        participation_cap=Decimal("0.25"),
+        queue_ahead=Decimal("0"),
+        max_open_orders=10,
+        initial_roles=("BUY", "SELL"),
+    )
+    profile = EngineeringPaperProfile(
+        strategy_configuration_identity=seed.active_epoch.configuration.configuration_id,
+        source_identity=f"sha256:{'c' * 64}",
+        build_identity=f"sha256:{'d' * 64}",
+        release_identity=f"sha256:{'e' * 64}",
+        simulator_identity=execution_policy.identity,
+        market_data_policy_identity=MARKET_POLICY_ID,
+    )
+    from test_ticket21_online_runtime import engineering_run_context
+
+    context = engineering_run_context(profile, seed.run_id)
+    runtime = SQLiteModeIsolatedRuntime(
+        path,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+        engineering_profile=profile,
+        engineering_run_context=context,
+        engineering_execution_policy=execution_policy,
+        paper_liquidation_cost_policy=_cost_policy(),
+        paper_valuation_maximum_age=maximum_age,
+        market_data_generation_identity=GENERATION_ID,
+    )
+    return runtime, seed, profile, context, execution_policy
+
+
+def _commit_allocation(runtime, context) -> None:
+    item = make_engineering_allocation_ingress_item(
+        context=context,
+        event_time=AT,
+        received_time=DomainTime(AT.value + timedelta(milliseconds=100)),
+    )
+    receipt = runtime.admit_transport_observation(
+        item,
+        committed_at=DomainTime(AT.value + timedelta(milliseconds=200)),
+    )
+    assert receipt.admitted
+    entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(milliseconds=300)))
+    assert entry is not None
+    assert runtime.allocation_projection().processing_position > 0
+
+
+def _admit_depth(runtime, *, committed_at: DomainTime | None = None):
+    item = depth_derived_bbo_item(
+        generation=_generation(),
+        policy_identity=MARKET_POLICY_ID,
+    )
+    receipt = runtime.admit_transport_observation(
+        item,
+        committed_at=committed_at or DomainTime(AT.value + timedelta(seconds=1)),
+    )
+    assert receipt.admitted
+    return item, receipt
+
+
+def _depth_item_at(
+    *, event_time: DomainTime, received_time: DomainTime, source_sequence: int = 1002
+):
+    base = depth_derived_bbo_item(
+        generation=_generation(),
+        policy_identity=MARKET_POLICY_ID,
+    )
+    source_event_key = f"binance-depth-derived-bbo:BTCEUR:sha256:{'d' * 64}:{source_sequence}"
+    source_payload = json.dumps(
+        {
+            "e": "depthUpdate",
+            "E": int(event_time.value.timestamp() * 1000),
+            "s": "BTCEUR",
+            "U": source_sequence - 1,
+            "u": source_sequence,
+            "b": [["99.99", "0.7"]],
+            "a": [["100.01", "0.4"]],
+        },
+        separators=(",", ":"),
+    )
+    source_payload_identity = hashlib.sha256(source_payload.encode("utf-8")).hexdigest()
+    observation = replace(
+        base.market_event,
+        source_event_key=source_event_key,
+        source_sequence=source_sequence,
+        event_time=event_time,
+        received_time=received_time,
+        first_update_id=source_sequence - 1,
+        final_update_id=source_sequence,
+        source_payload_identity=source_payload_identity,
+    )
+    payload = {
+        **base.event.payload,
+        "symbol": observation.symbol,
+        "first_update_id": observation.first_update_id,
+        "final_update_id": observation.final_update_id,
+        "source_event_time": event_time.identity_payload(),
+        "source_received_time": received_time.identity_payload(),
+        "source_payload": source_payload,
+        "source_payload_sha256": source_payload_identity,
+        "source_payload_identity": source_payload_identity,
+    }
+    event = CanonicalEvent.create(
+        schema=base.event.schema,
+        source=EventSource(system="binance-public", stream="depth-derived-bbo"),
+        source_event_key=source_event_key,
+        source_sequence=source_sequence,
+        event_time=event_time,
+        received_time=received_time,
+        correlation_id=f"market:{source_event_key}",
+        causation_id=None,
+        payload=payload,
+    )
+    return replace(base, event=event, market_event=observation)
+
+
+def test_initial_risk_baseline_commits_once_with_source_provenance_and_survives_reopen(
+    tmp_path,
+) -> None:
+    path = tmp_path / "paper-risk-baseline.sqlite"
+    runtime, seed, profile, context, execution_policy = _configured_runtime(path)
+    _commit_allocation(runtime, context)
+    prior = runtime.projection()
+    item, _ = _admit_depth(runtime)
+
+    entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    assert entry is not None
+    baseline = runtime.projection().paper_initial_risk_baseline
+    assert baseline is not None
+    assert baseline.baselines.initial_equity == baseline.conservative_equity
+    assert baseline.baselines.risk_day_baseline == baseline.conservative_equity
+    assert baseline.baselines.run_high_water_mark == baseline.conservative_equity
+    assert not baseline.baselines.prior_daily_loss_latched
+    assert not baseline.baselines.prior_run_drawdown_latched
+    assert not baseline.baselines.guardrail_recovery_approved
+    assert not baseline.baselines.global_stop_latched
+    assert baseline.source_event_identity == item.event.event_id
+    assert baseline.depth_observation_identity == item.market_event.content_identity
+    assert baseline.allocation_fingerprint == runtime.allocation_projection().fingerprint
+    assert baseline.snapshot_identity
+    assert baseline.processing_sequence == entry.processing_sequence
+    assert baseline.risk_day_utc == "2025-01-02"
+    assert entry.transition_payload["baseline_identity"] == baseline.identity
+    assert entry.transition_payload["source_fingerprint"] == baseline.source_fingerprint
+    assert runtime.projection().runtime_phase is prior.runtime_phase
+
+    duplicate = runtime.admit_transport_observation(
+        item,
+        committed_at=DomainTime(AT.value + timedelta(seconds=3)),
+    )
+    assert duplicate.duplicate
+    reopened = SQLiteModeIsolatedRuntime(
+        path,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+        engineering_profile=profile,
+        engineering_run_context=context,
+        engineering_execution_policy=execution_policy,
+        paper_liquidation_cost_policy=_cost_policy(),
+        paper_valuation_maximum_age=timedelta(seconds=4),
+        market_data_generation_identity=GENERATION_ID,
+    )
+    recovered = reopened.recover(recovered_at=DomainTime(AT.value + timedelta(seconds=4)))
+    assert recovered.paper_initial_risk_baseline is not None
+    assert recovered.paper_initial_risk_baseline.identity == baseline.identity
+
+
+def test_initial_risk_baseline_rolls_back_with_projection_crash(tmp_path) -> None:
+    runtime, _, _, context, _ = _configured_runtime(tmp_path / "paper-risk-rollback.sqlite")
+    _commit_allocation(runtime, context)
+    prior = runtime.projection()
+    _admit_depth(runtime)
+
+    with pytest.raises(RuntimeError, match="injected crash"):
+        runtime.process_next(
+            committed_at=DomainTime(AT.value + timedelta(seconds=2)),
+            crash_after=RuntimeCrashBoundary.PROJECTION_UPDATED,
+        )
+
+    assert runtime.projection().paper_initial_risk_baseline is None
+    assert runtime.projection().processing_sequence == prior.processing_sequence
+    assert len(runtime.pending_ingress()) == 1
+    with sqlite3.connect(runtime._path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM runtime_journal").fetchone()[0] == 1
+
+    entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    assert entry is not None
+    assert runtime.projection().paper_initial_risk_baseline is not None
+
+
+def test_stale_depth_is_journaled_frozen_and_does_not_block_later_fresh_depth(tmp_path) -> None:
+    runtime, _, _, context, _ = _configured_runtime(
+        tmp_path / "paper-risk-stale.sqlite", maximum_age=timedelta(seconds=2)
+    )
+    _commit_allocation(runtime, context)
+    prior_allocation = runtime.allocation_projection()
+    stale_item, stale_receipt = _admit_depth(runtime)
+
+    stale_entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=8)))
+    assert stale_entry is not None
+    assert stale_entry.transition_payload["kind"] == "paper-initial-risk-baseline-refused/v1"
+    assert stale_entry.transition_payload["reason_code"] == "depth_observation_stale"
+    assert runtime.projection().paper_initial_risk_baseline is None
+    assert runtime.projection().runtime_phase.value == "FROZEN_READY"
+    assert runtime.projection().safety_posture.value == "FROZEN"
+    assert runtime.projection().dispatch_interlock_active
+    assert runtime.allocation_projection().fingerprint == prior_allocation.fingerprint
+    with sqlite3.connect(runtime._path) as connection:
+        (processed,) = connection.execute(
+            "SELECT processed FROM runtime_ingress WHERE ingress_sequence = ?",
+            (stale_receipt.ingress_sequence,),
+        ).fetchone()
+        (transition_json,) = connection.execute(
+            "SELECT transition_json FROM runtime_journal WHERE ingress_sequence = ?",
+            (stale_receipt.ingress_sequence,),
+        ).fetchone()
+    assert processed == 1
+    assert json.loads(transition_json)["source_event_identity"] == stale_item.event.event_id
+
+    fresh_item = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=7)),
+        received_time=DomainTime(AT.value + timedelta(seconds=7, milliseconds=100)),
+    )
+    receipt = runtime.admit_transport_observation(
+        fresh_item,
+        committed_at=DomainTime(AT.value + timedelta(seconds=7, milliseconds=200)),
+    )
+    assert receipt.admitted
+    fresh_entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=8)))
+    assert fresh_entry is not None
+    assert fresh_entry.transition_payload["kind"] == "paper-initial-risk-baseline/v1"
+    assert runtime.projection().paper_initial_risk_baseline is not None
+    assert runtime.projection().dispatch_interlock_active
+    assert runtime.pending_ingress() == ()
+
+
+def test_recovery_processes_stale_depth_refusal_then_fresh_baseline_in_fifo_order(tmp_path) -> None:
+    path = tmp_path / "paper-risk-stale-recovery.sqlite"
+    runtime, seed, profile, context, execution_policy = _configured_runtime(
+        path, maximum_age=timedelta(seconds=2)
+    )
+    _commit_allocation(runtime, context)
+    _, stale_receipt = _admit_depth(runtime)
+    fresh_item = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=7)),
+        received_time=DomainTime(AT.value + timedelta(seconds=7, milliseconds=100)),
+    )
+    fresh_receipt = runtime.admit_transport_observation(
+        fresh_item,
+        committed_at=DomainTime(AT.value + timedelta(seconds=7, milliseconds=200)),
+    )
+    assert fresh_receipt.admitted
+
+    reopened = SQLiteModeIsolatedRuntime(
+        path,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+        engineering_profile=profile,
+        engineering_run_context=context,
+        engineering_execution_policy=execution_policy,
+        paper_liquidation_cost_policy=_cost_policy(),
+        paper_valuation_maximum_age=timedelta(seconds=2),
+        market_data_generation_identity=GENERATION_ID,
+    )
+    recovered = reopened.recover(recovered_at=DomainTime(AT.value + timedelta(seconds=8)))
+    assert recovered.paper_initial_risk_baseline is not None
+    assert recovered.dispatch_interlock_active
+    assert recovered.runtime_phase.value == "FROZEN_READY"
+    assert reopened.pending_ingress() == ()
+    with sqlite3.connect(path) as connection:
+        transitions = connection.execute(
+            "SELECT ingress_sequence, transition_json FROM runtime_journal "
+            "WHERE ingress_sequence IN (?, ?) ORDER BY ingress_sequence",
+            (stale_receipt.ingress_sequence, fresh_receipt.ingress_sequence),
+        ).fetchall()
+    assert [row[0] for row in transitions] == [
+        stale_receipt.ingress_sequence,
+        fresh_receipt.ingress_sequence,
+    ]
+    assert json.loads(transitions[0][1])["reason_code"] == "depth_observation_stale"
+    assert json.loads(transitions[1][1])["kind"] == "paper-initial-risk-baseline/v1"
+
+
+def test_initial_risk_baseline_refuses_corrupt_snapshot_and_wrong_policy(tmp_path) -> None:
+    runtime, _, _, context, _ = _configured_runtime(tmp_path / "paper-risk-source.sqlite")
+    _commit_allocation(runtime, context)
+    good_item, _ = _admit_depth(runtime)
+    forged_payload = good_item.event.payload
+    forged_payload["market_data_policy_identity"] = f"sha256:{'f' * 64}"
+    forged_event = CanonicalEvent.create(
+        schema=good_item.event.schema,
+        source=good_item.event.source,
+        source_event_key=good_item.event.source_event_key,
+        source_sequence=good_item.event.source_sequence,
+        event_time=good_item.event.event_time,
+        received_time=good_item.event.received_time,
+        correlation_id=good_item.event.correlation_id,
+        causation_id=good_item.event.causation_id,
+        payload=forged_payload,
+    )
+    from dataclasses import replace as dataclass_replace
+
+    forged_item = dataclass_replace(good_item, event=forged_event)
+    with sqlite3.connect(runtime._path) as connection:
+        encoded = json.dumps(
+            _encode_ingress_item(forged_item),
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        connection.execute(
+            "UPDATE runtime_ingress SET item_id = ?, item_json = ? WHERE item_id = ?",
+            (forged_item.item_id, encoded, good_item.item_id),
+        )
+    with pytest.raises(ValueError, match="run-bound policy and source"):
+        runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    assert runtime.projection().paper_initial_risk_baseline is None
+
+    # A row-valid but corrupt snapshot still cannot seed an initial baseline.
+    runtime2, _, _, context2, _ = _configured_runtime(tmp_path / "paper-risk-snapshot.sqlite")
+    _commit_allocation(runtime2, context2)
+    _admit_depth(runtime2)
+    with sqlite3.connect(runtime2._path) as connection:
+        connection.execute(
+            "UPDATE engineering_paper_snapshots SET payload = '{}' WHERE run_id = ?",
+            (context2.run_id,),
+        )
+    with pytest.raises(PaperSnapshotStoreError):
+        runtime2.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    assert runtime2.projection().paper_initial_risk_baseline is None
+
+
+def test_initial_risk_baseline_projection_tampering_fails_on_reopen(tmp_path) -> None:
+    path = tmp_path / "paper-risk-projection-tamper.sqlite"
+    runtime, seed, profile, context, execution_policy = _configured_runtime(path)
+    _commit_allocation(runtime, context)
+    _admit_depth(runtime)
+    runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    with sqlite3.connect(path) as connection:
+        projection_json = connection.execute(
+            "SELECT projection_json FROM runtime_projection WHERE singleton = 1"
+        ).fetchone()[0]
+        payload = json.loads(projection_json)
+        payload["paper_initial_risk_baseline"]["conservative_equity"]["value"] = "1"
+        connection.execute(
+            "UPDATE runtime_projection SET projection_json = ? WHERE singleton = 1",
+            (json.dumps(payload, sort_keys=True, separators=(",", ":")),),
+        )
+
+    reopened = SQLiteModeIsolatedRuntime(
+        path,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+        engineering_profile=profile,
+        engineering_run_context=context,
+        engineering_execution_policy=execution_policy,
+        paper_liquidation_cost_policy=_cost_policy(),
+        paper_valuation_maximum_age=timedelta(seconds=4),
+        market_data_generation_identity=GENERATION_ID,
+    )
+    with pytest.raises(ValueError, match="initial, daily, and high-water"):
+        reopened.projection()
+
+
+def test_initial_risk_baseline_journal_transition_tampering_fails_on_reopen(tmp_path) -> None:
+    path = tmp_path / "paper-risk-journal-tamper.sqlite"
+    runtime, seed, profile, context, execution_policy = _configured_runtime(path)
+    _commit_allocation(runtime, context)
+    _admit_depth(runtime)
+    runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    baseline = runtime.projection().paper_initial_risk_baseline
+    assert baseline is not None
+    with sqlite3.connect(path) as connection:
+        transition_json = connection.execute(
+            "SELECT transition_json FROM runtime_journal WHERE processing_sequence = ?",
+            (baseline.processing_sequence,),
+        ).fetchone()[0]
+        transition = json.loads(transition_json)
+        transition["source_fingerprint"] = f"sha256:{'f' * 64}"
+        connection.execute(
+            "UPDATE runtime_journal SET transition_json = ? WHERE processing_sequence = ?",
+            (
+                json.dumps(transition, sort_keys=True, separators=(",", ":")),
+                baseline.processing_sequence,
+            ),
+        )
+
+    reopened = SQLiteModeIsolatedRuntime(
+        path,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+        engineering_profile=profile,
+        engineering_run_context=context,
+        engineering_execution_policy=execution_policy,
+        paper_liquidation_cost_policy=_cost_policy(),
+        paper_valuation_maximum_age=timedelta(seconds=4),
+        market_data_generation_identity=GENERATION_ID,
+    )
+    with pytest.raises(ValueError, match="journal transition identity"):
+        reopened.projection()

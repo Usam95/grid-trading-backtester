@@ -13,6 +13,7 @@ from gridlab.canonical.safety import (
     ClockEvidence,
     EvidenceClass,
     EvidenceCondition,
+    EngineeringPaperLocalExecutionEvidenceV1,
     FreshnessEvidence,
     LifecycleFacts,
     LossFacts,
@@ -25,6 +26,7 @@ from gridlab.canonical.safety import (
     SymbolCondition,
     VenueConditionEvidence,
     evaluate_safety_posture,
+    evaluate_engineering_paper_safety_posture,
 )
 from gridlab.canonical.values import ExactDecimal
 
@@ -151,6 +153,61 @@ def evaluate(**changes: object) -> SafetyEvaluation:
     }
     arguments.update(changes)
     return evaluate_safety_posture(**arguments)
+
+
+def paper_execution_evidence(
+    *,
+    freshness_condition: EvidenceCondition = EvidenceCondition.HEALTHY,
+    outcome_unknown_ids: tuple[str, ...] = (),
+    observed_at: DomainTime = NOW,
+    committed_at: DomainTime = NOW,
+    max_age: timedelta = timedelta(seconds=5),
+) -> EngineeringPaperLocalExecutionEvidenceV1:
+    return EngineeringPaperLocalExecutionEvidenceV1(
+        schema_version="engineering-paper-local-execution-evidence/v1",
+        run_context_fingerprint="sha256:" + "a" * 64,
+        profile_fingerprint="sha256:" + "b" * 64,
+        policy_fingerprint="sha256:" + "c" * 64,
+        allocation_fingerprint="sha256:" + "1" * 64,
+        allocation_processing_position=7,
+        runtime_journal_position=12,
+        paper_snapshot_fingerprint="sha256:" + "e" * 64,
+        accepted_order_ids=("sha256:" + "f" * 64,),
+        outcome_unknown_ids=outcome_unknown_ids,
+        market_policy_fingerprint="sha256:" + "1" * 64,
+        market_generation="sha256:" + "2" * 64,
+        observed_at=observed_at,
+        committed_at=committed_at,
+        max_age=max_age,
+        freshness=freshness_condition,
+    )
+
+
+def evaluate_paper_safety(**changes: object):
+    arguments = {
+        "decision_time": NOW,
+        "capital": capital(),
+        "loss": loss(),
+        "freshness": tuple(
+            freshness(
+                item,
+                condition=EvidenceCondition.MISSING
+                if item is EvidenceClass.PRIVATE_STREAM
+                else EvidenceCondition.HEALTHY,
+            )
+            for item in EvidenceClass
+        ),
+        "clock": clock(),
+        "lifecycle": lifecycle(),
+        "recovery": recovery(),
+        "range_condition": RangeCondition.IN_RANGE,
+        "recovery_obligations": (),
+        "venue": VenueConditionEvidence.trading(),
+        "prior_global_stop_latched": False,
+        "execution_evidence": paper_execution_evidence(),
+    }
+    arguments.update(changes)
+    return evaluate_engineering_paper_safety_posture(**arguments)
 
 
 @pytest.mark.parametrize(
@@ -596,3 +653,148 @@ def test_unhealthy_or_future_clock_observation_freezes() -> None:
 
     assert unhealthy.posture is SafetyPosture.FROZEN
     assert future.posture is SafetyPosture.FROZEN
+
+
+def test_engineering_paper_uses_local_execution_freshness_without_claiming_private_stream() -> None:
+    result = evaluate_paper_safety()
+
+    assert result.environment == "ENGINEERING_PAPER"
+    assert result.authority == "NON_QUALIFYING"
+    assert result.paper_posture is SafetyPosture.NORMAL
+    private_stream = next(
+        item
+        for item in result.paper_freshness
+        if item.evidence_class is EvidenceClass.PRIVATE_STREAM
+    )
+    assert private_stream.condition is EvidenceCondition.MISSING
+    assert not isinstance(result, SafetyEvaluation)
+    assert not hasattr(result, "safety_evaluation")
+    assert not hasattr(result, "posture")
+
+
+def test_engineering_paper_keeps_control_path_missing_without_freezing() -> None:
+    result = evaluate_paper_safety()
+
+    control_path = tuple(
+        item for item in result.paper_freshness if item.evidence_class is EvidenceClass.CONTROL_PATH
+    )
+    assert len(control_path) == 1
+    assert control_path[0].condition is EvidenceCondition.MISSING
+    assert result.paper_posture is SafetyPosture.NORMAL
+    assert result.authority == "NON_QUALIFYING"
+
+
+def test_formal_safety_freezes_when_control_path_is_missing() -> None:
+    missing_control = tuple(
+        freshness(
+            item,
+            condition=EvidenceCondition.MISSING
+            if item is EvidenceClass.CONTROL_PATH
+            else EvidenceCondition.HEALTHY,
+        )
+        for item in EvidenceClass
+    )
+
+    result = evaluate(freshness=missing_control)
+
+    assert result.posture is SafetyPosture.FROZEN
+    assert "authenticated_control_path_unavailable" in result.reason_codes
+
+
+def test_paper_safety_result_is_rejected_by_formal_decision_and_control_inputs() -> None:
+    from gridlab.canonical._identity import content_identity
+    from test_operator_controls import facts
+    from test_ticket108_online_decisions import _request
+    from test_ticket21_online_runtime import runtime_seed
+
+    result = evaluate_paper_safety()
+    seed = runtime_seed()
+    request = _request(seed, content_identity("ticket108-test-allocation/v1", "authority"))
+    with pytest.raises(TypeError, match="formal order decisions"):
+        replace(request, safety_evaluation=result)
+    with pytest.raises(TypeError, match="formal operator controls"):
+        facts(safety=result)
+
+
+@pytest.mark.parametrize(
+    "execution_evidence",
+    [
+        paper_execution_evidence(freshness_condition=EvidenceCondition.STALE),
+        paper_execution_evidence(outcome_unknown_ids=("sha256:" + "9" * 64,)),
+    ],
+)
+def test_engineering_paper_freezes_for_unhealthy_or_unknown_local_execution(
+    execution_evidence: EngineeringPaperLocalExecutionEvidenceV1,
+) -> None:
+    result = evaluate_paper_safety(execution_evidence=execution_evidence)
+
+    assert result.paper_posture is SafetyPosture.FROZEN
+    assert "paper_local_execution_state_unhealthy" in result.paper_reason_codes
+
+
+def test_engineering_paper_freezes_when_healthy_label_exceeds_max_age() -> None:
+    execution_evidence = paper_execution_evidence(
+        observed_at=DomainTime(NOW.value - timedelta(seconds=6)),
+        committed_at=DomainTime(NOW.value - timedelta(seconds=5)),
+        max_age=timedelta(seconds=5),
+    )
+
+    result = evaluate_paper_safety(execution_evidence=execution_evidence)
+
+    assert result.paper_posture is SafetyPosture.FROZEN
+    assert "paper_local_execution_state_unhealthy" in result.paper_reason_codes
+
+
+def test_engineering_paper_requires_matching_allocation_fingerprint() -> None:
+    with pytest.raises(ValueError, match="allocation does not match"):
+        evaluate_paper_safety(
+            execution_evidence=replace(
+                paper_execution_evidence(),
+                allocation_fingerprint="sha256:" + "d" * 64,
+            )
+        )
+
+
+def test_engineering_paper_rejects_non_missing_private_stream_claim() -> None:
+    with pytest.raises(ValueError, match="PRIVATE_STREAM=MISSING"):
+        evaluate_paper_safety(freshness=all_freshness())
+
+
+def test_paper_execution_evidence_requires_observation_before_commit() -> None:
+    with pytest.raises(ValueError, match="observation cannot follow its commit"):
+        paper_execution_evidence(
+            observed_at=NOW,
+            committed_at=DomainTime(NOW.value - timedelta(microseconds=1)),
+        )
+
+
+def test_paper_execution_evidence_requires_positive_maximum_age() -> None:
+    with pytest.raises(ValueError, match="maximum age must be positive"):
+        paper_execution_evidence(max_age=timedelta(0))
+
+
+def test_engineering_paper_rejects_commit_after_decision_time() -> None:
+    with pytest.raises(ValueError, match="commit cannot follow the decision"):
+        evaluate_paper_safety(
+            execution_evidence=paper_execution_evidence(
+                observed_at=NOW,
+                committed_at=DomainTime(NOW.value + timedelta(microseconds=1)),
+            )
+        )
+
+
+def test_formal_safety_still_freezes_when_private_stream_is_missing() -> None:
+    missing_private_stream = tuple(
+        freshness(
+            item,
+            condition=EvidenceCondition.MISSING
+            if item is EvidenceClass.PRIVATE_STREAM
+            else EvidenceCondition.HEALTHY,
+        )
+        for item in EvidenceClass
+    )
+
+    result = evaluate(freshness=missing_private_stream)
+
+    assert result.posture is SafetyPosture.FROZEN
+    assert "private_stream_continuity_unhealthy" in result.reason_codes

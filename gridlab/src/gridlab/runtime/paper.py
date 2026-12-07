@@ -34,6 +34,7 @@ class PaperEvidenceKind(str, Enum):
     BBO = "BBO"
     DEPTH_DIFF = "DEPTH_DIFF"
     TIMER = "TIMER"
+    ORDER_ACCEPTANCE = "ORDER_ACCEPTANCE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +48,10 @@ class PaperEvidenceReference:
     details: tuple[tuple[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
-        if self.schema_version != "paper-evidence-reference/v1":
+        if self.schema_version not in {
+            "paper-evidence-reference/v1",
+            "paper-evidence-reference/v2",
+        }:
             raise ValueError("invalid paper evidence reference schema")
         if not self.event_id or not self.source_event_key or self.source_sequence <= 0:
             raise ValueError("paper evidence references require source identity")
@@ -70,14 +74,36 @@ class PaperOrderRecord:
     acknowledgements: tuple[PaperEvidenceReference, ...] = ()
     fills: tuple[PaperEvidenceReference, ...] = ()
     refusal_reason: str | None = None
+    accepted_order_id: str | None = None
+    accepted_quantity: Decimal | None = None
+    accepted_price: Decimal | None = None
+    strategy_intent_id: str | None = None
+    epoch_id: str | None = None
+    rung_id: str | None = None
+    paired_rung_id: str | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version != "paper-order-record/v1":
+        if self.schema_version not in {"paper-order-record/v1", "paper-order-record/v2"}:
             raise ValueError("invalid paper order schema")
         if self.execution_mode != "PAPER_SIMULATED":
             raise ValueError("paper orders must be labelled as paper simulated")
         if not self.order_id or not self.symbol or self.side not in {"BUY", "SELL"}:
             raise ValueError("paper order requires identity and side")
+        if self.schema_version == "paper-order-record/v2" and (
+            self.accepted_order_id is None
+            or self.accepted_quantity != self.quantity
+            or self.accepted_price != self.limit_price
+            or not self.strategy_intent_id
+            or not self.strategy_intent_id.startswith("sha256:")
+            or not self.epoch_id
+            or not self.rung_id
+            or not self.paired_rung_id
+        ):
+            raise ValueError(
+                "accepted Paper orders require their exact accepted identity and terms"
+            )
+        if self.accepted_order_id is not None and not self.accepted_order_id.startswith("sha256:"):
+            raise ValueError("accepted Paper order identity must be a content identity")
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +172,10 @@ class PaperOrderRequest:
     can_submit_buy: bool = True
     can_submit_sell: bool = True
     regime_state: str = "NORMAL"
+    strategy_intent_id: str | None = None
+    epoch_id: str | None = None
+    rung_id: str | None = None
+    paired_rung_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != "paper-order-request/v1":
@@ -162,13 +192,44 @@ class PaperSimulationSnapshot:
     state: PaperSimulationState
     last_event_key: str | None = None
     last_source_sequence: int = 0
+    execution_profile: str = "PAPER_SIMULATED"
+    fee_rate: Decimal | None = None
+    fee_asset: str | None = None
+    base_asset: str | None = None
+    quote_asset: str | None = None
+    market_data_policy_identity: str | None = None
+    engineering_sequences_by_generation: tuple[tuple[str, int], ...] = ()
+    engineering_seen_aggregate_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.schema_version != "paper-simulation-snapshot/v1":
+        if self.schema_version not in {
+            "paper-simulation-snapshot/v1",
+            "paper-simulation-snapshot/v2",
+        }:
             raise ValueError("invalid paper simulation snapshot")
+        if self.schema_version == "paper-simulation-snapshot/v2" and (
+            self.execution_profile != "ENGINEERING_PAPER" or self.fee_rate is None
+        ):
+            raise ValueError("engineering Paper snapshots require their exact fee policy")
+
+
+@dataclass(frozen=True, slots=True)
+class PaperSimulationIntegrity:
+    """Validated in-process state identity and summary for Engineering Paper."""
+
+    schema_version: str
+    snapshot_identity: str
+    order_count: int
+    open_order_count: int
+    fill_count: int
+    base_holdings: Decimal
+    quote_holdings: Decimal
+    frozen: bool
 
 
 class PaperSimulationEngine:
+    """In-memory Paper simulator; AllocationProjection remains economic authority."""
+
     def __init__(
         self,
         *,
@@ -177,11 +238,59 @@ class PaperSimulationEngine:
         initial_quote: Decimal = Decimal("0"),
         state: PaperSimulationState | None = None,
         max_open_orders: int = 100,
+        execution_profile: str = "PAPER_SIMULATED",
+        fee_rate: Decimal | None = None,
+        fee_asset: str | None = None,
+        base_asset: str | None = None,
+        quote_asset: str | None = None,
+        market_data_policy_identity: str | None = None,
     ) -> None:
         if participation_cap <= 0:
             raise ValueError("participation cap must be positive")
         if max_open_orders <= 0:
             raise ValueError("max open orders must be positive")
+        if execution_profile not in {"PAPER_SIMULATED", "ENGINEERING_PAPER"}:
+            raise ValueError("unsupported Paper execution profile")
+        if execution_profile == "ENGINEERING_PAPER":
+            if (
+                fee_rate is None
+                or fee_asset is None
+                or not base_asset
+                or not quote_asset
+                or market_data_policy_identity is None
+            ):
+                raise ValueError(
+                    "ENGINEERING_PAPER requires explicit fee, asset, and market-data policy"
+                )
+            if not isinstance(fee_rate, Decimal):
+                raise ValueError("Paper fee rate must be an exact Decimal")
+            if not fee_rate.is_finite() or fee_rate < 0:
+                raise ValueError("Paper fee rate must be a finite non-negative decimal")
+            if base_asset == quote_asset or fee_asset not in {base_asset, quote_asset}:
+                raise ValueError("Paper fee asset must be the configured base or quote asset")
+            if not market_data_policy_identity.startswith("sha256:"):
+                raise ValueError("ENGINEERING_PAPER market-data policy must be a content identity")
+        elif any(
+            value is not None
+            for value in (fee_rate, fee_asset, base_asset, quote_asset, market_data_policy_identity)
+        ):
+            if fee_rate is None or fee_asset is None or not base_asset or not quote_asset:
+                raise ValueError("custom Paper fees require a complete fee and asset policy")
+            if not isinstance(fee_rate, Decimal):
+                raise ValueError("Paper fee rate must be an exact Decimal")
+            if (
+                not fee_rate.is_finite()
+                or fee_rate < 0
+                or base_asset == quote_asset
+                or fee_asset not in {base_asset, quote_asset}
+            ):
+                raise ValueError("invalid custom Paper fee and asset policy")
+        self.execution_profile = execution_profile
+        self.fee_rate = fee_rate
+        self.fee_asset = fee_asset
+        self.base_asset = base_asset
+        self.quote_asset = quote_asset
+        self.market_data_policy_identity = market_data_policy_identity
         self.participation_cap = participation_cap
         self.max_open_orders = max_open_orders
         self._state = state or PaperSimulationState(
@@ -192,9 +301,25 @@ class PaperSimulationEngine:
             base_holdings=initial_base,
             quote_holdings=initial_quote,
         )
+        if execution_profile == "ENGINEERING_PAPER" and any(
+            order.state is PaperExecutionState.PARTIALLY_FILLED
+            or (
+                order.state is PaperExecutionState.ACKNOWLEDGED
+                and (
+                    order.schema_version != "paper-order-record/v2"
+                    or order.accepted_order_id is None
+                )
+            )
+            for order in self._state.orders
+        ):
+            raise ValueError(
+                "ENGINEERING_PAPER cannot restore partial or unprovenanced open orders"
+            )
         self._last_source_sequence = 0
         self._gap_active = False
         self._seen_events: set[str] = set()
+        self._engineering_sequences_by_generation: dict[str, int] = {}
+        self._engineering_seen_aggregate_ids: set[str] = set()
 
     @property
     def state(self) -> PaperSimulationState:
@@ -202,15 +327,249 @@ class PaperSimulationEngine:
 
     def snapshot(self) -> PaperSimulationSnapshot:
         return PaperSimulationSnapshot(
-            schema_version="paper-simulation-snapshot/v1",
+            schema_version=(
+                "paper-simulation-snapshot/v2"
+                if self.execution_profile == "ENGINEERING_PAPER"
+                else "paper-simulation-snapshot/v1"
+            ),
             state=self._state,
             last_source_sequence=self._last_source_sequence,
+            execution_profile=self.execution_profile,
+            fee_rate=self.fee_rate,
+            fee_asset=self.fee_asset,
+            base_asset=self.base_asset,
+            quote_asset=self.quote_asset,
+            market_data_policy_identity=self.market_data_policy_identity,
+            engineering_sequences_by_generation=tuple(
+                sorted(self._engineering_sequences_by_generation.items())
+            ),
+            engineering_seen_aggregate_ids=tuple(sorted(self._engineering_seen_aggregate_ids)),
+        )
+
+    def check_integrity(self) -> PaperSimulationIntegrity:
+        """Validate actual ENGINEERING_PAPER state and identify its durable snapshot.
+
+        The snapshot identity uses the same canonical codec envelope as
+        ``EngineeringPaperSnapshotStore``. This check is deliberately local to
+        the simulator: it does not accept caller assertions about health.
+        """
+        if self.execution_profile != "ENGINEERING_PAPER":
+            raise ValueError("simulator integrity check requires ENGINEERING_PAPER")
+        state = self._state
+        snapshot = self.snapshot()
+        if (
+            state.schema_version != "paper-simulation-state/v1"
+            or not isinstance(state.frozen, bool)
+            or not _finite_nonnegative(state.queue_ahead)
+            or not _finite_nonnegative(state.liquidity_budget)
+            or not _finite_positive(state.participation_cap)
+            or state.participation_cap != self.participation_cap
+            or not _finite_nonnegative(state.base_holdings)
+            or not _finite_nonnegative(state.quote_holdings)
+        ):
+            raise ValueError(
+                "Engineering Paper simulator state violates its numeric or schema invariants"
+            )
+        if (
+            self.fee_rate is None
+            or not _finite_nonnegative(self.fee_rate)
+            or self.fee_asset not in {self.base_asset, self.quote_asset}
+            or not self.base_asset
+            or not self.quote_asset
+            or self.base_asset == self.quote_asset
+            or self.market_data_policy_identity is None
+            or not self.market_data_policy_identity.startswith("sha256:")
+        ):
+            raise ValueError("Engineering Paper simulator assumptions are incomplete")
+        if self._last_source_sequence != 0:
+            raise ValueError("Engineering Paper cannot use the legacy cross-stream source sequence")
+        if any(
+            not generation
+            or not isinstance(sequence, int)
+            or isinstance(sequence, bool)
+            or sequence <= 0
+            for generation, sequence in self._engineering_sequences_by_generation.items()
+        ):
+            raise ValueError("Engineering Paper source sequence state is malformed")
+        if any(
+            not isinstance(identity, str) or not identity
+            for identity in self._engineering_seen_aggregate_ids
+        ):
+            raise ValueError("Engineering Paper aggregate replay state is malformed")
+
+        orders_by_id: dict[str, PaperOrderRecord] = {}
+        accepted_ids: set[str] = set()
+        for order in state.orders:
+            if order.order_id in orders_by_id:
+                raise ValueError("Engineering Paper contains a replayed order identity")
+            orders_by_id[order.order_id] = order
+            if (
+                order.execution_mode != "PAPER_SIMULATED"
+                or not order.symbol
+                or order.side not in {"BUY", "SELL"}
+                or not _finite_positive(order.quantity)
+                or order.limit_price is None
+                or not _finite_positive(order.limit_price)
+            ):
+                raise ValueError("Engineering Paper order terms are malformed")
+            if order.state is PaperExecutionState.PARTIALLY_FILLED:
+                raise ValueError("partial_grid_fills_are_not_supported")
+            if order.state is PaperExecutionState.REFUSED:
+                if not order.refusal_reason:
+                    raise ValueError("Engineering Paper refusal is missing its reason")
+                continue
+            if (
+                order.schema_version != "paper-order-record/v2"
+                or not order.accepted_order_id
+                or not order.strategy_intent_id
+                or not order.strategy_intent_id.startswith("sha256:")
+                or not order.epoch_id
+                or not order.rung_id
+                or not order.paired_rung_id
+                or order.accepted_quantity != order.quantity
+                or order.accepted_price != order.limit_price
+            ):
+                raise ValueError("Engineering Paper order lacks exact accepted-order provenance")
+            expected_accepted_id = content_identity(
+                "engineering-paper-simulated-accepted-order/v1",
+                {
+                    "order_id": order.order_id,
+                    "symbol": order.symbol,
+                    "side": order.side,
+                    "quantity": order.quantity,
+                    "price": order.limit_price,
+                    "fee_rate": self.fee_rate,
+                    "fee_asset": self.fee_asset,
+                    "base_asset": self.base_asset,
+                    "quote_asset": self.quote_asset,
+                    "market_data_policy_identity": self.market_data_policy_identity,
+                    "strategy_intent_id": order.strategy_intent_id,
+                    "epoch_id": order.epoch_id,
+                    "rung_id": order.rung_id,
+                    "paired_rung_id": order.paired_rung_id,
+                },
+            )
+            if (
+                order.accepted_order_id != expected_accepted_id
+                or order.accepted_order_id in accepted_ids
+            ):
+                raise ValueError("Engineering Paper accepted-order identity mismatch or replay")
+            acceptance_evidence = tuple(
+                reference
+                for reference in order.acknowledgements
+                if reference.kind is PaperEvidenceKind.ORDER_ACCEPTANCE
+            )
+            if (
+                len(acceptance_evidence) != 1
+                or acceptance_evidence[0].schema_version != "paper-evidence-reference/v2"
+                or acceptance_evidence[0].event_id != order.accepted_order_id
+                or acceptance_evidence[0].source_event_key != order.order_id
+                or acceptance_evidence[0].source_sequence != 1
+            ):
+                raise ValueError("Engineering Paper order lacks durable acceptance-time evidence")
+            accepted_ids.add(order.accepted_order_id)
+
+        fills_by_id: set[str] = set()
+        filled_orders: set[str] = set()
+        for fill in state.fills:
+            if fill.fill_id in fills_by_id:
+                raise ValueError("Engineering Paper contains a replayed fill identity")
+            fills_by_id.add(fill.fill_id)
+            order = orders_by_id.get(fill.order_id)
+            if (
+                order is None
+                or order.state is not PaperExecutionState.FILLED
+                or fill.order_id in filled_orders
+                or fill.execution_mode != "PAPER_SIMULATED"
+                or fill.state is not PaperExecutionState.FILLED
+                or fill.quantity != order.quantity
+                or not _finite_positive(fill.quantity)
+                or not _finite_positive(fill.price)
+                or not _finite_nonnegative(fill.fee)
+                or (order.side == "BUY" and fill.price > order.limit_price)
+                or (order.side == "SELL" and fill.price < order.limit_price)
+                or len(fill.evidence) != 1
+                or fill.evidence[0].schema_version != "paper-evidence-reference/v2"
+                or fill.evidence[0].kind is not PaperEvidenceKind.TRADE
+            ):
+                raise ValueError("Engineering Paper fill is malformed, unsupported, or unbound")
+            expected_fill_id = content_identity(
+                "paper-fill-record/v1",
+                {"order_id": fill.order_id, "event": fill.evidence[0].evidence_id},
+            )
+            if fill.fill_id != expected_fill_id or order.fills != fill.evidence:
+                raise ValueError("Engineering Paper fill identity or order evidence does not match")
+            filled_orders.add(fill.order_id)
+        if {
+            order.order_id for order in state.orders if order.state is PaperExecutionState.FILLED
+        } != filled_orders:
+            raise ValueError("Engineering Paper filled orders and fill ledger do not reconcile")
+
+        if state.fills and not state.balances:
+            raise ValueError("Engineering Paper fills are missing their balance projection")
+        if state.balances:
+            balances = {balance.asset: balance for balance in state.balances}
+            if (
+                len(state.balances) != 2
+                or len(balances) != 2
+                or set(balances) != {self.base_asset, self.quote_asset}
+            ):
+                raise ValueError("Engineering Paper balances do not cover the configured assets")
+            if any(
+                not _finite_nonnegative(balance.available)
+                or not _finite_nonnegative(balance.locked)
+                or balance.locked != 0
+                or balance.execution_mode != "PAPER_SIMULATED"
+                or balance.schema_version != "paper-balance-record/v1"
+                for balance in balances.values()
+            ):
+                raise ValueError("Engineering Paper balance records are malformed")
+            if (
+                balances[self.base_asset].available != state.base_holdings
+                or balances[self.quote_asset].available != state.quote_holdings
+            ):
+                raise ValueError("Engineering Paper balances differ from simulator holdings")
+
+        # Use the same versioned identity contract as the SQLite snapshot codec.
+        from gridlab.runtime.paper_snapshot_identity import paper_snapshot_identity
+
+        snapshot_identity = paper_snapshot_identity(
+            snapshot,
+            validate=PaperSimulationEngine.restore,
+        )
+        return PaperSimulationIntegrity(
+            schema_version="paper-simulation-integrity/v1",
+            snapshot_identity=snapshot_identity,
+            order_count=len(state.orders),
+            open_order_count=sum(
+                order.state is PaperExecutionState.ACKNOWLEDGED for order in state.orders
+            ),
+            fill_count=len(state.fills),
+            base_holdings=state.base_holdings,
+            quote_holdings=state.quote_holdings,
+            frozen=state.frozen,
         )
 
     @classmethod
-    def restore(cls, snapshot: PaperSimulationSnapshot) -> "PaperSimulationEngine":
-        engine = cls(participation_cap=snapshot.state.participation_cap, state=snapshot.state)
+    def restore(
+        cls, snapshot: PaperSimulationSnapshot, *, max_open_orders: int = 100
+    ) -> "PaperSimulationEngine":
+        engine = cls(
+            participation_cap=snapshot.state.participation_cap,
+            state=snapshot.state,
+            max_open_orders=max_open_orders,
+            execution_profile=snapshot.execution_profile,
+            fee_rate=snapshot.fee_rate,
+            fee_asset=snapshot.fee_asset,
+            base_asset=snapshot.base_asset,
+            quote_asset=snapshot.quote_asset,
+            market_data_policy_identity=snapshot.market_data_policy_identity,
+        )
         engine._last_source_sequence = snapshot.last_source_sequence
+        engine._engineering_sequences_by_generation = dict(
+            snapshot.engineering_sequences_by_generation
+        )
+        engine._engineering_seen_aggregate_ids = set(snapshot.engineering_seen_aggregate_ids)
         return engine
 
     def reconcile(
@@ -288,6 +647,23 @@ class PaperSimulationEngine:
         )
 
     def submit(self, request: PaperOrderRequest) -> PaperOrderRecord:
+        if self.execution_profile == "ENGINEERING_PAPER":
+            if not isinstance(request.quantity, Decimal) or not isinstance(
+                request.limit_price, Decimal
+            ):
+                raise ValueError("ENGINEERING_PAPER requires exact Decimal order terms")
+            if not request.quantity.is_finite() or not request.limit_price.is_finite():
+                raise ValueError("ENGINEERING_PAPER order terms must be finite")
+            if (
+                not request.strategy_intent_id
+                or not request.strategy_intent_id.startswith("sha256:")
+                or not request.epoch_id
+                or not request.rung_id
+                or not request.paired_rung_id
+            ):
+                raise ValueError(
+                    "ENGINEERING_PAPER requires exact strategy, epoch, and rung provenance"
+                )
         # Rate-limit guard: refuse if too many open orders
         open_orders = sum(
             1
@@ -406,8 +782,49 @@ class PaperSimulationEngine:
             return order
 
         # Normal/ranging: accept order
+        accepted_order_id = (
+            content_identity(
+                "engineering-paper-simulated-accepted-order/v1",
+                _engineering_paper_accepted_order_payload(
+                    order_id=request.order_id,
+                    symbol=request.symbol,
+                    side=request.side,
+                    quantity=request.quantity,
+                    price=request.limit_price,
+                    fee_rate=self.fee_rate,
+                    fee_asset=self.fee_asset,
+                    base_asset=self.base_asset,
+                    quote_asset=self.quote_asset,
+                    market_data_policy_identity=self.market_data_policy_identity,
+                    strategy_intent_id=request.strategy_intent_id,
+                    epoch_id=request.epoch_id,
+                    rung_id=request.rung_id,
+                    paired_rung_id=request.paired_rung_id,
+                ),
+            )
+            if self.execution_profile == "ENGINEERING_PAPER"
+            else None
+        )
+        acknowledgements = (
+            (
+                PaperEvidenceReference(
+                    schema_version="paper-evidence-reference/v2",
+                    kind=PaperEvidenceKind.ORDER_ACCEPTANCE,
+                    event_id=accepted_order_id,
+                    source_event_key=request.order_id,
+                    source_sequence=1,
+                    event_time=request.submitted_at,
+                ),
+            )
+            if accepted_order_id is not None
+            else ()
+        )
         order = PaperOrderRecord(
-            schema_version="paper-order-record/v1",
+            schema_version=(
+                "paper-order-record/v2"
+                if self.execution_profile == "ENGINEERING_PAPER"
+                else "paper-order-record/v1"
+            ),
             order_id=request.order_id,
             execution_mode="PAPER_SIMULATED",
             symbol=request.symbol,
@@ -415,6 +832,18 @@ class PaperSimulationEngine:
             quantity=request.quantity,
             limit_price=request.limit_price,
             state=PaperExecutionState.ACKNOWLEDGED,
+            accepted_order_id=accepted_order_id,
+            accepted_quantity=request.quantity
+            if self.execution_profile == "ENGINEERING_PAPER"
+            else None,
+            accepted_price=request.limit_price
+            if self.execution_profile == "ENGINEERING_PAPER"
+            else None,
+            acknowledgements=acknowledgements,
+            strategy_intent_id=request.strategy_intent_id,
+            epoch_id=request.epoch_id,
+            rung_id=request.rung_id,
+            paired_rung_id=request.paired_rung_id,
         )
         self._state = self._state.__class__(
             schema_version=self._state.schema_version,
@@ -458,6 +887,13 @@ class PaperSimulationEngine:
                     acknowledgements=order.acknowledgements,
                     fills=order.fills,
                     refusal_reason=order.refusal_reason,
+                    accepted_order_id=order.accepted_order_id,
+                    accepted_quantity=order.accepted_quantity,
+                    accepted_price=order.accepted_price,
+                    strategy_intent_id=order.strategy_intent_id,
+                    epoch_id=order.epoch_id,
+                    rung_id=order.rung_id,
+                    paired_rung_id=order.paired_rung_id,
                 )
                 self._state = self._state.__class__(
                     schema_version=self._state.schema_version,
@@ -494,7 +930,58 @@ class PaperSimulationEngine:
     def process_market_event(
         self, event: Any, *, timer: DomainTime | None = None, gap: bool = False
     ) -> tuple[PaperFillRecord, ...]:
-        if (
+        paper_evidence_details: tuple[tuple[str, Any], ...] = ()
+        generation_identity: str | None = None
+        if self.execution_profile == "ENGINEERING_PAPER":
+            from gridlab.runtime.binance_public import BinanceAggregateTradeObservationRecord
+
+            if not isinstance(event, BinanceAggregateTradeObservationRecord):
+                raise ValueError(
+                    "ENGINEERING_PAPER fills require reconciled REST aggregate-trade evidence"
+                )
+            generation = event.generation
+            observation = event.observation
+            if (
+                generation.source_name != "binance-public"
+                or generation.continuity != "new"
+                or generation.predecessor_identity is not None
+                or generation.ended_at is not None
+                or not event.policy_identity.startswith("sha256:")
+                or event.policy_identity != self.market_data_policy_identity
+                or observation.schema_version != "binance-aggregate-trade-rest-observation/v2"
+            ):
+                raise ValueError(
+                    "aggregate-trade evidence is outside the configured Paper source policy"
+                )
+            source_policy_identity = event.policy_identity
+            trade = observation.aggregate_trade
+            event = trade
+            generation_identity = generation.source_identity
+            aggregate_identity = f"{trade.symbol}:{trade.aggregate_id}"
+            if aggregate_identity in self._engineering_seen_aggregate_ids:
+                return ()
+            # Keep reconciliation provenance attached to every simulated fill.
+            paper_evidence_details = (
+                ("market_data_generation_identity", generation_identity),
+                ("source_policy_identity", source_policy_identity),
+                (
+                    "reconciliation_identity",
+                    content_identity(
+                        "paper-aggregate-trade-reconciliation-evidence/v1",
+                        {
+                            "policy_identity": source_policy_identity,
+                            "generation_identity": generation_identity,
+                            "request_identity": observation.request_identity,
+                            "page_identity": observation.page_identity,
+                            "aggregate_trade_identity": trade.normalized_content_identity,
+                        },
+                    ),
+                ),
+            )
+            last_sequence = self._engineering_sequences_by_generation.get(generation_identity, 0)
+            if int(trade.source_sequence) <= last_sequence:
+                return ()
+        elif (
             getattr(event, "source_sequence", None) is not None
             and int(event.source_sequence) <= self._last_source_sequence
         ):
@@ -503,18 +990,29 @@ class PaperSimulationEngine:
             self._gap_active = True
             self._state = self._state.__class__(**{**self._state.__dict__, "frozen": True})
             return ()
-        self._gap_active = False
-        self._last_source_sequence = int(
-            getattr(event, "source_sequence", self._last_source_sequence)
-        )
+        if generation_identity is None:
+            self._last_source_sequence = int(
+                getattr(event, "source_sequence", self._last_source_sequence)
+            )
         evidence = PaperEvidenceReference(
-            schema_version="paper-evidence-reference/v1",
-            kind=PaperEvidenceKind(str(event.kind)),
+            schema_version=(
+                "paper-evidence-reference/v2"
+                if generation_identity is not None
+                else "paper-evidence-reference/v1"
+            ),
+            kind=(
+                PaperEvidenceKind.TRADE
+                if generation_identity is not None
+                else PaperEvidenceKind(str(event.kind))
+            ),
             event_id=str(event.source_event_key),
             source_event_key=str(event.source_event_key),
             source_sequence=int(event.source_sequence),
             event_time=event.trade_time if hasattr(event, "trade_time") else event.event_time,
-            details=(("timer", timer.identity_payload() if timer is not None else None),),
+            details=(
+                ("timer", timer.identity_payload() if timer is not None else None),
+                *paper_evidence_details,
+            ),
         )
         fills: list[PaperFillRecord] = []
         remaining_available = max(
@@ -522,12 +1020,46 @@ class PaperSimulationEngine:
             Decimal(str(getattr(event, "quantity", getattr(event, "ask_quantity", "0")))),
         )
         orders = list(self._state.orders)
+        if generation_identity is not None:
+            # The canonical grid reducer does not admit partial grid fills. Check
+            # every candidate before changing any in-memory simulator state.
+            available = remaining_available
+            queue_ahead = self._state.queue_ahead
+            for candidate in orders:
+                if candidate.state not in {
+                    PaperExecutionState.ACKNOWLEDGED,
+                    PaperExecutionState.PARTIALLY_FILLED,
+                }:
+                    continue
+                if not _paper_order_acceptance_precedes_trade(candidate, event):
+                    continue
+                if candidate.side == "BUY" and not _trade_through_buy(event, candidate.limit_price):
+                    continue
+                if candidate.side == "SELL" and not _trade_through_sell(
+                    event, candidate.limit_price
+                ):
+                    continue
+                claimable = max(Decimal("0"), available - queue_ahead)
+                claim = min(candidate.quantity, available * self.participation_cap, claimable)
+                if claim > 0 and claim < candidate.quantity:
+                    raise ValueError("partial_grid_fills_are_not_supported")
+                available -= claim
+                queue_ahead = max(Decimal("0"), queue_ahead - claim)
+            self._engineering_sequences_by_generation[generation_identity] = int(
+                event.source_sequence
+            )
+            self._engineering_seen_aggregate_ids.add(aggregate_identity)
+        self._gap_active = False
         for idx, order in enumerate(orders):
             if order.state in {
                 PaperExecutionState.CANCELLED,
                 PaperExecutionState.REFUSED,
                 PaperExecutionState.FILLED,
             }:
+                continue
+            if generation_identity is not None and not _paper_order_acceptance_precedes_trade(
+                order, event
+            ):
                 continue
             if self._gap_active:
                 continue
@@ -549,16 +1081,39 @@ class PaperSimulationEngine:
 
             # Apply fee convention: BUY fees charged in base (received), SELL fees in quote (received)
             if order.side == "BUY":
-                fee_amount = claim * Decimal("0.001")
-                quote_debit = claim * fill_price
-                base_credit = claim - fee_amount
+                notional = claim * fill_price
+                if self.fee_rate is None:
+                    fee_amount = claim * Decimal("0.001")
+                    quote_debit = notional
+                    base_credit = claim - fee_amount
+                else:
+                    fee_amount = (
+                        claim if self.fee_asset == self.base_asset else notional
+                    ) * self.fee_rate
+                    quote_debit = notional + (
+                        fee_amount if self.fee_asset == self.quote_asset else Decimal("0")
+                    )
+                    base_credit = claim - (
+                        fee_amount if self.fee_asset == self.base_asset else Decimal("0")
+                    )
                 new_base = self._state.base_holdings + base_credit
                 new_quote = self._state.quote_holdings - quote_debit
             else:  # SELL
                 notional = claim * fill_price
-                fee_amount = notional * Decimal("0.001")
-                base_debit = claim
-                quote_credit = notional - fee_amount
+                if self.fee_rate is None:
+                    fee_amount = notional * Decimal("0.001")
+                    base_debit = claim
+                    quote_credit = notional - fee_amount
+                else:
+                    fee_amount = (
+                        claim if self.fee_asset == self.base_asset else notional
+                    ) * self.fee_rate
+                    base_debit = claim + (
+                        fee_amount if self.fee_asset == self.base_asset else Decimal("0")
+                    )
+                    quote_credit = notional - (
+                        fee_amount if self.fee_asset == self.quote_asset else Decimal("0")
+                    )
                 new_base = self._state.base_holdings - base_debit
                 new_quote = self._state.quote_holdings + quote_credit
 
@@ -585,7 +1140,7 @@ class PaperSimulationEngine:
             new_balances = (
                 PaperBalanceRecord(
                     schema_version="paper-balance-record/v1",
-                    asset="BASE",
+                    asset=self.base_asset or "BASE",
                     execution_mode="PAPER_SIMULATED",
                     available=new_base,
                     locked=Decimal("0"),
@@ -593,7 +1148,7 @@ class PaperSimulationEngine:
                 ),
                 PaperBalanceRecord(
                     schema_version="paper-balance-record/v1",
-                    asset="QUOTE",
+                    asset=self.quote_asset or "QUOTE",
                     execution_mode="PAPER_SIMULATED",
                     available=new_quote,
                     locked=Decimal("0"),
@@ -625,6 +1180,13 @@ class PaperSimulationEngine:
                         acknowledgements=o.acknowledgements,
                         fills=(*o.fills, evidence),
                         refusal_reason=o.refusal_reason,
+                        accepted_order_id=o.accepted_order_id,
+                        accepted_quantity=o.accepted_quantity,
+                        accepted_price=o.accepted_price,
+                        strategy_intent_id=o.strategy_intent_id,
+                        epoch_id=o.epoch_id,
+                        rung_id=o.rung_id,
+                        paired_rung_id=o.paired_rung_id,
                     )
                     if o.order_id == order.order_id
                     else o
@@ -638,6 +1200,50 @@ class PaperSimulationEngine:
         return tuple(fills)
 
 
+def _finite_nonnegative(value: object) -> bool:
+    return isinstance(value, Decimal) and value.is_finite() and value >= 0
+
+
+def _engineering_paper_accepted_order_payload(
+    *,
+    order_id: str,
+    symbol: str,
+    side: str,
+    quantity: Decimal,
+    price: Decimal,
+    fee_rate: Decimal | None,
+    fee_asset: str | None,
+    base_asset: str | None,
+    quote_asset: str | None,
+    market_data_policy_identity: str | None,
+    strategy_intent_id: str | None,
+    epoch_id: str | None,
+    rung_id: str | None,
+    paired_rung_id: str | None,
+) -> dict[str, object]:
+    """Share the accepted-order identity contract with the local Paper adapter."""
+    return {
+        "order_id": order_id,
+        "symbol": symbol,
+        "side": side,
+        "quantity": quantity,
+        "price": price,
+        "fee_rate": fee_rate,
+        "fee_asset": fee_asset,
+        "base_asset": base_asset,
+        "quote_asset": quote_asset,
+        "market_data_policy_identity": market_data_policy_identity,
+        "strategy_intent_id": strategy_intent_id,
+        "epoch_id": epoch_id,
+        "rung_id": rung_id,
+        "paired_rung_id": paired_rung_id,
+    }
+
+
+def _finite_positive(value: object) -> bool:
+    return isinstance(value, Decimal) and value.is_finite() and value > 0
+
+
 def _trade_through_buy(event: Any, limit_price: Decimal) -> bool:
     price = Decimal(str(getattr(event, "price", getattr(event, "ask_price", "0"))))
     return price < limit_price
@@ -648,32 +1254,84 @@ def _trade_through_sell(event: Any, limit_price: Decimal) -> bool:
     return price > limit_price
 
 
+def _paper_order_acceptance_precedes_trade(order: PaperOrderRecord, event: Any) -> bool:
+    """Require strict source-time causality for each accepted Paper order."""
+    acceptances = tuple(
+        reference
+        for reference in order.acknowledgements
+        if reference.kind is PaperEvidenceKind.ORDER_ACCEPTANCE
+    )
+    if len(acceptances) != 1:
+        raise ValueError("Engineering Paper order lacks one durable acceptance-time identity")
+    trade_time = getattr(event, "trade_time", None)
+    if not isinstance(trade_time, DomainTime):
+        raise ValueError("reconciled Paper trade requires its exact source trade time")
+    return trade_time.value > acceptances[0].event_time.value
+
+
 def _dt(value: object) -> datetime:
     if isinstance(value, datetime):
         return value.astimezone(timezone.utc)
     return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+@dataclass(frozen=True, init=False)
 class PaperModeAdapter:
-    """ModeAdapter for Paper simulation mode.
+    """ModeAdapter for deterministic local Paper acknowledgements."""
 
-    Implements the same protocol as DeterministicFakeVenueAdapter (Ticket 21)
-    for wiring Paper simulation into the isolated runtime.
-    """
+    _execution_policy: Any | None
+    _profile: Any | None
+    engine: PaperSimulationEngine | None
+    environment: str = "PAPER_SIMULATED"
+    _dispatch_count: int
 
-    environment = "PAPER_SIMULATED"
+    def __init__(
+        self,
+        engine: PaperSimulationEngine | None = None,
+        *,
+        execution_policy: Any | None = None,
+        profile: Any | None = None,
+    ) -> None:
+        """Bind exact-mode use to the immutable Engineering Paper assumptions.
 
-    def __init__(self, engine: PaperSimulationEngine) -> None:
-        self.engine = engine
-        self.dispatch_count = 0
+        The v1 adapter remains usable without policy configuration. A v2
+        adapter requires both values and the profile's simulator identity must
+        name that exact policy.
+        """
+        from gridlab.runtime.engineering_profile import EngineeringPaperProfile
+        from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
+
+        if (execution_policy is None) != (profile is None):
+            raise ValueError("Paper v2 adapter requires both execution policy and profile")
+        if execution_policy is not None and not isinstance(
+            execution_policy, EngineeringPaperExecutionPolicy
+        ):
+            raise TypeError("Paper execution policy must be an EngineeringPaperExecutionPolicy")
+        if profile is not None and not isinstance(profile, EngineeringPaperProfile):
+            raise TypeError("Paper profile must be an EngineeringPaperProfile")
+        if execution_policy is not None and profile.simulator_identity != execution_policy.identity:
+            raise ValueError("Paper profile simulator identity differs from execution policy")
+        object.__setattr__(self, "_execution_policy", execution_policy)
+        object.__setattr__(self, "_profile", profile)
+        object.__setattr__(self, "engine", engine)
+        object.__setattr__(self, "environment", "PAPER_SIMULATED")
+        object.__setattr__(self, "_dispatch_count", 0)
+
+    @property
+    def dispatch_count(self) -> int:
+        """Number of local acknowledgements produced by this adapter."""
+        return self._dispatch_count
+
+    @property
+    def execution_policy_identity(self) -> str | None:
+        """Exact simulator policy identity available for runtime interlocks."""
+        if self._execution_policy is None:
+            return None
+        return self._execution_policy.identity
 
     def dispatch(self, command: Any, *, attempt_number: int, dispatched_at: DomainTime) -> Any:
-        """Dispatch a command intent to the Paper simulation engine.
-
-        Paper mode simulates order acknowledgement/fill locally without any
-        real venue transmission.
-        """
-        from gridlab.runtime.isolated import (
+        """Return a local acknowledgement; runtime processing owns durable effects."""
+        from gridlab.runtime.contracts import (
             AdapterDispatchResult,
             CommandAcknowledgement,
             CommandDispatchObservation,
@@ -682,20 +1340,65 @@ class PaperModeAdapter:
             VenueOrderState,
         )
 
-        self.dispatch_count += 1
-
-        # Paper always acknowledges locally without real transmission
-        command_id = getattr(command, "command_id", "unknown")
-        managed_order_id = getattr(command, "managed_order_id", "unknown")
-
-        venue_order_id = content_identity(
-            "paper-venue-order/v1",
-            {
-                "command_id": command_id,
-                "attempt_number": attempt_number,
-                "execution_mode": "PAPER_SIMULATED",
-            },
-        )
+        object.__setattr__(self, "_dispatch_count", self._dispatch_count + 1)
+        if command.schema_version == "runtime-command-intent/v2":
+            if self._execution_policy is None or self._profile is None:
+                raise ValueError(
+                    "Engineering Paper v2 dispatch requires an explicit matching execution policy"
+                )
+            if (
+                command.environment != "ENGINEERING_PAPER"
+                or command.exact_order_intent is None
+                or command.online_order_intent is None
+                or command.strategy_intent_id is None
+            ):
+                raise ValueError(
+                    "Engineering Paper v2 dispatch requires exact canonical order provenance"
+                )
+            if (
+                command.online_order_intent.run_context.profile_identity
+                != self._profile.profile_identity
+            ):
+                raise ValueError(
+                    "Paper v2 command profile identity differs from the configured profile"
+                )
+            # Derive the simulator's deterministic accepted identity without
+            # mutating simulator state. The runtime submits the exact request
+            # and persists its snapshot and allocation effects atomically when
+            # this acknowledgement is processed.
+            venue_order_id = content_identity(
+                "engineering-paper-simulated-accepted-order/v1",
+                _engineering_paper_accepted_order_payload(
+                    order_id=command.managed_order_id,
+                    symbol=command.online_order_intent.symbol,
+                    side=command.side,
+                    quantity=command.quantity.decimal,
+                    price=command.price.decimal,
+                    fee_rate=self._execution_policy.fee_rate,
+                    fee_asset=self._execution_policy.fee_asset,
+                    base_asset=self._execution_policy.base_asset,
+                    quote_asset=self._execution_policy.quote_asset,
+                    market_data_policy_identity=self._profile.market_data_policy_identity,
+                    strategy_intent_id=command.strategy_intent_id,
+                    epoch_id=command.online_order_intent.grid_plan_epoch_id,
+                    rung_id=command.online_order_intent.rung_id,
+                    paired_rung_id=command.online_order_intent.paired_rung_id,
+                ),
+            )
+        else:
+            if command.schema_version != "runtime-command-intent/v1":
+                raise ValueError("unsupported Paper command intent schema")
+            command_id = command.command_id
+            managed_order_id = command.managed_order_id
+            venue_order_id = content_identity(
+                "paper-venue-order/v1",
+                {
+                    "command_id": command_id,
+                    "execution_mode": "PAPER_SIMULATED",
+                },
+            )
+        command_id = command.command_id
+        managed_order_id = command.managed_order_id
 
         observation = CommandDispatchObservation(
             schema_version="runtime-command-dispatch-observation/v1",
@@ -716,8 +1419,8 @@ class PaperModeAdapter:
         event = CanonicalEvent(
             schema="runtime-command-dispatch-observation/v1",
             source=event_source,
-            source_event_key=command_id,
-            source_sequence=self.dispatch_count,
+            source_event_key=f"{command_id}:{attempt_number}",
+            source_sequence=attempt_number,
             event_time=dispatched_at,
             received_time=dispatched_at,
             correlation_id=command_id,

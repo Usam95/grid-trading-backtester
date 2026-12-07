@@ -122,7 +122,16 @@ from gridlab.runtime.isolated import (
     VenueOrderState,
     apply_ingress_item,
     make_adaptation_ingress_item,
+    make_market_data_ingress_item,
     managed_order_identity,
+)
+from gridlab.runtime.engineering_profile import (
+    EngineeringPaperProfile,
+    EngineeringPaperRunIdentity,
+)
+from gridlab.runtime.engineering_context import (
+    CanonicalOnlineOrderIntentV1,
+    EngineeringPaperRunContext,
 )
 from gridlab.runtime.paper import (
     PaperBalanceRecord,
@@ -236,6 +245,10 @@ __all__ = [
     "DepthDecision",
     "CaptureQuality",
     "ModeAdapter",
+    "EngineeringPaperProfile",
+    "EngineeringPaperRunIdentity",
+    "EngineeringPaperRunContext",
+    "CanonicalOnlineOrderIntentV1",
     "NotificationAttempt",
     "NotificationDeliveryOutcome",
     "NotificationDispatcher",
@@ -340,6 +353,7 @@ __all__ = [
     "apply_ingress_item",
     "evaluate_runtime_health",
     "make_adaptation_ingress_item",
+    "make_market_data_ingress_item",
     "managed_order_identity",
     "normalize_market_event",
     "canonical_fact",
