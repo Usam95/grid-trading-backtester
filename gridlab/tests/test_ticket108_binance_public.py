@@ -19,6 +19,7 @@ from gridlab.runtime.binance_public import (
     BinanceAggregateTradeRestPollDisposition,
     BinanceAggregateTradeRestPoller,
     BinanceAggregateTradeReconciler,
+    BinanceCaptureMetrics,
     BinanceDepthDerivedBBOBook,
     BinanceDepthDerivedBBOState,
     BinanceDepthDerivedBBOObservationRecord,
@@ -36,6 +37,8 @@ from gridlab.runtime.binance_public import (
     BinanceGenerationClosed,
     BinanceGenerationStarted,
     _BinanceGenerationObservationPipeline,
+    _GenerationMarketEvent,
+    _WORKER_DONE,
     _FrameBuffer,
     _FrameQueueError,
     _ReceivedFrame,
@@ -46,6 +49,7 @@ from gridlab.runtime.binance_public import (
     parse_binance_aggregate_trade_rest_page,
 )
 from gridlab.runtime.market_data import (
+    CaptureQuality,
     DepthDecision,
     DepthDerivedBBOObservation,
     MarketDataGeneration,
@@ -468,6 +472,109 @@ def test_aggregate_pipeline_uses_frame_receive_monotonic_for_pending_event() -> 
 
         assert reconciled.snapshot.locally_ready
         assert not pipeline.failed
+
+
+def test_connector_ticks_completed_rest_before_processing_received_market_event(
+    monkeypatch,
+) -> None:
+    policy = _aggregate_trade_policy()
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        aggregate_trade_stream_enabled=True,
+        aggregate_trade_reconciliation_policy=policy,
+    )
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-public",
+        endpoint="wss://data-stream.binance.vision/stream",
+        subscriptions=config.stream_names,
+        source_identity="generation-rest-before-event",
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_RECEIVED,
+        ended_at=None,
+    )
+    closed_generation = replace(
+        generation,
+        continuity="gap",
+        closure_reason="STOP_REQUESTED",
+        ended_at=DomainTime(_RECEIVED.value + timedelta(seconds=1)),
+    )
+    event = _aggregate_event(
+        101,
+        received_time=DomainTime(_RECEIVED.value + timedelta(milliseconds=300)),
+        generation_identity=generation.source_identity,
+    )
+    closed = BinanceGenerationClosed(
+        generation=closed_generation,
+        depth_decision=DepthDecision.FAIL,
+        quality=CaptureQuality.FAILED,
+        metrics=BinanceCaptureMetrics(
+            observed_frames=1,
+            retained_events=1,
+            deduplicated_events=0,
+            anomalies=0,
+            source_bytes_retained=0,
+            maximum_buffered_frames=1,
+            maximum_buffered_bytes=0,
+            maximum_queue_age_milliseconds=0,
+        ),
+    )
+
+    class ScriptedWorker:
+        incoming_continuity = "new"
+
+        def __init__(self) -> None:
+            self.rotation_armed = threading.Event()
+            self.market_event_delivered = False
+            self.items = iter(
+                [
+                    BinanceGenerationStarted(generation),
+                    _GenerationMarketEvent(event, 1, 2.8),
+                    closed,
+                    _WORKER_DONE,
+                ]
+            )
+
+        def receive(self, timeout: float):
+            item = next(self.items)
+            if isinstance(item, _GenerationMarketEvent):
+                self.market_event_delivered = True
+            return item
+
+        def cancel(self) -> None:
+            return None
+
+        def abandon(self) -> None:
+            return None
+
+        def join(self, *, timeout: float) -> None:
+            return None
+
+        def ensure_stopped(self) -> None:
+            return None
+
+    worker = ScriptedWorker()
+    connector = BinancePublicMarketDataConnector(config)
+    monkeypatch.setattr(connector, "_new_generation_worker", lambda **kwargs: worker)
+    tick_states: list[bool] = []
+
+    def tick_spy(self):
+        tick_states.append(worker.market_event_delivered)
+        return ()
+
+    def observe_spy(self, observed_event, *, received_monotonic: float):
+        assert tick_states[-1] is True
+        return ()
+
+    monkeypatch.setattr(_BinanceGenerationObservationPipeline, "tick", tick_spy)
+    monkeypatch.setattr(_BinanceGenerationObservationPipeline, "observe_event", observe_spy)
+    monkeypatch.setattr(_BinanceGenerationObservationPipeline, "finish", lambda self: ())
+
+    records = list(connector.records(max_reconnects=0))
+
+    assert any(isinstance(record, BinancePublicMarketEvent) for record in records)
 
 
 def test_aggregate_trade_keeps_distinct_grouped_fact_identity_across_generations() -> None:

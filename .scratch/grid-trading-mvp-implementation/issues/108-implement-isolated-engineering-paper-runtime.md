@@ -604,3 +604,24 @@ report and this ticket's `Answer`.
   set passed 562 tests before the additional maximum-boundary assertion.
   Public startup and the shakedown remain pending; no runtime or Paper economic
   effect has started from this checkpoint.
+
+### Drain REST completion before handling the next source record — 2026-12-07
+
+- The next launch attempt, at source revision `f4e3235`, again stopped before
+  runtime initialization with aggregate reconciliation reporting a monotonic
+  observation regression. Its report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-462761c02dcbc681.json`.
+  The earlier source-time propagation was correct; the record loop could still
+  receive a buffered frame while an asynchronous REST future completed after
+  the preceding loop tick, then process that frame before draining the now
+  completed REST result.
+- The connector now waits for the worker result first and ticks the observation
+  pipeline immediately afterward, before handling that record. This orders any
+  completed REST result ahead of events received before that completion; if the
+  request is still in flight, event receive monotonic time remains the pending
+  anchor and a later response must be newer. No monotonic regression check or
+  deadline has been weakened.
+- A deterministic record-loop regression failed before the ordering change and
+  passes after it, proving the pipeline tick runs after the market record is
+  received and before that record is observed. Public startup and the shakedown
+  remain pending; no runtime or Paper economic effect has started.
