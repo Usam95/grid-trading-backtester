@@ -100,6 +100,8 @@ MIN_SHAKEDOWN_SECONDS = 60
 MAX_RUN_RECORDS = 50_000
 MAX_WARMUP_RECORDS = 20_000
 MAX_WARMUP_SECONDS = 10 * 60
+MAX_BUFFERED_MARKET_FRAMES = 256
+MAX_BUFFERED_MARKET_BYTES = 2 * 1024 * 1024
 ADAPTATION_CANDLE_COUNT = 5
 SHAKEDOWN_CAPITAL = ExactDecimal.parse("100", kind="quote_quantity")
 SHAKEDOWN_FEE_RESERVE = ExactDecimal.parse("5", kind="quote_quantity")
@@ -768,8 +770,8 @@ def _market_data_config(
         max_message_bytes=256 * 1024,
         max_snapshot_bytes=2 * 1024 * 1024,
         max_aggregate_trade_response_bytes=2 * 1024 * 1024,
-        max_buffered_frames=256,
-        max_buffered_bytes=2 * 1024 * 1024,
+        max_buffered_frames=MAX_BUFFERED_MARKET_FRAMES,
+        max_buffered_bytes=MAX_BUFFERED_MARKET_BYTES,
         max_dedupe_entries=4096,
         max_event_age_seconds=3.0,
         max_exchange_event_age_seconds=3.0,

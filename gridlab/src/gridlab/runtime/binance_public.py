@@ -14,7 +14,7 @@ import re
 import socket
 import threading
 import time
-from typing import Any, Callable, Iterator, Mapping, Protocol
+from typing import Any, Callable, Generator, Iterator, Mapping, Protocol
 import urllib.error
 import urllib.request
 import uuid
@@ -2394,6 +2394,15 @@ class _QueueFailure:
     detail: str
 
 
+@dataclass(slots=True)
+class _GenerationCaptureStats:
+    retained_events: int = 0
+    deduplicated_events: int = 0
+    incidents: int = 0
+    source_bytes_retained: int = 0
+    maximum_queue_age_milliseconds: int = 0
+
+
 class _FrameQueueError(RuntimeError):
     def __init__(self, failure: _QueueFailure) -> None:
         super().__init__(failure.detail)
@@ -2408,6 +2417,8 @@ class _FrameBuffer:
         self._condition = threading.Condition()
         self._frames: deque[_ReceivedFrame] = deque()
         self._queued_bytes = 0
+        self._held_frame_ids: set[int] = set()
+        self._held_bytes = 0
         self._observed = 0
         self._maximum_frames = 0
         self._maximum_bytes = 0
@@ -2424,13 +2435,18 @@ class _FrameBuffer:
                     f"frame bytes {frame.byte_count} exceed configured limit",
                 )
             elif (
-                len(self._frames) + 1 > self._max_frames
-                or self._queued_bytes + frame.byte_count > self._max_bytes
+                len(self._frames) + len(self._held_frame_ids) + 1 > self._max_frames
+                or self._queued_bytes + self._held_bytes + frame.byte_count > self._max_bytes
             ):
                 self._failure = _QueueFailure(
                     "BACKPRESSURE_OVERFLOW",
                     f"frame buffer exceeded its {self._max_frames}-frame/"
-                    f"{self._max_bytes}-byte limit",
+                    f"{self._max_bytes}-byte limit; "
+                    f"queued_frames={len(self._frames)}; held_frames={len(self._held_frame_ids)}; "
+                    f"queued_bytes={self._queued_bytes}; held_bytes={self._held_bytes}; "
+                    f"incoming_frame_bytes={frame.byte_count}; "
+                    f"observed_frames={self._observed}; "
+                    f"peak_frames={self._maximum_frames}; peak_bytes={self._maximum_bytes}",
                 )
             if self._failure is not None:
                 self._closed = True
@@ -2438,8 +2454,7 @@ class _FrameBuffer:
                 return False
             self._frames.append(frame)
             self._queued_bytes += frame.byte_count
-            self._maximum_frames = max(self._maximum_frames, len(self._frames))
-            self._maximum_bytes = max(self._maximum_bytes, self._queued_bytes)
+            self._update_peaks()
             self._condition.notify_all()
             return True
 
@@ -2464,7 +2479,12 @@ class _FrameBuffer:
             self._raise_failure()
             return tuple(self._frames)
 
-    def pop(self, timeout_seconds: float) -> _ReceivedFrame | None:
+    def pop(
+        self,
+        timeout_seconds: float,
+        *,
+        hold_for_replay: bool = False,
+    ) -> _ReceivedFrame | None:
         with self._condition:
             self._raise_failure()
             if not self._frames and not self._closed:
@@ -2473,6 +2493,10 @@ class _FrameBuffer:
             if self._frames:
                 frame = self._frames.popleft()
                 self._queued_bytes -= frame.byte_count
+                if hold_for_replay:
+                    self._held_frame_ids.add(id(frame))
+                    self._held_bytes += frame.byte_count
+                    self._update_peaks()
                 return frame
             if self._receive_error is not None:
                 raise _FrameQueueError(
@@ -2481,6 +2505,17 @@ class _FrameBuffer:
             if self._closed:
                 return None
             return None
+
+    def release_held(self, frame: _ReceivedFrame) -> None:
+        with self._condition:
+            identity = id(frame)
+            if identity not in self._held_frame_ids:
+                raise RuntimeError("frame is not held for bootstrap replay")
+            self._held_frame_ids.remove(identity)
+            self._held_bytes -= frame.byte_count
+            if self._held_bytes < 0:
+                raise RuntimeError("held frame byte accounting underflow")
+            self._condition.notify_all()
 
     def wait_for_change(self, timeout_seconds: float) -> None:
         with self._condition:
@@ -2499,9 +2534,23 @@ class _FrameBuffer:
         with self._condition:
             return self._closed
 
+    def has_queued_frames(self) -> bool:
+        with self._condition:
+            return bool(self._frames)
+
     def _raise_failure(self) -> None:
         if self._failure is not None:
             raise _FrameQueueError(self._failure)
+
+    def _update_peaks(self) -> None:
+        self._maximum_frames = max(
+            self._maximum_frames,
+            len(self._frames) + len(self._held_frame_ids),
+        )
+        self._maximum_bytes = max(
+            self._maximum_bytes,
+            self._queued_bytes + self._held_bytes,
+        )
 
 
 class _DepthBootstrapError(RuntimeError):
@@ -5146,11 +5195,9 @@ class BinancePublicMarketDataConnector:
         )
         yield BinanceGenerationStarted(initial)
 
-        incidents = 0
-        retained = 0
-        deduplicated = 0
-        source_bytes_retained = 0
-        maximum_queue_age_ms = 0
+        capture_stats = _GenerationCaptureStats()
+        tracker = _StreamSequenceTracker(config.max_dedupe_entries)
+        bootstrap_frames: deque[_ReceivedFrame] = deque()
         fatal = False
         closure_reason = "WEBSOCKET_CLOSED"
         depth_decision = DepthDecision.FAIL
@@ -5163,8 +5210,7 @@ class BinancePublicMarketDataConnector:
         reader: threading.Thread | None = None
 
         def incident(kind: str, detail: str, event_identity: str | None = None) -> None:
-            nonlocal incidents
-            incidents += 1
+            capture_stats.incidents += 1
             yield_record = BinanceConnectorIncident(
                 generation_identity=source_identity,
                 incident=MarketIncident(kind, detail, event_identity),
@@ -5217,13 +5263,28 @@ class BinancePublicMarketDataConnector:
                     name=f"binance-public-{config.symbol}",
                     daemon=True,
                 )
-                reader.start()
+
+                def start_reader() -> None:
+                    if reader is not None and reader.ident is None:
+                        reader.start()
+
                 try:
-                    snapshot = self._bootstrap_depth(
+                    bootstrap = self._bootstrap_depth(
                         buffer,
                         source_identity,
                         cancel_event=cancel_event,
+                        tracker=tracker,
+                        capture_stats=capture_stats,
+                        start_reader=start_reader,
                     )
+                    while True:
+                        try:
+                            bootstrap_record = next(bootstrap)
+                        except StopIteration as completed:
+                            snapshot, replay_frames = completed.value
+                            bootstrap_frames.extend(replay_frames)
+                            break
+                        yield bootstrap_record
                 except _FrameQueueError as exc:
                     fatal = True
                     closure_reason = exc.failure.kind
@@ -5232,7 +5293,10 @@ class BinancePublicMarketDataConnector:
                     closure_reason = exc.kind
                     if exc.kind != "STOP_REQUESTED":
                         fatal = True
-                        incident(exc.kind, exc.detail)
+                        incident(
+                            "STALE_MARKET_EVENT" if exc.kind == "STALE_EVENT" else exc.kind,
+                            exc.detail,
+                        )
                 except (BinancePublicProtocolError, BinancePublicTransportError) as exc:
                     fatal = True
                     if isinstance(exc, BinancePublicTransportError):
@@ -5249,13 +5313,14 @@ class BinancePublicMarketDataConnector:
                     incident(closure_reason, str(exc))
                 else:
                     depth_decision = DepthDecision.ACCEPT
-                    source_bytes_retained += len(snapshot.source_payload.encode("utf-8"))
+                    capture_stats.source_bytes_retained += len(
+                        snapshot.source_payload.encode("utf-8")
+                    )
                     yield BinanceDepthSnapshotRecord(
                         generation_identity=source_identity,
                         snapshot=snapshot,
                         bridge_status=DepthDecision.ACCEPT,
                     )
-                    tracker = _StreamSequenceTracker(config.max_dedupe_entries)
                     last_depth_update_id = snapshot.last_update_id
                     depth_bridged = False
                     while True:
@@ -5302,7 +5367,11 @@ class BinancePublicMarketDataConnector:
                                 max(0.001, config.connection_lifetime_seconds - elapsed),
                             )
                             try:
-                                frame = buffer.pop(timeout)
+                                if bootstrap_frames:
+                                    frame = bootstrap_frames.popleft()
+                                    buffer.release_held(frame)
+                                else:
+                                    frame = buffer.pop(timeout)
                             except _FrameQueueError as exc:
                                 fatal = True
                                 depth_decision = DepthDecision.FAIL
@@ -5329,8 +5398,8 @@ class BinancePublicMarketDataConnector:
                             continue
 
                         age_seconds = self._monotonic() - frame.received_monotonic
-                        maximum_queue_age_ms = max(
-                            maximum_queue_age_ms,
+                        capture_stats.maximum_queue_age_milliseconds = max(
+                            capture_stats.maximum_queue_age_milliseconds,
                             max(0, int(age_seconds * 1000)),
                         )
                         if age_seconds < 0:
@@ -5426,7 +5495,7 @@ class BinancePublicMarketDataConnector:
 
                         disposition = tracker.classify(event)
                         if disposition == "DUPLICATE":
-                            deduplicated += 1
+                            capture_stats.deduplicated_events += 1
                             incident(
                                 "DUPLICATE_SOURCE_EVENT",
                                 "identical source identity and content already retained",
@@ -5529,8 +5598,8 @@ class BinancePublicMarketDataConnector:
                         tracker.remember(event)
                         if event.kind is MarketEventKind.DEPTH_DIFF:
                             last_depth_update_id = event.source_sequence
-                        retained += 1
-                        source_bytes_retained += frame.byte_count
+                        capture_stats.retained_events += 1
+                        capture_stats.source_bytes_retained += frame.byte_count
                         yield _GenerationMarketEvent(event, frame.arrival_order)
                 if not fatal and closure_reason == "WEBSOCKET_CLOSED":
                     fatal = True
@@ -5538,6 +5607,9 @@ class BinancePublicMarketDataConnector:
                     closure_reason = "WEBSOCKET_DISCONNECTED"
                     incident("WEBSOCKET_DISCONNECTED", "source connection ended")
         finally:
+            if buffer is not None:
+                while bootstrap_frames:
+                    buffer.release_held(bootstrap_frames.popleft())
             reader_stop.set()
             close_error: str | None = None
             if session is not None:
@@ -5546,7 +5618,7 @@ class BinancePublicMarketDataConnector:
                 except Exception as exc:
                     close_error = type(exc).__name__
             reader_shutdown_timed_out = False
-            if reader is not None:
+            if reader is not None and reader.ident is not None:
                 reader.join(timeout=config.close_timeout_seconds)
                 reader_shutdown_timed_out = reader.is_alive()
             if close_error is not None:
@@ -5596,7 +5668,7 @@ class BinancePublicMarketDataConnector:
             CaptureQuality.FAILED
             if fatal or depth_decision is DepthDecision.FAIL
             else CaptureQuality.DEGRADED
-            if incidents or predecessor
+            if capture_stats.incidents or predecessor
             else CaptureQuality.HEALTHY
         )
         yield BinanceGenerationClosed(
@@ -5605,13 +5677,13 @@ class BinancePublicMarketDataConnector:
             quality=quality,
             metrics=BinanceCaptureMetrics(
                 observed_frames=observed_frames,
-                retained_events=retained,
-                deduplicated_events=deduplicated,
-                anomalies=incidents,
-                source_bytes_retained=source_bytes_retained,
+                retained_events=capture_stats.retained_events,
+                deduplicated_events=capture_stats.deduplicated_events,
+                anomalies=capture_stats.incidents,
+                source_bytes_retained=capture_stats.source_bytes_retained,
                 maximum_buffered_frames=maximum_buffered_frames,
                 maximum_buffered_bytes=maximum_buffered_bytes,
-                maximum_queue_age_milliseconds=maximum_queue_age_ms,
+                maximum_queue_age_milliseconds=(capture_stats.maximum_queue_age_milliseconds),
             ),
         )
 
@@ -5621,99 +5693,287 @@ class BinancePublicMarketDataConnector:
         generation_identity: str,
         *,
         cancel_event: threading.Event,
-    ) -> BinanceDepthSnapshot:
+        tracker: _StreamSequenceTracker,
+        capture_stats: _GenerationCaptureStats,
+        start_reader: Callable[[], None],
+    ) -> Generator[
+        _GenerationMarketEvent | BinanceConnectorIncident,
+        None,
+        tuple[BinanceDepthSnapshot, tuple[_ReceivedFrame, ...]],
+    ]:
         config = self.config
-        for attempt in range(config.max_snapshot_attempts):
-            if cancel_event.is_set():
-                raise _DepthBootstrapError(
-                    "STOP_REQUESTED",
-                    "generation was cancelled during depth snapshot bootstrap",
+        depth_frames: deque[_ReceivedFrame] = deque()
+        deferred_frames: deque[_ReceivedFrame] = deque()
+        bootstrap_replay_transferred = False
+
+        def pump_one(
+            timeout_seconds: float,
+        ) -> _GenerationMarketEvent | BinanceConnectorIncident | None:
+            frame = buffer.pop(timeout_seconds, hold_for_replay=True)
+            if frame is None:
+                return None
+            keep_for_replay = False
+            held_for_replay = True
+            try:
+                age_seconds = self._monotonic() - frame.received_monotonic
+                capture_stats.maximum_queue_age_milliseconds = max(
+                    capture_stats.maximum_queue_age_milliseconds,
+                    max(0, int(age_seconds * 1000)),
                 )
-            response = self._depth_rest_transport.get_depth_snapshot(
-                symbol=config.symbol,
-                limit=config.depth_snapshot_limit,
-                timeout_seconds=config.connection_timeout_seconds,
-                max_response_bytes=config.max_snapshot_bytes,
-            )
-            snapshot = _parse_depth_snapshot(
-                response,
-                symbol=config.symbol,
-                limit=config.depth_snapshot_limit,
-                max_response_bytes=config.max_snapshot_bytes,
-                received_time=self._wall_clock(),
-            )
-            deadline = self._monotonic() + config.depth_bridge_timeout_seconds
-            retry_snapshot = False
-            while True:
-                if cancel_event.is_set():
+                if age_seconds < 0:
                     raise _DepthBootstrapError(
-                        "STOP_REQUESTED",
-                        "generation was cancelled during depth snapshot bootstrap",
+                        "CLOCK_REGRESSION",
+                        "monotonic receive clock moved backward during depth bootstrap",
                     )
-                frames = buffer.snapshot()
-                candidate: tuple[int, int] | None = None
-                for frame in frames:
+                try:
+                    stream_name, data = _inspect_combined_message(
+                        frame.raw_message,
+                        config=config,
+                    )
+                except BinancePublicProtocolError as exc:
+                    raise _DepthBootstrapError("MALFORMED_FRAME", str(exc)) from exc
+                if stream_name == "!serverShutdown":
+                    raise _DepthBootstrapError(
+                        "SERVER_SHUTDOWN",
+                        f"Binance announced shutdown at {data.get('T')}",
+                    )
+                if stream_name == config.depth_stream_name:
                     try:
-                        stream_name, data = _inspect_combined_message(
-                            frame.raw_message,
-                            config=config,
-                        )
+                        first_update_id = _required_int(data, "U")
+                        final_update_id = _required_int(data, "u")
                     except BinancePublicProtocolError as exc:
                         raise _DepthBootstrapError("MALFORMED_FRAME", str(exc)) from exc
-                    if stream_name == "!serverShutdown":
+                    if first_update_id > final_update_id:
                         raise _DepthBootstrapError(
-                            "SERVER_SHUTDOWN",
-                            f"Binance announced shutdown at {data.get('T')}",
+                            "MALFORMED_FRAME",
+                            "depth update range is inverted",
                         )
-                    if stream_name != config.depth_stream_name:
-                        continue
+                    depth_frames.append(frame)
+                    keep_for_replay = True
+                    return None
+
+                if age_seconds > config.max_event_age_seconds:
+                    raise _DepthBootstrapError(
+                        "STALE_EVENT",
+                        f"queued frame age {age_seconds:.3f}s exceeds policy",
+                    )
+                try:
+                    event = normalize_binance_public_message(
+                        frame.raw_message,
+                        config=config,
+                        received_time=frame.received_time,
+                        generation_identity=generation_identity,
+                    )
+                except BinanceSourceTimeError as exc:
+                    raise _DepthBootstrapError(exc.kind, str(exc)) from exc
+                except BinancePublicProtocolError as exc:
+                    raise _DepthBootstrapError("MALFORMED_FRAME", str(exc)) from exc
+                if event is None:
+                    buffer.release_held(frame)
+                    held_for_replay = False
+                    return None
+                if event.kind is MarketEventKind.KLINE:
+                    deferred_frames.append(frame)
+                    keep_for_replay = True
+                    return None
+
+                buffer.release_held(frame)
+                held_for_replay = False
+
+                disposition = tracker.classify(event)
+                if disposition == "DUPLICATE":
+                    capture_stats.deduplicated_events += 1
+                    capture_stats.incidents += 1
+                    return BinanceConnectorIncident(
+                        generation_identity=generation_identity,
+                        incident=MarketIncident(
+                            "DUPLICATE_SOURCE_EVENT",
+                            "identical source identity and content already retained",
+                            event.source_event_key,
+                        ),
+                        fatal=False,
+                    )
+                if disposition in {"CONFLICT", "OUT_OF_ORDER"}:
+                    if disposition == "CONFLICT":
+                        kind = "CONFLICTING_SOURCE_EVENT"
+                    else:
+                        kind = "OUT_OF_ORDER_SOURCE_EVENT"
+                    raise _DepthBootstrapError(
+                        kind,
+                        f"{event.source_sequence_scope} sequence {event.source_sequence} "
+                        f"is {disposition.lower()}",
+                    )
+
+                tracker.remember(event)
+                capture_stats.retained_events += 1
+                capture_stats.source_bytes_retained += frame.byte_count
+                return _GenerationMarketEvent(event, frame.arrival_order)
+            finally:
+                if held_for_replay and not keep_for_replay:
+                    buffer.release_held(frame)
+
+        def bridge_state(snapshot: BinanceDepthSnapshot) -> str:
+            next_update_id = snapshot.last_update_id + 1
+            for frame in depth_frames:
+                try:
+                    stream_name, data = _inspect_combined_message(
+                        frame.raw_message,
+                        config=config,
+                    )
                     first_update_id = _required_int(data, "U")
                     final_update_id = _required_int(data, "u")
-                    if first_update_id > final_update_id:
-                        raise BinancePublicProtocolError("depth update range is inverted")
-                    if final_update_id > snapshot.last_update_id:
-                        try:
-                            _validate_exchange_timestamps(
-                                data,
-                                stream_name=stream_name,
-                                received_time=frame.received_time,
-                                config=config,
-                            )
-                        except BinanceSourceTimeError as exc:
-                            raise _DepthBootstrapError(exc.kind, str(exc)) from exc
-                        candidate = (first_update_id, final_update_id)
-                        break
-                if candidate is not None:
-                    first_update_id, final_update_id = candidate
-                    next_update_id = snapshot.last_update_id + 1
-                    if first_update_id > next_update_id:
-                        retry_snapshot = True
-                        break
-                    if first_update_id <= next_update_id <= final_update_id:
-                        return snapshot
+                except BinancePublicProtocolError as exc:
+                    raise _DepthBootstrapError("MALFORMED_FRAME", str(exc)) from exc
+                if stream_name != config.depth_stream_name:
                     raise _DepthBootstrapError(
-                        "DEPTH_BRIDGE_AMBIGUOUS",
-                        "buffered depth update cannot bridge the public REST snapshot",
+                        "MALFORMED_FRAME",
+                        "non-depth frame was retained during depth bootstrap",
                     )
-                if buffer.is_closed():
-                    raise _DepthBootstrapError(
-                        "DEPTH_BRIDGE_UNAVAILABLE",
-                        "WebSocket ended before a depth update bridged the snapshot",
-                    )
-                remaining = deadline - self._monotonic()
-                if remaining <= 0:
-                    raise _DepthBootstrapError(
-                        "DEPTH_BRIDGE_TIMEOUT",
-                        "no valid depth snapshot bridge arrived before the deadline",
-                    )
-                buffer.wait_for_change(min(config.receive_poll_seconds, remaining))
-            if not retry_snapshot:
-                break
-            if attempt + 1 >= config.max_snapshot_attempts:
-                raise _DepthBootstrapError(
-                    "DEPTH_SNAPSHOT_STALE",
-                    "snapshot remained behind the first buffered depth update",
+                if final_update_id <= snapshot.last_update_id:
+                    continue
+                age_seconds = self._monotonic() - frame.received_monotonic
+                capture_stats.maximum_queue_age_milliseconds = max(
+                    capture_stats.maximum_queue_age_milliseconds,
+                    max(0, int(age_seconds * 1000)),
                 )
+                if age_seconds < 0:
+                    raise _DepthBootstrapError(
+                        "CLOCK_REGRESSION",
+                        "monotonic receive clock moved backward during depth bootstrap",
+                    )
+                if age_seconds > config.max_event_age_seconds:
+                    raise _DepthBootstrapError(
+                        "STALE_EVENT",
+                        f"queued depth frame age {age_seconds:.3f}s exceeds policy",
+                    )
+                try:
+                    _validate_exchange_timestamps(
+                        data,
+                        stream_name=stream_name,
+                        received_time=frame.received_time,
+                        config=config,
+                    )
+                except BinanceSourceTimeError as exc:
+                    raise _DepthBootstrapError(exc.kind, str(exc)) from exc
+                if first_update_id > next_update_id:
+                    return "GAP"
+                if first_update_id <= next_update_id <= final_update_id:
+                    return "BRIDGED"
+                raise _DepthBootstrapError(
+                    "DEPTH_BRIDGE_AMBIGUOUS",
+                    "buffered depth update cannot bridge the public REST snapshot",
+                )
+            return "WAIT"
+
+        try:
+            with ThreadPoolExecutor(
+                max_workers=1,
+                thread_name_prefix=f"binance-depth-snapshot-{config.symbol.lower()}",
+            ) as executor:
+                for attempt in range(config.max_snapshot_attempts):
+                    if cancel_event.is_set():
+                        raise _DepthBootstrapError(
+                            "STOP_REQUESTED",
+                            "generation was cancelled during depth snapshot bootstrap",
+                        )
+                    snapshot_future = executor.submit(
+                        self._depth_rest_transport.get_depth_snapshot,
+                        symbol=config.symbol,
+                        limit=config.depth_snapshot_limit,
+                        timeout_seconds=config.connection_timeout_seconds,
+                        max_response_bytes=config.max_snapshot_bytes,
+                    )
+                    start_reader()
+                    snapshot_deadline = self._monotonic() + config.connection_timeout_seconds
+                    while not snapshot_future.done():
+                        if cancel_event.is_set():
+                            snapshot_future.cancel()
+                            raise _DepthBootstrapError(
+                                "STOP_REQUESTED",
+                                "generation was cancelled during depth snapshot bootstrap",
+                            )
+                        remaining = snapshot_deadline - self._monotonic()
+                        if remaining <= 0:
+                            snapshot_future.cancel()
+                            raise _DepthBootstrapError(
+                                "DEPTH_SNAPSHOT_TIMEOUT",
+                                "depth REST snapshot exceeded its configured deadline",
+                            )
+                        try:
+                            record = pump_one(min(config.receive_poll_seconds, remaining))
+                        except _FrameQueueError:
+                            snapshot_future.cancel()
+                            raise
+                        if record is not None:
+                            yield record
+                        elif (
+                            buffer.is_closed()
+                            and not buffer.has_queued_frames()
+                            and not snapshot_future.done()
+                        ):
+                            if not depth_frames:
+                                snapshot_future.cancel()
+                                raise _DepthBootstrapError(
+                                    "DEPTH_BRIDGE_UNAVAILABLE",
+                                    "WebSocket ended before any depth update arrived",
+                                )
+                            try:
+                                snapshot_future.result(
+                                    timeout=min(config.receive_poll_seconds, remaining)
+                                )
+                            except TimeoutError:
+                                pass
+
+                    response = snapshot_future.result()
+                    snapshot = _parse_depth_snapshot(
+                        response,
+                        symbol=config.symbol,
+                        limit=config.depth_snapshot_limit,
+                        max_response_bytes=config.max_snapshot_bytes,
+                        received_time=self._wall_clock(),
+                    )
+                    bridge_deadline = self._monotonic() + config.depth_bridge_timeout_seconds
+                    while True:
+                        if cancel_event.is_set():
+                            raise _DepthBootstrapError(
+                                "STOP_REQUESTED",
+                                "generation was cancelled during depth snapshot bootstrap",
+                            )
+                        state = bridge_state(snapshot)
+                        if state == "BRIDGED":
+                            bootstrap_replay_transferred = True
+                            replay_frames = sorted(
+                                (*depth_frames, *deferred_frames),
+                                key=lambda frame: frame.arrival_order,
+                            )
+                            return snapshot, tuple(replay_frames)
+                        if state == "GAP":
+                            if attempt + 1 >= config.max_snapshot_attempts:
+                                raise _DepthBootstrapError(
+                                    "DEPTH_SNAPSHOT_STALE",
+                                    "snapshot remained behind the first buffered depth update",
+                                )
+                            break
+                        if buffer.is_closed() and not buffer.has_queued_frames():
+                            raise _DepthBootstrapError(
+                                "DEPTH_BRIDGE_UNAVAILABLE",
+                                "WebSocket ended before a depth update bridged the snapshot",
+                            )
+                        remaining = bridge_deadline - self._monotonic()
+                        if remaining <= 0:
+                            raise _DepthBootstrapError(
+                                "DEPTH_BRIDGE_TIMEOUT",
+                                "no valid depth snapshot bridge arrived before the deadline",
+                            )
+                        record = pump_one(min(config.receive_poll_seconds, remaining))
+                        if record is not None:
+                            yield record
+        finally:
+            if not bootstrap_replay_transferred:
+                while depth_frames:
+                    buffer.release_held(depth_frames.popleft())
+                while deferred_frames:
+                    buffer.release_held(deferred_frames.popleft())
         raise _DepthBootstrapError(
             "DEPTH_BRIDGE_UNAVAILABLE",
             f"could not establish depth bridge for generation {generation_identity}",

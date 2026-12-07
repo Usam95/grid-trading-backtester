@@ -485,3 +485,31 @@ report and this ticket's `Answer`.
 - The bounded public-data shakedown and its persisted evidence report remain
   required before acceptance can be marked complete. Ticket 29 retention and
   Ticket 30 automatic backup cadence remain separate, incomplete criteria.
+
+### Bounded depth-bootstrap pump — 2026-12-07
+
+- The second public startup attempt, at `ef22a27`, aborted before runtime
+  initialization because all WebSocket streams accumulated in the bounded
+  queue while the synchronous REST depth snapshot request was pending. The
+  persisted attempt report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-567ca329b7290d84.json`;
+  it records zero orders, dispatches, fills, and Paper effects.
+- The connector bootstrap now requests the snapshot concurrently while it
+  consumes the bounded queue. Non-depth events retain their exact source
+  payload, receive time, generation, and stream-scoped identity and can be
+  emitted before the snapshot record. Depth diffs remain held and counted
+  against the same 256-frame / 2 MiB limit until an exact
+  `U <= lastUpdateId + 1 <= u` bridge is proven, then replay in source arrival
+  order. Closed Klines are held until after the accepted snapshot so Paper
+  adaptation warmup never consumes a pre-snapshot candle. Freshness limits,
+  retry bounds, depth sequence checks, and fail-closed overflow remain in
+  force.
+- There is no global total order contract across independent Binance stream
+  types during initial snapshot bootstrap. Their receive timestamps and
+  stream-scoped sequence identities remain authoritative; consumers must not
+  infer cross-stream sequence continuity or completeness from record delivery
+  order. This is consistent with the existing no-cross-stream-comparison rule.
+- Engineering shakedown, focused final verification, and the final acceptance
+  decision remain pending. Do not mark Ticket 108 resolved until those steps
+  complete; Ticket 29 retention and Ticket 30 automatic backup cadence remain
+  separate, incomplete criteria.

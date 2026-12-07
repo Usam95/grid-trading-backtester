@@ -33,6 +33,9 @@ from gridlab.runtime.binance_public import (
     BinanceConnectorIncident,
     BinanceGenerationClosed,
     BinanceGenerationStarted,
+    _FrameBuffer,
+    _FrameQueueError,
+    _ReceivedFrame,
     UrllibBinancePublicAggregateTradesRestTransport,
     UrllibBinancePublicDepthRestTransport,
     WebsocketsBinancePublicTransport,
@@ -1542,6 +1545,30 @@ def test_connector_emits_closed_kline_with_generation_and_rejects_repeated_ident
     assert any(item.incident.kind == "CONFLICTING_SOURCE_EVENT" for item in incidents)
 
 
+def test_closed_kline_during_depth_bootstrap_follows_snapshot_record() -> None:
+    records = _capture(
+        [_kline(event_time_ms=1796166000100), _depth(101, 101)],
+        config=BinancePublicMarketDataConfig(
+            symbol="BTCUSDT",
+            kline_1m_enabled=True,
+            max_reconnects=0,
+        ),
+    )
+
+    snapshot_index = next(
+        index
+        for index, record in enumerate(records)
+        if isinstance(record, BinanceDepthSnapshotRecord)
+    )
+    kline_index = next(
+        index
+        for index, record in enumerate(records)
+        if isinstance(record, BinancePublicMarketEvent) and record.kind is MarketEventKind.KLINE
+    )
+
+    assert snapshot_index < kline_index
+
+
 def test_snapshot_bridge_is_stream_scoped_and_rejects_no_sequence_comparison() -> None:
     config = BinancePublicMarketDataConfig(symbol="BTCUSDT", max_reconnects=0)
     received = DomainTime(datetime(2026, 12, 1, 23, 0, tzinfo=timezone.utc))
@@ -2716,15 +2743,110 @@ def test_bounded_frame_queue_reports_backpressure_without_dropping_silently() ->
         max_buffered_frames=1,
         max_reconnects=0,
     )
-    records = _capture([_trade(1), _trade(2)], config=config)
+    raw_messages = (_trade(1), _trade(2))
+    frames = tuple(
+        _ReceivedFrame(
+            raw_message=raw,
+            received_time=_RECEIVED,
+            received_monotonic=float(index),
+            arrival_order=index,
+            byte_count=len(raw.encode("utf-8")),
+            payload_sha256=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+        )
+        for index, raw in enumerate(raw_messages, start=1)
+    )
+    buffer = _FrameBuffer(
+        max_frames=config.max_buffered_frames,
+        max_bytes=config.max_buffered_bytes,
+        max_message_bytes=config.max_message_bytes,
+    )
+
+    assert buffer.append(frames[0])
+    assert buffer.pop(0, hold_for_replay=True) == frames[0]
+    assert not buffer.append(frames[1])
+    with pytest.raises(_FrameQueueError) as overflow:
+        buffer.snapshot()
+    assert overflow.value.failure.kind == "BACKPRESSURE_OVERFLOW"
+    assert "held_frames=1" in overflow.value.failure.detail
+
+    observed_frames, maximum_frames, maximum_bytes, _ = buffer.stats()
+    assert observed_frames == 2
+    assert maximum_frames == 1
+    assert maximum_bytes <= config.max_buffered_bytes
+
+
+def test_depth_bootstrap_backpressure_preserves_interleaved_market_events() -> None:
+    snapshot_started = threading.Event()
+
+    class PacedSession(_FakeSession):
+        def recv(self, timeout: float) -> str | None:
+            if not snapshot_started.wait(timeout):
+                raise TimeoutError
+            time.sleep(0.005)
+            return super().recv(timeout)
+
+    class DelayedSnapshotTransport(_FakeDepthRestTransport):
+        def get_depth_snapshot(self, **kwargs: object) -> BinanceHttpResponse:
+            snapshot_started.set()
+            return super().get_depth_snapshot(**kwargs)  # type: ignore[arg-type]
+
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        max_buffered_frames=2,
+        max_buffered_bytes=256 * 1024,
+        receive_poll_seconds=0.002,
+        max_reconnects=0,
+    )
+    non_depth_messages = [
+        _trade(1),
+        _bbo(1),
+        _trade(2),
+        _bbo(2),
+        _trade(3),
+        _bbo(3),
+    ]
+    messages = [
+        non_depth_messages[0],
+        non_depth_messages[1],
+        non_depth_messages[2],
+        _depth(100, 101),
+        *non_depth_messages[3:],
+    ]
+    rest = DelayedSnapshotTransport(100, delay_seconds=0.05)
+    connector = BinancePublicMarketDataConnector(
+        config,
+        websocket_transport=_FakeWebSocketTransport([PacedSession(messages)]),  # type: ignore[list-item]
+        depth_rest_transport=rest,  # type: ignore[arg-type]
+        wall_clock=lambda: _RECEIVED,
+        generation_identity_factory=lambda: "generation-test",
+    )
+    records = list(connector.records(max_reconnects=0))
+
+    events = [record for record in records if isinstance(record, BinancePublicMarketEvent)]
+    delivered_non_depth = [
+        (event.kind, event.source_sequence)
+        for event in events
+        if event.kind in {MarketEventKind.TRADE, MarketEventKind.BBO}
+    ]
+    depth_events = [event for event in events if event.kind is MarketEventKind.DEPTH_DIFF]
     closed = next(record for record in records if isinstance(record, BinanceGenerationClosed))
     incidents = [record for record in records if isinstance(record, BinanceConnectorIncident)]
 
-    assert closed.generation.closure_reason == "BACKPRESSURE_OVERFLOW"
-    assert closed.metrics.observed_frames == 2
-    assert closed.metrics.maximum_buffered_frames == 1
+    expected_non_depth = [
+        (MarketEventKind.TRADE, 1),
+        (MarketEventKind.BBO, 1),
+        (MarketEventKind.TRADE, 2),
+        (MarketEventKind.BBO, 2),
+        (MarketEventKind.TRADE, 3),
+        (MarketEventKind.BBO, 3),
+    ]
+    assert delivered_non_depth == expected_non_depth
+    assert len(depth_events) == 1
+    assert depth_events[0].depth_update_range == (100, 101)
+    assert closed.metrics.maximum_buffered_frames <= config.max_buffered_frames
     assert closed.metrics.maximum_buffered_bytes <= config.max_buffered_bytes
-    assert any(item.incident.kind == "BACKPRESSURE_OVERFLOW" and item.fatal for item in incidents)
+    assert closed.generation.closure_reason != "BACKPRESSURE_OVERFLOW"
+    assert not any(item.incident.kind == "BACKPRESSURE_OVERFLOW" for item in incidents)
 
 
 @pytest.mark.parametrize(
