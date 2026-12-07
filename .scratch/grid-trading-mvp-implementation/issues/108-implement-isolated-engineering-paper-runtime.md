@@ -698,3 +698,28 @@ report and this ticket's `Answer`.
 - The regression now checks the explicit warmup/runtime record ceilings. A new
   public launch is required before judging whether the bounded limits cover the
   intended 30-minute run.
+
+### Close the discarded warmup generation at its explicit stop boundary — 2026-12-07
+
+- The next launch attempt, at source revision `f8c4173`, ran for 4m48s and
+  reached warmup teardown, but failed before runtime initialization with
+  `DEPTH_DERIVED_BBO_STALE: depth diff receive time is stale`. Its report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-8109f14fc0f29416.json`;
+  it records explicit start confirmation and zero runtime, orders, dispatches,
+  or Paper effects.
+- The warmup has already collected five exact, contiguous closed Klines and
+  uses them only to derive the canonical initial adaptation plan. Its public
+  generation is stopped and discarded before the runtime opens a fresh
+  generation. During this explicit stop, the connector flushes and validates
+  aggregate REST reconciliation; an unconditional final BBO freshness check
+  then treated the naturally aging, discarded book as a live failure.
+- `finish()` now retains its normal depth-freshness check for ordinary
+  generation closure and planned rotation, but skips only that terminal check
+  when the generation closure reason is `STOP_REQUESTED`. Per-event/tick and
+  BBO-admission freshness, depth bridge/sequence validation, aggregate REST
+  reconciliation, and healthy-capture closure requirements remain unchanged.
+  The runtime is not operating on that warmup generation, so no market effects
+  can follow the stop; the active Paper generation starts separately.
+- Focused connector tests prove an explicit stop skips only terminal depth
+  freshness while ordinary closure still checks it; the pipeline-level test
+  pins the flag behavior. Another public shakedown is required.

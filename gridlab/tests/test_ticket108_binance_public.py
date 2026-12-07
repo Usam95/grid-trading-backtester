@@ -474,8 +474,14 @@ def test_aggregate_pipeline_uses_frame_receive_monotonic_for_pending_event() -> 
         assert not pipeline.failed
 
 
+@pytest.mark.parametrize(
+    ("closure_reason", "check_depth_freshness"),
+    [("STOP_REQUESTED", False), ("WEBSOCKET_CLOSED", True)],
+)
 def test_connector_ticks_completed_rest_before_processing_received_market_event(
     monkeypatch,
+    closure_reason: str,
+    check_depth_freshness: bool,
 ) -> None:
     policy = _aggregate_trade_policy()
     config = BinancePublicMarketDataConfig(
@@ -498,7 +504,7 @@ def test_connector_ticks_completed_rest_before_processing_received_market_event(
     closed_generation = replace(
         generation,
         continuity="gap",
-        closure_reason="STOP_REQUESTED",
+        closure_reason=closure_reason,
         ended_at=DomainTime(_RECEIVED.value + timedelta(seconds=1)),
     )
     event = _aggregate_event(
@@ -559,6 +565,7 @@ def test_connector_ticks_completed_rest_before_processing_received_market_event(
     connector = BinancePublicMarketDataConnector(config)
     monkeypatch.setattr(connector, "_new_generation_worker", lambda **kwargs: worker)
     tick_states: list[bool] = []
+    finish_freshness_checks: list[bool] = []
 
     def tick_spy(self):
         tick_states.append(worker.market_event_delivered)
@@ -568,13 +575,91 @@ def test_connector_ticks_completed_rest_before_processing_received_market_event(
         assert tick_states[-2:] == [False, True]
         return ()
 
+    def finish_spy(self, *, check_depth_freshness: bool = True):
+        finish_freshness_checks.append(check_depth_freshness)
+        return ()
+
     monkeypatch.setattr(_BinanceGenerationObservationPipeline, "tick", tick_spy)
     monkeypatch.setattr(_BinanceGenerationObservationPipeline, "observe_event", observe_spy)
-    monkeypatch.setattr(_BinanceGenerationObservationPipeline, "finish", lambda self: ())
+    monkeypatch.setattr(_BinanceGenerationObservationPipeline, "finish", finish_spy)
 
     records = list(connector.records(max_reconnects=0))
 
     assert any(isinstance(record, BinancePublicMarketEvent) for record in records)
+    assert finish_freshness_checks == [check_depth_freshness]
+
+
+@pytest.mark.parametrize("check_depth_freshness", [False, True])
+def test_observation_pipeline_finish_preserves_explicit_depth_freshness_policy(
+    monkeypatch,
+    check_depth_freshness: bool,
+) -> None:
+    policy = _aggregate_trade_policy()
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        aggregate_trade_stream_enabled=True,
+        aggregate_trade_reconciliation_policy=policy,
+    )
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-public",
+        endpoint="wss://data-stream.binance.vision/stream",
+        subscriptions=config.stream_names,
+        source_identity="generation-finish-depth-freshness",
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_RECEIVED,
+        ended_at=None,
+    )
+    now = DomainTime(_RECEIVED.value + timedelta(milliseconds=300))
+    checks: list[bool] = []
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pipeline = _BinanceGenerationObservationPipeline(
+            generation=generation,
+            config=config,
+            rest_transport=_FakeAggregateTradesRestTransport([]),
+            rest_executor=executor,
+            wall_clock=lambda: now,
+            monotonic_clock=lambda: 3.0,
+        )
+        pipeline._reconciler.apply_rest_page(
+            _aggregate_rest_page(
+                [_aggregate_rest_row(100)],
+                requested_from_id=None,
+                response_received_at=_RECEIVED,
+            ),
+            now=_RECEIVED,
+            monotonic_now=1.0,
+        )
+        pipeline.observe_event(
+            _aggregate_event(
+                101,
+                received_time=now,
+                generation_identity=generation.source_identity,
+            ),
+            received_monotonic=2.0,
+        )
+        pipeline._reconciler.apply_rest_page(
+            _aggregate_rest_page(
+                [_aggregate_rest_row(100), _aggregate_rest_row(101)],
+                requested_from_id=100,
+                response_received_at=DomainTime(_RECEIVED.value + timedelta(milliseconds=250)),
+            ),
+            now=DomainTime(_RECEIVED.value + timedelta(milliseconds=250)),
+            monotonic_now=2.5,
+        )
+        monkeypatch.setattr(
+            pipeline,
+            "_check_depth_freshness",
+            lambda: checks.append(True),
+        )
+
+        records = pipeline.finish(check_depth_freshness=check_depth_freshness)
+
+    assert records == ()
+    assert checks == ([True] if check_depth_freshness else [])
+    assert not pipeline.failed
 
 
 def test_aggregate_trade_keeps_distinct_grouped_fact_identity_across_generations() -> None:

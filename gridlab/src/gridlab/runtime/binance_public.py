@@ -4025,7 +4025,11 @@ class _BinanceGenerationObservationPipeline:
                     )
         return self._take_failure()
 
-    def finish(self) -> tuple[BinanceConnectorRecord, ...]:
+    def finish(
+        self,
+        *,
+        check_depth_freshness: bool = True,
+    ) -> tuple[BinanceConnectorRecord, ...]:
         if self._finished:
             return self._take_failure()
         self._finished = True
@@ -4041,7 +4045,8 @@ class _BinanceGenerationObservationPipeline:
                     "AGGREGATE_RECONCILIATION_NOT_READY",
                     snapshot.detail or "aggregate-trade reconciliation did not become ready",
                 )
-            self._check_depth_freshness()
+            if check_depth_freshness:
+                self._check_depth_freshness()
         records.extend(self._take_failure())
         return tuple(records)
 
@@ -4451,7 +4456,12 @@ class BinancePublicMarketDataConnector:
                         active.cancel()
                 elif isinstance(item, BinanceGenerationClosed):
                     if observation_pipeline is not None:
-                        yield from observation_pipeline.finish()
+                        stop_requested = item.generation.closure_reason == "STOP_REQUESTED"
+                        # The BBO may naturally age while a stopped generation
+                        # flushes REST; no observations are used after this boundary.
+                        yield from observation_pipeline.finish(
+                            check_depth_freshness=not stop_requested
+                        )
                         if observation_pipeline.failed:
                             source_pipeline_failed = True
                             failure = observation_pipeline.failure_incident
