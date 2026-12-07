@@ -23,7 +23,7 @@ from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime.online_decisions import decide_online_orders
 from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
 from gridlab.runtime.paper_current_safety import (
-    PaperCurrentSafetyInputsV1,
+    PaperCurrentSafetyInputsV2,
     build_paper_current_safety_bundle,
 )
 from gridlab.runtime.binance_safety_source import (
@@ -39,6 +39,7 @@ from gridlab.runtime.paper_capital import (
 from gridlab.runtime.paper_safety_inputs import (
     PaperMarketBindingV1,
 )
+from gridlab.runtime.paper_launch import _market_policy
 from gridlab.accounting.allocation import (
     Account,
     AllocationProjection,
@@ -56,14 +57,14 @@ from test_ticket108_paper_safety_inputs import _baselines, _cost_policy
 from test_ticket108_paper_clock_venue import NOW
 
 
-def _current_safety_inputs(**overrides) -> PaperCurrentSafetyInputsV1:
+def _current_safety_inputs(**overrides) -> PaperCurrentSafetyInputsV2:
     seed = _paper_seed()
     profile = replace(
         engineering_profile(
             simulator_identity=content_identity("current-safety-simulator/v1", "sim")
         ),
         strategy_configuration_identity=seed.active_epoch.configuration.configuration_id,
-        market_data_policy_identity=content_identity("current-safety-market-policy/v1", "policy"),
+        market_data_policy_identity=_market_policy().identity,
     )
     allocation_id = content_identity("current-safety-allocation/v1", seed.run_id)
     context = _context(seed, profile, allocation_id)
@@ -256,8 +257,8 @@ def _current_safety_inputs(**overrides) -> PaperCurrentSafetyInputsV1:
         max_age=timedelta(minutes=5),
         freshness=EvidenceCondition.HEALTHY,
     )
-    inputs = PaperCurrentSafetyInputsV1(
-        schema_version="engineering-paper-current-safety-inputs/v1",
+    inputs = PaperCurrentSafetyInputsV2(
+        schema_version="engineering-paper-current-safety-inputs/v2",
         decision_time=NOW,
         allocation=allocation,
         active_epoch=seed.active_epoch,
@@ -267,6 +268,7 @@ def _current_safety_inputs(**overrides) -> PaperCurrentSafetyInputsV1:
         capital_evidence=capital,
         pending_buy_decisions=(),
         market_binding=market_binding,
+        market_data_policy=_market_policy(),
         depth_observation=depth,
         loss_baselines=_baselines(),
         liquidation_cost_policy=_cost_policy(),
@@ -321,8 +323,8 @@ def test_current_paper_safety_refuses_missing_typed_persisted_inputs() -> None:
         build_paper_current_safety_bundle(None)  # type: ignore[arg-type]
 
     with pytest.raises(TypeError, match="typed allocation projection"):
-        PaperCurrentSafetyInputsV1(
-            schema_version="engineering-paper-current-safety-inputs/v1",
+        PaperCurrentSafetyInputsV2(
+            schema_version="engineering-paper-current-safety-inputs/v2",
             decision_time=None,  # type: ignore[arg-type]
             allocation=None,  # type: ignore[arg-type]
             active_epoch=None,  # type: ignore[arg-type]
@@ -335,6 +337,7 @@ def test_current_paper_safety_refuses_missing_typed_persisted_inputs() -> None:
             capital_policy=None,  # type: ignore[arg-type]
             capital_evidence=None,  # type: ignore[arg-type]
             market_binding=None,  # type: ignore[arg-type]
+            market_data_policy=None,  # type: ignore[arg-type]
             depth_observation=None,  # type: ignore[arg-type]
             loss_baselines=None,  # type: ignore[arg-type]
             liquidation_cost_policy=None,  # type: ignore[arg-type]
@@ -406,7 +409,7 @@ def test_current_safety_builder_returns_source_bound_normal_evaluation() -> None
 
     assert bundle.schema_version == "engineering-paper-current-safety-bundle/v1"
     assert bundle.input_identity == content_identity(
-        "engineering-paper-current-safety-input-identity/v1", inputs
+        "engineering-paper-current-safety-input-identity/v2", inputs
     )
     assert bundle.capital_evidence == inputs.capital_evidence
     assert bundle.execution_evidence == inputs.execution_evidence
@@ -427,7 +430,46 @@ def test_current_safety_builder_returns_source_bound_normal_evaluation() -> None
     assert private_stream.condition is EvidenceCondition.MISSING
 
 
-def _pending_buy_intent(inputs: PaperCurrentSafetyInputsV1) -> ExactOrderIntent:
+def test_current_safety_accepts_source_time_ahead_of_receipt_within_bound() -> None:
+    inputs = _current_safety_inputs()
+    depth = replace(
+        inputs.depth_observation,
+        event_time=DomainTime(NOW.value + timedelta(milliseconds=200)),
+        received_time=DomainTime(NOW.value + timedelta(milliseconds=100)),
+    )
+
+    bundle = build_paper_current_safety_bundle(
+        replace(
+            inputs,
+            depth_observation=depth,
+            decision_time=DomainTime(NOW.value + timedelta(milliseconds=150)),
+        )
+    )
+
+    assert bundle.valuation_evidence.observed_at == depth.event_time
+    assert bundle.valuation_evidence.received_at == depth.received_time
+    assert bundle.valuation_evidence.maximum_future_skew == timedelta(seconds=1.5)
+
+
+def test_current_safety_rejects_source_time_beyond_bound() -> None:
+    inputs = _current_safety_inputs()
+    depth = replace(
+        inputs.depth_observation,
+        event_time=DomainTime(NOW.value + timedelta(milliseconds=1700)),
+        received_time=DomainTime(NOW.value + timedelta(milliseconds=100)),
+    )
+
+    with pytest.raises(ValueError, match="future skew"):
+        build_paper_current_safety_bundle(
+            replace(
+                inputs,
+                depth_observation=depth,
+                decision_time=DomainTime(NOW.value + timedelta(milliseconds=200)),
+            )
+        )
+
+
+def _pending_buy_intent(inputs: PaperCurrentSafetyInputsV2) -> ExactOrderIntent:
     intent = ExactOrderIntent(
         schema_version="exact-order-intent/v1",
         strategy_intent_id="sha256:" + "0" * 64,
@@ -507,19 +549,19 @@ def test_current_safety_rejects_pending_buy_mismatch_and_changed_current_holding
 def test_current_safety_input_identity_covers_every_field_and_hashes_source_payloads() -> None:
     inputs = _current_safety_inputs()
     payload = inputs.identity_payload()
-    identity = content_identity("engineering-paper-current-safety-input-identity/v1", inputs)
+    identity = content_identity("engineering-paper-current-safety-input-identity/v2", inputs)
 
-    assert set(payload) == set(PaperCurrentSafetyInputsV1.__dataclass_fields__)
+    assert set(payload) == set(PaperCurrentSafetyInputsV2.__dataclass_fields__)
     assert payload["server_time_evidence"] == inputs.server_time_evidence.identity
     assert payload["exchange_info_evidence"] == inputs.exchange_info_evidence.identity
     assert identity == content_identity(
-        "engineering-paper-current-safety-input-identity/v1", payload
+        "engineering-paper-current-safety-input-identity/v2", payload
     )
     for field_name in payload:
         changed = dict(payload)
-        changed[field_name] = content_identity("current-safety-input-change/v1", field_name)
+        changed[field_name] = content_identity("current-safety-input-change/v2", field_name)
         assert (
-            content_identity("engineering-paper-current-safety-input-identity/v1", changed)
+            content_identity("engineering-paper-current-safety-input-identity/v2", changed)
             != identity
         )
 

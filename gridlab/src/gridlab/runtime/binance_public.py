@@ -904,6 +904,7 @@ class BinanceAggregateTradeReconciliationPolicy:
 class BinancePublicMarketDataConfig:
     symbol: str
     aggregate_trade_stream_enabled: bool = False
+    raw_trade_stream_enabled: bool = True
     aggregate_trade_reconciliation_policy: BinanceAggregateTradeReconciliationPolicy | None = None
     depth_snapshot_limit: int = 500
     max_message_bytes: int = 256 * 1024
@@ -935,6 +936,8 @@ class BinancePublicMarketDataConfig:
             raise ValueError("symbol must be one uppercase Binance Spot symbol")
         if type(self.aggregate_trade_stream_enabled) is not bool:
             raise ValueError("aggregate_trade_stream_enabled must be a boolean")
+        if type(self.raw_trade_stream_enabled) is not bool:
+            raise ValueError("raw_trade_stream_enabled must be a boolean")
         if type(self.kline_1m_enabled) is not bool:
             raise ValueError("kline_1m_enabled must be a boolean")
         if self.aggregate_trade_stream_enabled and (
@@ -1012,8 +1015,7 @@ class BinancePublicMarketDataConfig:
     @property
     def stream_names(self) -> tuple[str, ...]:
         symbol = self.symbol.lower()
-        streams = (
-            f"{symbol}@trade",
+        streams = ((f"{symbol}@trade",) if self.raw_trade_stream_enabled else ()) + (
             f"{symbol}@bookTicker",
             self.depth_stream_name,
         )

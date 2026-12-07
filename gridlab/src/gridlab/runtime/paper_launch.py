@@ -774,6 +774,7 @@ def _market_data_config(
     return BinancePublicMarketDataConfig(
         symbol=PAPER_SYMBOL,
         aggregate_trade_stream_enabled=True,
+        raw_trade_stream_enabled=False,
         aggregate_trade_reconciliation_policy=policy,
         # Keep BBO reconstruction bounded while covering fast moves beyond the
         # narrow 100-level range observed during the public warmup shakedown.

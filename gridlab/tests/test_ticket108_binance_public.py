@@ -103,6 +103,23 @@ def test_public_connector_uses_one_fixed_spot_symbol_and_market_only_streams() -
         BinancePublicMarketDataConfig(symbol="BTCUSDT@trade")
 
 
+def test_public_connector_can_omit_unused_raw_trade_stream() -> None:
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        raw_trade_stream_enabled=False,
+        aggregate_trade_stream_enabled=True,
+        aggregate_trade_reconciliation_policy=_aggregate_trade_policy(),
+        kline_1m_enabled=True,
+    )
+
+    assert config.stream_names == (
+        "btcusdt@bookTicker",
+        "btcusdt@depth@100ms",
+        "btcusdt@aggTrade",
+        "btcusdt@kline_1m",
+    )
+
+
 def _kline(
     *,
     opened_at_ms: int = 1796166000000,

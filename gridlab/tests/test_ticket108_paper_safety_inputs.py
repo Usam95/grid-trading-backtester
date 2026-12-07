@@ -15,6 +15,7 @@ from gridlab.canonical.events import DomainTime
 from gridlab.canonical.safety import EvidenceCondition, EvidenceClass
 from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime.market_data import DepthDerivedBBOObservation
+from gridlab.runtime.binance_public import BinanceAggregateTradeReconciliationPolicy
 from gridlab.runtime.paper_safety_inputs import (
     PaperLossBaselinesV1,
     PaperLiquidationCostPolicyV1,
@@ -27,9 +28,29 @@ AT = DomainTime(datetime(2025, 1, 2, 8, 1, tzinfo=timezone.utc))
 RUN_ID = f"sha256:{'1' * 64}"
 ALLOCATION_ID = f"sha256:{'2' * 64}"
 EPOCH_ID = f"sha256:{'3' * 64}"
-POLICY_ID = f"sha256:{'4' * 64}"
 DEPTH_GENERATION_ID = f"sha256:{'5' * 64}"
 TRANSPORT_GENERATION_ID = "binance-generation-17"
+
+
+def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
+    return BinanceAggregateTradeReconciliationPolicy(
+        max_aggregate_event_age_seconds=3.0,
+        max_websocket_receive_age_seconds=3.0,
+        max_rest_response_duration_seconds=3.0,
+        max_rest_latest_trade_age_seconds=3.0,
+        max_last_reconciled_aggregate_age_seconds=3.0,
+        reconciliation_deadline_seconds=5.0,
+        max_depth_event_age_seconds=3.0,
+        max_depth_receive_age_seconds=3.0,
+        max_aggregate_depth_event_skew_seconds=1.0,
+        max_exchange_future_skew_seconds=1.5,
+        rest_poll_interval_seconds=1.0,
+        rest_weight_budget_per_minute=240,
+        max_pending_aggregate_events=256,
+    )
+
+
+POLICY_ID = _market_policy().identity
 
 
 def _projection(*, base: str = "0.5", quote: str = "1000") -> AllocationProjection:
@@ -131,6 +152,7 @@ def _build(**overrides):
         "expected_allocation_id": ALLOCATION_ID,
         "market_binding": _binding(),
         "expected_market_policy_identity": POLICY_ID,
+        "market_data_policy": _market_policy(),
         "observation": _observation(),
         "decision_time": DomainTime(AT.value + timedelta(seconds=1)),
         "maximum_age": timedelta(seconds=5),
@@ -217,11 +239,11 @@ def test_builds_current_and_conservative_equity_from_exact_allocation_and_depth(
             _binding(),
             replace(
                 _observation(),
-                event_time=DomainTime(AT.value + timedelta(milliseconds=200)),
+                event_time=DomainTime(AT.value + timedelta(milliseconds=1601)),
             ),
-            DomainTime(AT.value + timedelta(seconds=1)),
+            DomainTime(AT.value + timedelta(seconds=2)),
             _projection(),
-            "receive time precedes",
+            "future skew",
         ),
         (
             _binding(),
@@ -268,6 +290,29 @@ def test_rejects_allocation_asset_without_source_bound_valuation() -> None:
 
     with pytest.raises(ValueError, match="unvalued allocation assets: BNB"):
         _build(allocation=projection)
+
+
+def test_accepts_exchange_event_ahead_of_local_receipt_within_bound() -> None:
+    observation = replace(
+        _observation(),
+        event_time=DomainTime(AT.value + timedelta(milliseconds=500)),
+        received_time=DomainTime(AT.value + timedelta(milliseconds=100)),
+    )
+
+    evidence = _build(
+        observation=observation,
+        decision_time=DomainTime(AT.value + timedelta(milliseconds=800)),
+    )
+
+    assert evidence.observed_at == observation.event_time
+    assert evidence.received_at == observation.received_time
+
+
+def test_rejects_market_policy_that_does_not_match_the_run_binding() -> None:
+    policy = replace(_market_policy(), max_exchange_future_skew_seconds=0.25)
+
+    with pytest.raises(ValueError, match="market policy identity"):
+        _build(market_data_policy=policy)
 
 
 def test_rejects_allocation_from_another_persisted_run_binding() -> None:

@@ -355,7 +355,8 @@ class BinancePublicRuntimeRunner:
                     # journal adapter is part of this bounded slice.
                     if isinstance(record, BinanceConnectorIncident):
                         raise RuntimeError(
-                            f"Binance connector incident requires operator review: {record.incident.kind}"
+                            "Binance connector incident requires operator review: "
+                            f"{record.incident.kind}: {record.incident.detail}"
                         )
                 else:
                     raise TypeError("connector emitted an unsupported record type")

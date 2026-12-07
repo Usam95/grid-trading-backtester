@@ -12,13 +12,14 @@ from gridlab.canonical.events import DomainTime
 from gridlab.runtime.binance_public import (
     BINANCE_AGGREGATE_TRADES_REST_ENDPOINT,
     BinanceAggregateTradeObservationRecord,
+    BinanceConnectorIncident,
     BinanceAggregateTradeRestObservation,
     BinanceGenerationStarted,
     BinancePublicMarketDataConfig,
     normalize_binance_public_message,
 )
 from gridlab.runtime.isolated import RuntimePhase
-from gridlab.runtime.market_data import MarketAggregateTrade, MarketDataGeneration
+from gridlab.runtime.market_data import MarketAggregateTrade, MarketDataGeneration, MarketIncident
 from gridlab.runtime.binance_runner import BinancePublicRuntimeRunner
 from gridlab.runtime.paper import PaperModeAdapter
 
@@ -212,6 +213,36 @@ def test_runner_binds_only_initial_generation_and_forbids_reconnect() -> None:
     assert ingress.generations == [first]
     assert connector.calls[0]["max_reconnects"] == 0
     assert stop_event.is_set()
+
+
+def test_runner_preserves_connector_incident_detail_for_failure_evidence() -> None:
+    first = generation()
+    incident = BinanceConnectorIncident(
+        generation_identity=first.source_identity,
+        incident=MarketIncident(
+            kind="BACKPRESSURE_OVERFLOW",
+            detail="queued_frames=1024; peak_frames=1024; incoming_frame_bytes=512",
+        ),
+        fatal=True,
+    )
+    connector = FakeConnector([BinanceGenerationStarted(first), incident])
+    runtime = FakeRuntime()
+    runner = BinancePublicRuntimeRunner(
+        connector=connector,
+        ingress=FakeIngress(),
+        runtime=runtime,
+        clock=lambda: NOW,
+    )
+
+    with pytest.raises(RuntimeError, match="queued_frames=1024; peak_frames=1024"):
+        runner.run(
+            operator_start_confirmed=True,
+            stop_event=threading.Event(),
+            max_records=5,
+            max_seconds=1.0,
+        )
+
+    assert runtime.recovery_calls == [NOW]
 
 
 def test_runner_stops_at_record_budget_and_closes_the_fake_stream() -> None:

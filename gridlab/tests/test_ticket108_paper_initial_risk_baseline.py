@@ -20,6 +20,7 @@ from gridlab.runtime.isolated import (
     make_engineering_allocation_ingress_item,
 )
 from gridlab.runtime.market_data import MarketDataGeneration
+from gridlab.runtime.paper_launch import _market_policy
 from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
 from gridlab.runtime.paper_safety_inputs import PaperLiquidationCostPolicyV1
 from gridlab.runtime.paper_store import PaperSnapshotStoreError
@@ -31,7 +32,7 @@ from test_ticket21_online_runtime import (
 
 
 AT = DomainTime(datetime(2025, 1, 2, 8, 0, tzinfo=timezone.utc))
-MARKET_POLICY_ID = f"sha256:{'a' * 64}"
+MARKET_POLICY_ID = _market_policy().identity
 GENERATION_ID = f"sha256:{'b' * 64}"
 
 
@@ -96,6 +97,7 @@ def _configured_runtime(path, *, maximum_age: timedelta = timedelta(seconds=4)):
         paper_liquidation_cost_policy=_cost_policy(),
         paper_valuation_maximum_age=maximum_age,
         market_data_generation_identity=GENERATION_ID,
+        paper_market_freshness_policy=_market_policy(),
     )
     return runtime, seed, profile, context, execution_policy
 
@@ -230,10 +232,54 @@ def test_initial_risk_baseline_commits_once_with_source_provenance_and_survives_
         paper_liquidation_cost_policy=_cost_policy(),
         paper_valuation_maximum_age=timedelta(seconds=4),
         market_data_generation_identity=GENERATION_ID,
+        paper_market_freshness_policy=_market_policy(),
     )
     recovered = reopened.recover(recovered_at=DomainTime(AT.value + timedelta(seconds=4)))
     assert recovered.paper_initial_risk_baseline is not None
     assert recovered.paper_initial_risk_baseline.identity == baseline.identity
+
+
+def test_initial_risk_baseline_accepts_future_exchange_time_within_market_policy(tmp_path) -> None:
+    runtime, _, _, context, _ = _configured_runtime(tmp_path / "paper-risk-future-time.sqlite")
+    _commit_allocation(runtime, context)
+    item = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(milliseconds=200)),
+        received_time=DomainTime(AT.value + timedelta(milliseconds=100)),
+    )
+    receipt = runtime.admit_transport_observation(
+        item,
+        committed_at=DomainTime(AT.value + timedelta(milliseconds=120)),
+    )
+    assert receipt.admitted
+
+    entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(milliseconds=150)))
+
+    assert entry is not None
+    assert entry.transition_payload["kind"] == "paper-initial-risk-baseline/v1"
+    assert runtime.projection().paper_initial_risk_baseline is not None
+
+
+def test_initial_risk_baseline_refuses_future_exchange_time_beyond_market_policy(tmp_path) -> None:
+    runtime, _, _, context, _ = _configured_runtime(
+        tmp_path / "paper-risk-future-time-refused.sqlite"
+    )
+    _commit_allocation(runtime, context)
+    item = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(milliseconds=1700)),
+        received_time=DomainTime(AT.value + timedelta(milliseconds=100)),
+    )
+    receipt = runtime.admit_transport_observation(
+        item,
+        committed_at=DomainTime(AT.value + timedelta(milliseconds=120)),
+    )
+    assert receipt.admitted
+
+    entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(milliseconds=150)))
+
+    assert entry is not None
+    assert entry.transition_payload["kind"] == "paper-initial-risk-baseline-refused/v1"
+    assert entry.transition_payload["reason_code"] == "depth_event_future_skew_exceeded"
+    assert runtime.projection().paper_initial_risk_baseline is None
 
 
 def test_initial_risk_baseline_rolls_back_with_projection_crash(tmp_path) -> None:
@@ -332,6 +378,7 @@ def test_recovery_processes_stale_depth_refusal_then_fresh_baseline_in_fifo_orde
         paper_liquidation_cost_policy=_cost_policy(),
         paper_valuation_maximum_age=timedelta(seconds=2),
         market_data_generation_identity=GENERATION_ID,
+        paper_market_freshness_policy=_market_policy(),
     )
     recovered = reopened.recover(recovered_at=DomainTime(AT.value + timedelta(seconds=8)))
     assert recovered.paper_initial_risk_baseline is not None
@@ -428,6 +475,7 @@ def test_initial_risk_baseline_projection_tampering_fails_on_reopen(tmp_path) ->
         paper_liquidation_cost_policy=_cost_policy(),
         paper_valuation_maximum_age=timedelta(seconds=4),
         market_data_generation_identity=GENERATION_ID,
+        paper_market_freshness_policy=_market_policy(),
     )
     with pytest.raises(ValueError, match="initial, daily, and high-water"):
         reopened.projection()
@@ -466,6 +514,7 @@ def test_initial_risk_baseline_journal_transition_tampering_fails_on_reopen(tmp_
         paper_liquidation_cost_policy=_cost_policy(),
         paper_valuation_maximum_age=timedelta(seconds=4),
         market_data_generation_identity=GENERATION_ID,
+        paper_market_freshness_policy=_market_policy(),
     )
     with pytest.raises(ValueError, match="journal transition identity"):
         reopened.projection()

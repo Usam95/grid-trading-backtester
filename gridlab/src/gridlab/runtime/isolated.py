@@ -3196,7 +3196,7 @@ class SQLiteModeIsolatedRuntime:
         from gridlab.runtime.binance_public import BinanceAggregateTradeReconciliationPolicy
         from gridlab.runtime.paper_clock_venue import current_venue_rule_evidence_from_exchange_info
         from gridlab.runtime.paper_current_safety import (
-            PaperCurrentSafetyInputsV1,
+            PaperCurrentSafetyInputsV2,
             build_paper_current_safety_bundle,
         )
         from gridlab.runtime.paper_strategy_freshness import derive_strategy_input_freshness
@@ -3876,8 +3876,8 @@ class SQLiteModeIsolatedRuntime:
             market_generation_identity=run_identity.market_data_generation_identity,
             depth_generation_identity=depth_observation.depth_generation_identity,
         )
-        inputs = PaperCurrentSafetyInputsV1(
-            schema_version="engineering-paper-current-safety-inputs/v1",
+        inputs = PaperCurrentSafetyInputsV2(
+            schema_version="engineering-paper-current-safety-inputs/v2",
             decision_time=decision_time,
             allocation=allocation,
             active_epoch=active_epoch,
@@ -3886,6 +3886,7 @@ class SQLiteModeIsolatedRuntime:
             capital_policy=capital_policy,
             capital_evidence=capital_evidence,
             market_binding=market_binding,
+            market_data_policy=market_policy,
             depth_observation=depth_observation,
             loss_baselines=old_baselines,
             liquidation_cost_policy=liquidation_policy,
@@ -5991,6 +5992,7 @@ class SQLiteModeIsolatedRuntime:
         execution_policy = self._engineering_execution_policy
         liquidation_policy = self._paper_liquidation_cost_policy
         maximum_age = self._paper_valuation_maximum_age
+        market_policy = self._paper_market_freshness_policy
         observation = item.market_event
         if (
             self._seed.environment != "ENGINEERING_PAPER"
@@ -6000,6 +6002,7 @@ class SQLiteModeIsolatedRuntime:
             or execution_policy is None
             or liquidation_policy is None
             or maximum_age is None
+            or not isinstance(market_policy, BinanceAggregateTradeReconciliationPolicy)
             or not isinstance(observation, DepthDerivedBBOObservation)
             or item.market_data_generation is None
         ):
@@ -6088,9 +6091,11 @@ class SQLiteModeIsolatedRuntime:
             raise PaperInitialRiskBaselineRefusal(
                 "depth_symbol_mismatch", "depth observation symbol does not match the run"
             )
-        if observation.event_time.value > observation.received_time.value:
+        maximum_future_skew = timedelta(seconds=market_policy.max_exchange_future_skew_seconds)
+        if observation.event_time.value - observation.received_time.value > maximum_future_skew:
             raise PaperInitialRiskBaselineRefusal(
-                "depth_event_after_receipt", "depth observation event time follows receipt time"
+                "depth_event_future_skew_exceeded",
+                "depth observation exceeds the configured exchange future skew",
             )
         if observation.received_time.value > committed_at.value:
             raise PaperInitialRiskBaselineRefusal(
@@ -6226,6 +6231,7 @@ class SQLiteModeIsolatedRuntime:
             expected_allocation_id=context.allocation_id,
             market_binding=market_binding,
             expected_market_policy_identity=profile.market_data_policy_identity,
+            market_data_policy=market_policy,
             observation=observation,
             decision_time=committed_at,
             maximum_age=maximum_age,

@@ -38,6 +38,7 @@ from gridlab.runtime.binance_safety_source import (
     BinanceServerTimeEvidenceV1,
 )
 from gridlab.runtime.market_data import DepthDerivedBBOObservation
+from gridlab.runtime.binance_public import BinanceAggregateTradeReconciliationPolicy
 from gridlab.runtime.engineering_context import EngineeringPaperRunContext
 from gridlab.runtime.engineering_profile import EngineeringPaperProfile
 from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
@@ -52,13 +53,13 @@ from gridlab.runtime.paper_safety_inputs import (
     PaperLiquidationCostPolicyV1,
     PaperLossBaselinesV1,
     PaperMarketBindingV1,
-    PaperValuationLossEvidenceV1,
+    PaperValuationLossEvidenceV2,
     build_paper_valuation_loss_evidence,
 )
 
 
 @dataclass(frozen=True, slots=True)
-class PaperCurrentSafetyInputsV1:
+class PaperCurrentSafetyInputsV2:
     """All current decision inputs explicitly loaded from persisted evidence."""
 
     schema_version: str
@@ -70,6 +71,7 @@ class PaperCurrentSafetyInputsV1:
     capital_policy: PaperCapitalSafetyPolicy
     capital_evidence: PaperCapitalCommitmentEvidenceV1
     market_binding: PaperMarketBindingV1
+    market_data_policy: BinanceAggregateTradeReconciliationPolicy
     depth_observation: DepthDerivedBBOObservation
     loss_baselines: PaperLossBaselinesV1
     liquidation_cost_policy: PaperLiquidationCostPolicyV1
@@ -105,7 +107,7 @@ class PaperCurrentSafetyInputsV1:
         return payload
 
     def __post_init__(self) -> None:
-        if self.schema_version != "engineering-paper-current-safety-inputs/v1":
+        if self.schema_version != "engineering-paper-current-safety-inputs/v2":
             raise ValueError("unsupported current Paper safety input schema")
         typed_inputs = (
             (self.allocation, AllocationProjection, "allocation projection"),
@@ -115,6 +117,11 @@ class PaperCurrentSafetyInputsV1:
             (self.capital_policy, PaperCapitalSafetyPolicy, "capital policy"),
             (self.capital_evidence, PaperCapitalCommitmentEvidenceV1, "capital evidence"),
             (self.market_binding, PaperMarketBindingV1, "market binding"),
+            (
+                self.market_data_policy,
+                BinanceAggregateTradeReconciliationPolicy,
+                "market freshness policy",
+            ),
             (self.depth_observation, DepthDerivedBBOObservation, "depth observation"),
             (self.loss_baselines, PaperLossBaselinesV1, "loss baselines"),
             (self.liquidation_cost_policy, PaperLiquidationCostPolicyV1, "liquidation policy"),
@@ -132,6 +139,14 @@ class PaperCurrentSafetyInputsV1:
         for value, expected, label in typed_inputs:
             if type(value) is not expected:
                 raise TypeError(f"current Paper safety requires typed {label}")
+        if (
+            self.market_data_policy.identity != self.profile.market_data_policy_identity
+            or self.market_binding.market_policy_identity
+            != self.profile.market_data_policy_identity
+        ):
+            raise ValueError(
+                "current Paper market freshness policy identity does not match profile"
+            )
         if not isinstance(self.decision_time, DomainTime):
             raise TypeError("current Paper safety requires an explicit decision time")
         if (
@@ -194,7 +209,7 @@ class PaperCurrentSafetyBundleV1:
     schema_version: str
     input_identity: str
     capital_evidence: PaperCapitalCommitmentEvidenceV1
-    valuation_evidence: PaperValuationLossEvidenceV1
+    valuation_evidence: PaperValuationLossEvidenceV2
     execution_evidence: EngineeringPaperLocalExecutionEvidenceV1
     safety: EngineeringPaperSafetyEvaluationV1
 
@@ -208,10 +223,10 @@ class PaperCurrentSafetyBundleV1:
 
 
 def build_paper_current_safety_bundle(
-    inputs: PaperCurrentSafetyInputsV1,
+    inputs: PaperCurrentSafetyInputsV2,
 ) -> PaperCurrentSafetyBundleV1:
     """Validate provenance, derive current facts, and evaluate Paper safety."""
-    if type(inputs) is not PaperCurrentSafetyInputsV1:
+    if type(inputs) is not PaperCurrentSafetyInputsV2:
         raise TypeError("current Paper safety requires typed persisted inputs")
     allocation = inputs.allocation
     policy = inputs.capital_policy
@@ -344,6 +359,7 @@ def build_paper_current_safety_bundle(
         expected_allocation_id=allocation.allocation_id,
         market_binding=inputs.market_binding,
         expected_market_policy_identity=inputs.market_binding.market_policy_identity,
+        market_data_policy=inputs.market_data_policy,
         observation=inputs.depth_observation,
         decision_time=inputs.decision_time,
         maximum_age=timedelta(seconds=inputs.maximum_valuation_age_seconds),
@@ -393,7 +409,7 @@ def build_paper_current_safety_bundle(
         prior_global_stop_latched=inputs.prior_global_stop_latched,
         execution_evidence=execution,
     )
-    identity = content_identity("engineering-paper-current-safety-input-identity/v1", inputs)
+    identity = content_identity("engineering-paper-current-safety-input-identity/v2", inputs)
     return PaperCurrentSafetyBundleV1(
         schema_version="engineering-paper-current-safety-bundle/v1",
         input_identity=identity,

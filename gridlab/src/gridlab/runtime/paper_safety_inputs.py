@@ -28,6 +28,7 @@ from gridlab.canonical.safety import (
     LossFacts,
 )
 from gridlab.canonical.values import ExactDecimal
+from gridlab.runtime.binance_public import BinanceAggregateTradeReconciliationPolicy
 from gridlab.runtime.market_data import DepthDerivedBBOObservation
 
 
@@ -151,7 +152,7 @@ class PaperLiquidationCostPolicyV1:
 
 
 @dataclass(frozen=True, slots=True)
-class PaperValuationLossEvidenceV1:
+class PaperValuationLossEvidenceV2:
     """Exact valuation and loss facts bound to one allocation and depth event."""
 
     schema_version: str
@@ -165,6 +166,7 @@ class PaperValuationLossEvidenceV1:
     received_at: DomainTime
     decision_time: DomainTime
     maximum_age: timedelta
+    maximum_future_skew: timedelta
     liquidation_cost_policy: PaperLiquidationCostPolicyV1
     valuation_observation: ValuationObservation
     current_equity: EquityProjection
@@ -174,7 +176,7 @@ class PaperValuationLossEvidenceV1:
     loss_facts: LossFacts
 
     def __post_init__(self) -> None:
-        if self.schema_version != "engineering-paper-valuation-loss-evidence/v1":
+        if self.schema_version != "engineering-paper-valuation-loss-evidence/v2":
             raise ValueError("unsupported Paper valuation evidence schema")
         if not self.allocation_run_id or not self.allocation_id:
             raise ValueError("Paper valuation evidence requires allocation identities")
@@ -191,6 +193,8 @@ class PaperValuationLossEvidenceV1:
             raise ValueError("Paper valuation evidence identities must be sha256 identities")
         if self.maximum_age <= timedelta(0):
             raise ValueError("Paper valuation maximum age must be positive")
+        if self.maximum_future_skew < timedelta(0):
+            raise ValueError("Paper valuation future-skew bound cannot be negative")
         if self.freshness.evidence_class is not EvidenceClass.VALUATION:
             raise ValueError("Paper valuation evidence requires valuation freshness")
         if self.freshness.condition is not EvidenceCondition.HEALTHY:
@@ -198,7 +202,7 @@ class PaperValuationLossEvidenceV1:
 
     @property
     def identity(self) -> str:
-        return content_identity("engineering-paper-valuation-loss-evidence/v1", self)
+        return content_identity("engineering-paper-valuation-loss-evidence/v2", self)
 
 
 def build_paper_valuation_loss_evidence(
@@ -208,12 +212,13 @@ def build_paper_valuation_loss_evidence(
     expected_allocation_id: str,
     market_binding: PaperMarketBindingV1,
     expected_market_policy_identity: str,
+    market_data_policy: BinanceAggregateTradeReconciliationPolicy,
     observation: DepthDerivedBBOObservation,
     decision_time: DomainTime,
     maximum_age: timedelta,
     loss_baselines: PaperLossBaselinesV1,
     liquidation_cost_policy: PaperLiquidationCostPolicyV1,
-) -> PaperValuationLossEvidenceV1:
+) -> PaperValuationLossEvidenceV2:
     """Build current and conservative equity from exact allocated assets and depth BBO.
 
     The known best-bid quantity is treated as the entire safely valued sell
@@ -226,6 +231,8 @@ def build_paper_valuation_loss_evidence(
         raise TypeError("Paper valuation requires a persisted market binding")
     if not isinstance(observation, DepthDerivedBBOObservation):
         raise TypeError("Paper valuation requires a depth-derived BBO observation")
+    if type(market_data_policy) is not BinanceAggregateTradeReconciliationPolicy:
+        raise TypeError("Paper valuation requires the run-bound market freshness policy")
     if not isinstance(loss_baselines, PaperLossBaselinesV1):
         raise TypeError("Paper valuation requires explicit exact loss baselines")
     if not isinstance(liquidation_cost_policy, PaperLiquidationCostPolicyV1):
@@ -234,7 +241,10 @@ def build_paper_valuation_loss_evidence(
         raise ValueError("allocation projection identity is incomplete")
     if allocation.run_id != expected_run_id or allocation.allocation_id != expected_allocation_id:
         raise ValueError("allocation projection does not match the persisted run binding")
-    if market_binding.market_policy_identity != expected_market_policy_identity:
+    if (
+        market_binding.market_policy_identity != expected_market_policy_identity
+        or market_data_policy.identity != expected_market_policy_identity
+    ):
         raise ValueError("Paper market policy identity does not match the persisted run binding")
     if not allocation.last_invariants.passed:
         raise ValueError("allocation projection invariants are not satisfied")
@@ -250,8 +260,9 @@ def build_paper_valuation_loss_evidence(
         raise ValueError("unsupported depth-derived BBO rule")
     if maximum_age <= timedelta(0):
         raise ValueError("Paper valuation maximum age must be positive")
-    if observation.event_time.value > observation.received_time.value:
-        raise ValueError("depth observation receive time precedes source event time")
+    maximum_future_skew = timedelta(seconds=market_data_policy.max_exchange_future_skew_seconds)
+    if observation.event_time.value - observation.received_time.value > maximum_future_skew:
+        raise ValueError("depth observation exceeds the configured exchange future skew")
     if observation.received_time.value > decision_time.value:
         raise ValueError("depth observation was received after the decision time")
     if decision_time.value - observation.event_time.value > maximum_age:
@@ -319,8 +330,8 @@ def build_paper_valuation_loss_evidence(
         global_stop_latched=loss_baselines.global_stop_latched,
     )
     market_observation_identity = observation.content_identity
-    return PaperValuationLossEvidenceV1(
-        schema_version="engineering-paper-valuation-loss-evidence/v1",
+    return PaperValuationLossEvidenceV2(
+        schema_version="engineering-paper-valuation-loss-evidence/v2",
         allocation_run_id=allocation.run_id,
         allocation_id=allocation.allocation_id,
         allocation_fingerprint=allocation.fingerprint,
@@ -331,6 +342,7 @@ def build_paper_valuation_loss_evidence(
         received_at=observation.received_time,
         decision_time=decision_time,
         maximum_age=maximum_age,
+        maximum_future_skew=maximum_future_skew,
         liquidation_cost_policy=liquidation_cost_policy,
         valuation_observation=valuation,
         current_equity=current,
