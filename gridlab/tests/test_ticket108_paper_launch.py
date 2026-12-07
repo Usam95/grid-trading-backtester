@@ -14,6 +14,9 @@ from gridlab.canonical.candle_simulation import CandleBar
 from gridlab.canonical._identity import content_identity
 from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
 from gridlab.runtime.paper_launch import (
+    MAX_RUN_RECORDS,
+    MAX_WARMUP_RECORDS,
+    MAX_WARMUP_SECONDS,
     SHAKEDOWN_CAPITAL,
     SHAKEDOWN_FEE_RESERVE,
     _market_data_config,
@@ -460,6 +463,12 @@ def test_shakedown_execution_policy_leaves_canonical_order_headroom():
 
     assert policy.max_open_orders == 20
     assert policy.initial_roles == ("BUY",)
+
+
+def test_shakedown_record_caps_cover_the_bounded_warmup_and_runtime():
+    assert MAX_WARMUP_SECONDS == 600
+    assert MAX_WARMUP_RECORDS == 150_000
+    assert MAX_RUN_RECORDS == 500_000
 
 
 def test_live_freshness_policies_share_the_validated_clock_skew_bound():

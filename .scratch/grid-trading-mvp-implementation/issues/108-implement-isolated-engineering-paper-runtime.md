@@ -673,3 +673,28 @@ report and this ticket's `Answer`.
   bounded queue adjustment does not establish that the consumer can sustain
   Binance peak load; the next live attempt must demonstrate warmup and the
   bounded runtime without overflow or stale-source refusals.
+
+### Match record ceilings to the observed public feed — 2026-12-07
+
+- The next launch attempt, at source revision `f4e5500`, stopped during public
+  warmup after 86.3 seconds because it reached the 20,000-record cap before
+  collecting five contiguous closed one-minute candles. Its report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-25c6c6380467cbe1.json`;
+  it records 10 minutes as the separate warmup time ceiling, the explicit
+  `--confirm-start`, and zero runtime initialization or Paper effects.
+- The observed warmup consumption rate was about 232 connector records per
+  second. At that rate the existing 50,000 active-record cap would stop a
+  requested 30-minute run after roughly 3.6 minutes. Raise the still-finite
+  warmup record cap to 150,000 and active-run record cap to 500,000. The
+  10-minute warmup deadline and 1,800-second active runtime deadline remain
+  unchanged. The active ceiling supports about 36 minutes at the latest
+  observed rate, so the 30-minute timer is reached first under similar load.
+- These are record-count limits, not a per-run SQLite byte quota. The source
+  message cap, 2 MiB market buffer, 4,096-item/32 MiB pending ingress limits,
+  and 128 MiB minimum free-disk guard remain in force; the disk guard freezes
+  below its floor but does not cap final database size. The completed
+  shakedown report must show the database size and whether the stop came from
+  the requested time budget or a safety/record limit; no extension is implicit.
+- The regression now checks the explicit warmup/runtime record ceilings. A new
+  public launch is required before judging whether the bounded limits cover the
+  intended 30-minute run.
