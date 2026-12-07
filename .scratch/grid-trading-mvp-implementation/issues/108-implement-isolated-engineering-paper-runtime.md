@@ -513,3 +513,27 @@ report and this ticket's `Answer`.
   decision remain pending. Do not mark Ticket 108 resolved until those steps
   complete; Ticket 29 retention and Ticket 30 automatic backup cadence remain
   separate, incomplete criteria.
+
+### Snapshot-covered depth bootstrap — 2026-12-07
+
+- The next public startup attempt, at source revision `d6d2e67`, reached Binance
+  but aborted during public warmup. Its retained report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-3710ccb8565aea8e.json`.
+  Binance had delivered a depth update whose final sequence was already covered
+  by the subsequently fetched REST snapshot. The connector incorrectly emitted
+  this expected prefix condition as `STALE_DEPTH_BEFORE_SNAPSHOT`, causing
+  startup to reject an otherwise valid generation before runtime initialization.
+- Bootstrap now freshness-validates all depth frames, including snapshot-covered
+  frames, before classifying them. It releases and counts only the valid prefix
+  with final update IDs at or below `lastUpdateId`, then replays the exact bridge
+  and later frames in arrival order. Stale covered frames still fail closed;
+  post-bridge duplicates/regressions and sequence gaps remain errors.
+- `BinanceCaptureMetrics.snapshot_covered_depth_frames` records the number of
+  validated frames superseded by the snapshot. No frame is silently admitted as
+  new book liquidity, and the existing queue/frame/byte bounds are unchanged.
+- Focused red/green regression evidence: the prior incident expectation failed
+  before the fix; after the fix the snapshot-bridge regression, stale covered
+  frame regression, and stale bridge-frame regression pass. The full public
+  connector and Paper launcher test modules also pass.
+- Another public warmup attempt and final Ticket 108 acceptance remain pending.
+  No runtime or Paper economic effect has started from this checkpoint.

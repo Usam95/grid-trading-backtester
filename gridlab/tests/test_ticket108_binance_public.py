@@ -1669,7 +1669,8 @@ def test_snapshot_bridge_is_stream_scoped_and_rejects_no_sequence_comparison() -
         (MarketEventKind.DEPTH_DIFF, 105),
     ]
     assert all(event.source_sequence_scope == event.stream_name for event in events)
-    assert any(item.incident.kind == "STALE_DEPTH_BEFORE_SNAPSHOT" for item in incidents)
+    assert not any(item.incident.kind == "STALE_DEPTH_BEFORE_SNAPSHOT" for item in incidents)
+    assert closed.metrics.snapshot_covered_depth_frames == 1
     assert rest.requests[0][0:2] == ("BTCUSDT", config.depth_snapshot_limit)
     assert websocket.urls == [config.websocket_url]
     assert closed.generation.continuity == "gap"
@@ -2734,6 +2735,25 @@ def test_stale_queued_source_frames_fail_closed() -> None:
 
     assert closed.generation.closure_reason == "STALE_EVENT"
     assert closed.metrics.maximum_queue_age_milliseconds >= 5
+    assert any(item.incident.kind == "STALE_MARKET_EVENT" and item.fatal for item in incidents)
+
+
+def test_stale_snapshot_covered_depth_frame_fails_closed() -> None:
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        max_event_age_seconds=0.005,
+        max_reconnects=0,
+    )
+    records = _capture(
+        [_depth(90, 99)],
+        config=config,
+        rest=_FakeDepthRestTransport(100, delay_seconds=0.03),
+    )
+    closed = next(record for record in records if isinstance(record, BinanceGenerationClosed))
+    incidents = [record for record in records if isinstance(record, BinanceConnectorIncident)]
+
+    assert closed.generation.closure_reason == "STALE_EVENT"
+    assert closed.metrics.snapshot_covered_depth_frames == 0
     assert any(item.incident.kind == "STALE_MARKET_EVENT" and item.fatal for item in incidents)
 
 
