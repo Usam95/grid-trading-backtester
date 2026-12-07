@@ -625,3 +625,28 @@ report and this ticket's `Answer`.
   passes after it, proving the pipeline tick runs after the market record is
   received and before that record is observed. Public startup and the shakedown
   remain pending; no runtime or Paper economic effect has started.
+
+### Align source freshness with the validated clock bound — 2026-12-07
+
+- The next launch attempt, at source revision `ff46013`, reached public
+  WebSocket warmup but failed closed before runtime initialization because a
+  Binance depth event's `E` timestamp was 0.751 seconds ahead of local receive
+  time, one millisecond beyond the configured 0.750-second source-event bound.
+  The preserved report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-9e8d0740b214e4d9.json`;
+  it records zero runtime initialization, dispatches, managed orders, or fills.
+- The same launch already applied the explicit public server-clock check with a
+  1.5-second maximum, based on the earlier three server-time samples measuring
+  1.194–1.213 seconds of local clock skew. The 0.750-second event bound was
+  stricter than that validated clock policy and rejected an event timestamp
+  that was within the validated clock-skew cap. Event future-skew checks now
+  use the same explicit 1.5-second cap;
+  independent three-second maximum-age checks, source reconciliation, and
+  clock-safety validation remain unchanged.
+- The failure report also exposed an evidence bug: pre-runtime failure JSON
+  hard-coded `operator_start_confirmed=false` even when the explicit
+  `--confirm-start` gate had been passed. New reports now persist the actual
+  confirmation state. Earlier reports are retained unchanged.
+- The one-millisecond boundary and confirmation-report regressions are covered
+  by focused tests. Another bounded public warmup is required before runtime
+  start and Paper evidence can be evaluated.

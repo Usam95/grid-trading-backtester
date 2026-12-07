@@ -108,6 +108,7 @@ SHAKEDOWN_FEE_RESERVE = ExactDecimal.parse("5", kind="quote_quantity")
 SHAKEDOWN_PRINCIPAL = ExactDecimal.parse("10", kind="quote_quantity")
 SHAKEDOWN_FEE_RATE = Decimal("0.001")
 SHAKEDOWN_INITIAL_BASE = ExactDecimal.parse("0", kind="base_quantity")
+MAX_ENGINEERING_PAPER_CLOCK_SKEW = timedelta(milliseconds=1500)
 
 
 @dataclass(frozen=True, slots=True)
@@ -657,6 +658,7 @@ def launch_local_engineering_paper(
                 source_revision=revision,
                 source_identity=source_identity,
                 build_identity=build_identity,
+                operator_start_confirmed=confirm_start is True,
                 market_policy=market_policy,
                 connector_config=connector_config,
                 requested_duration_seconds=duration,
@@ -743,7 +745,7 @@ def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
         max_depth_event_age_seconds=3.0,
         max_depth_receive_age_seconds=3.0,
         max_aggregate_depth_event_skew_seconds=1.0,
-        max_exchange_future_skew_seconds=0.75,
+        max_exchange_future_skew_seconds=MAX_ENGINEERING_PAPER_CLOCK_SKEW.total_seconds(),
         rest_poll_interval_seconds=1.0,
         rest_weight_budget_per_minute=240,
         max_pending_aggregate_events=256,
@@ -754,7 +756,7 @@ def _safety_source_policy() -> BinanceSafetySourcePolicyV1:
     return BinanceSafetySourcePolicyV1(
         timeout_seconds=2.0,
         max_response_bytes=2 * 1024 * 1024,
-        max_clock_skew=timedelta(milliseconds=1500),
+        max_clock_skew=MAX_ENGINEERING_PAPER_CLOCK_SKEW,
         max_observation_age=timedelta(seconds=30),
     )
 
@@ -777,7 +779,7 @@ def _market_data_config(
         max_dedupe_entries=4096,
         max_event_age_seconds=3.0,
         max_exchange_event_age_seconds=3.0,
-        max_exchange_future_skew_seconds=0.75,
+        max_exchange_future_skew_seconds=policy.max_exchange_future_skew_seconds,
         depth_bridge_timeout_seconds=5.0,
         max_snapshot_attempts=3,
         max_reconnects=0,
@@ -1413,6 +1415,7 @@ def _startup_failure_report(
     source_revision: str,
     source_identity: str,
     build_identity: str,
+    operator_start_confirmed: bool,
     market_policy: BinanceAggregateTradeReconciliationPolicy,
     connector_config: BinancePublicMarketDataConfig,
     requested_duration_seconds: int,
@@ -1482,7 +1485,7 @@ def _startup_failure_report(
             "maximum_warmup_records": MAX_WARMUP_RECORDS,
             "maximum_reconnects": 0,
             "runtime_initialized": False,
-            "operator_start_confirmed": False,
+            "operator_start_confirmed": operator_start_confirmed,
             "paper_dispatches": 0,
             "managed_orders": 0,
             "fills": 0,

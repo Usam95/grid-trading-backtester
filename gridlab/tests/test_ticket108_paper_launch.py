@@ -35,6 +35,7 @@ from gridlab.runtime.binance_public import (
     BinanceGenerationClosed,
     BinanceGenerationStarted,
     BinancePublicMarketDataConfig,
+    BinanceSourceTimeError,
     normalize_binance_public_message,
 )
 from gridlab.runtime.market_data import CaptureQuality, DepthDecision, MarketDataGeneration
@@ -433,6 +434,7 @@ def test_pre_runtime_failure_report_is_nonqualifying_and_records_zero_effects():
         source_revision="a" * 40,
         source_identity="sha256:source",
         build_identity="sha256:build",
+        operator_start_confirmed=True,
         market_policy=policy,
         connector_config=_market_data_config(policy),
         requested_duration_seconds=1800,
@@ -449,6 +451,7 @@ def test_pre_runtime_failure_report_is_nonqualifying_and_records_zero_effects():
     assert report["qualification_credit"] is False
     assert report["virtual_allocation_preset"]["effects_committed"] is False
     assert report["operation"]["paper_dispatches"] == 0
+    assert report["operation"]["operator_start_confirmed"] is True
     assert report["failure"].endswith("REST trade age exceeded limit")
 
 
@@ -459,19 +462,68 @@ def test_shakedown_execution_policy_leaves_canonical_order_headroom():
     assert policy.initial_roles == ("BUY",)
 
 
-def test_live_freshness_policies_allow_measured_subsecond_clock_skew_only():
+def test_live_freshness_policies_share_the_validated_clock_skew_bound():
     market_policy = _market_policy()
     clock_policy = _safety_source_policy()
 
-    assert market_policy.max_exchange_future_skew_seconds == 0.75
+    assert market_policy.max_exchange_future_skew_seconds == 1.5
     assert market_policy.max_rest_latest_trade_age_seconds == 3.0
     assert market_policy.max_last_reconciled_aggregate_age_seconds == 3.0
     assert clock_policy.max_clock_skew == timedelta(milliseconds=1500)
+    assert (
+        market_policy.max_exchange_future_skew_seconds
+        == clock_policy.max_clock_skew.total_seconds()
+    )
     connector_config = _market_data_config(market_policy)
+    assert (
+        connector_config.max_exchange_future_skew_seconds
+        == market_policy.max_exchange_future_skew_seconds
+    )
     assert connector_config.depth_snapshot_limit == 1000
     assert connector_config.max_buffered_frames == 256
     assert connector_config.max_buffered_bytes == 2 * 1024 * 1024
     assert connector_config.max_snapshot_bytes == 2 * 1024 * 1024
+
+
+def test_engineering_paper_normalizer_accepts_depth_event_inside_clock_skew_bound():
+    received_at = DomainTime(AT)
+    config = _market_data_config(_market_policy())
+
+    def normalize_depth_event(future_skew_milliseconds: int):
+        event_time = AT + timedelta(milliseconds=future_skew_milliseconds)
+        raw = json.dumps(
+            {
+                "stream": "btcusdt@depth@100ms",
+                "data": {
+                    "e": "depthUpdate",
+                    "E": int(event_time.timestamp() * 1000),
+                    "s": "BTCUSDT",
+                    "U": 100,
+                    "u": 103,
+                    "b": [["90000.00", "0.01"]],
+                    "a": [["90001.00", "0.02"]],
+                },
+            },
+            separators=(",", ":"),
+        )
+        return normalize_binance_public_message(
+            raw,
+            config=config,
+            received_time=received_at,
+            generation_identity=GENERATION,
+        )
+
+    observed_event = normalize_depth_event(751)
+    maximum_skew_event = normalize_depth_event(1500)
+
+    assert observed_event is not None
+    assert observed_event.exchange_event_time_ms == int(
+        (AT + timedelta(milliseconds=751)).timestamp() * 1000
+    )
+    assert maximum_skew_event is not None
+    with pytest.raises(BinanceSourceTimeError, match="ahead of receive time") as error:
+        normalize_depth_event(1501)
+    assert error.value.kind == "FUTURE_EXCHANGE_TIME"
 
 
 def test_seed_starts_frozen_until_source_bound_paper_evidence_is_persisted():
