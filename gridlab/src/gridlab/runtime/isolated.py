@@ -107,6 +107,7 @@ from gridlab.runtime.market_data import (
     MarketTrade,
 )
 from gridlab.runtime.binance_safety_source import (
+    BINANCE_PUBLIC_SERVER_TIME_ENDPOINT,
     BinanceExchangeInfoEvidenceV1,
     BinanceSafetySourcePolicyV1,
     BinanceServerTimeEvidenceV1,
@@ -1824,7 +1825,7 @@ def _decode_safety_source_evidence(
             raw_payload=raw_payload,
             payload_sha256=payload_sha256,
         )
-        expected_endpoint = BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time"
+        expected_endpoint = BINANCE_PUBLIC_SERVER_TIME_ENDPOINT
     else:
         filters = payload["filter_types"]
         if not isinstance(filters, list) or not all(isinstance(item, str) for item in filters):
@@ -7202,7 +7203,7 @@ class SQLiteModeIsolatedRuntime:
         ):
             raise ValueError("market-data generation identity does not match the run identity")
         expected_safety_endpoint = (
-            BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time"
+            BINANCE_PUBLIC_SERVER_TIME_ENDPOINT
             if isinstance(evidence, BinanceServerTimeEvidenceV1)
             else BINANCE_PUBLIC_REST_ENDPOINT + f"/api/v3/exchangeInfo?symbol={evidence.symbol}"
         )
@@ -7218,7 +7219,7 @@ class SQLiteModeIsolatedRuntime:
                 "Binance safety evidence does not match an allowed source or run generation"
             )
         if isinstance(evidence, BinanceServerTimeEvidenceV1):
-            if evidence.endpoint != BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time":
+            if evidence.endpoint != BINANCE_PUBLIC_SERVER_TIME_ENDPOINT:
                 raise ValueError("server-time evidence endpoint is invalid")
             event_time = evidence.server_time
             stream = "server-time"
@@ -7330,7 +7331,7 @@ class SQLiteModeIsolatedRuntime:
                     "Binance safety event payload does not match typed run-bound evidence"
                 )
             if isinstance(evidence, BinanceServerTimeEvidenceV1):
-                expected_endpoint = BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time"
+                expected_endpoint = BINANCE_PUBLIC_SERVER_TIME_ENDPOINT
             else:
                 configuration = self._seed.active_epoch.configuration
                 expected_endpoint = (

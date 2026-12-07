@@ -799,3 +799,25 @@ report and this ticket's `Answer`.
   through the production safety collector measured 1.419 seconds against the
   unchanged 1.500-second cap (667 ms request); no runtime was started by this
   probe. A clean committed-source public shakedown is still required.
+
+### Bind the clock endpoint through durable runtime ingress — 2026-12-07
+
+- The first clean-source launch using the new time route completed public
+  WebSocket warmup and initialized the SQLite Paper runtime, then failed closed
+  at safety evidence admission. The report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-fa06a42e5356935a.json`.
+  The runtime received zero market observations, dispatched no commands, and
+  recorded no managed orders or fills. Its only ingress/journal/posting batch
+  is the explicit initial allocation admission; the outbox is empty. The
+  startup Paper snapshot remains `NON_QUALIFYING`, and recovery reported
+  `FROZEN_READY` with no replay.
+- The remaining rejection came from the runtime's separate endpoint allowlist
+  in safety admission, ingress decoding, and journal replay, which still
+  expected the old data-api time URL. These checks now consume the same exact
+  `BINANCE_PUBLIC_SERVER_TIME_ENDPOINT` constant as the safety collector and
+  clock/venue adapter. The exchangeInfo endpoint remains pinned to the
+  data-api market-data host.
+- The durable safety-ingress tests failed at the new endpoint before this
+  correction and pass after it, including dedupe, strict decode, reopen, and
+  frozen recovery checks. A new clean-source live shakedown is required; the
+  failed run is retained as a no-effect startup artifact.
