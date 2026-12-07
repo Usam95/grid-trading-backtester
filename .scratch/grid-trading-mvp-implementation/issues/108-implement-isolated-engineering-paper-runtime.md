@@ -773,3 +773,29 @@ report and this ticket's `Answer`.
 - Focused connector tests prove an explicit stop skips only terminal depth
   freshness while ordinary closure still checks it; the pipeline-level test
   pins the flag behavior. Another public shakedown is required.
+
+### Keep the clock check within the existing skew policy — 2026-12-07
+
+- The latest runtime-start attempt stopped before runtime initialization when
+  `data-api.binance.vision/api/v3/time` measured beyond the declared 1.5-second
+  clock-skew limit. The preserved report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-814c856388ca0bce.json`;
+  it records no runtime identity, orders, fills, or Paper effects.
+- Windows Time showed its last domain synchronization was about 11.5 hours
+  old. A resync through both `w32tm` and the existing scheduled task was denied
+  by Windows permissions, so this work does not change the host clock or the
+  1.5-second policy.
+- The fixed safety transport now uses only the unauthenticated public
+  `https://api.binance.com/api/v3/time` route for server-clock evidence.
+  `exchangeInfo`, all market data, and WebSocket traffic remain on the
+  market-data-only `data-api.binance.vision`/public-stream routes. The time
+  request has no credentials, and the transport still allows only the exact
+  time and symbol-scoped exchangeInfo paths, rejects redirects, and pins the
+  returned host/path. No order endpoint or private API capability is added.
+- The previous failing behavior was reproduced by two focused regression
+  assertions; after the route change, the safety-source, clock/venue, and
+  current-safety modules passed (39 tests). Five launch/safety-focused modules
+  also passed. Ruff check and formatting passed. A direct, read-only call
+  through the production safety collector measured 1.419 seconds against the
+  unchanged 1.500-second cap (667 ms request); no runtime was started by this
+  probe. A clean committed-source public shakedown is still required.

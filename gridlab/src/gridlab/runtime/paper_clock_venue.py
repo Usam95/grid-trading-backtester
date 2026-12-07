@@ -23,6 +23,7 @@ from gridlab.canonical.safety import (
 )
 from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime.binance_safety_source import (
+    BINANCE_PUBLIC_SERVER_TIME_ENDPOINT,
     BINANCE_PUBLIC_REST_ENDPOINT,
     BinanceExchangeInfoEvidenceV1,
     BinanceSafetySourcePolicyV1,
@@ -144,7 +145,7 @@ def map_paper_clock_and_venue_evidence(
         != BINANCE_PUBLIC_REST_ENDPOINT + f"/api/v3/exchangeInfo?symbol={exchange_info.symbol}"
     ):
         raise ValueError("exchangeInfo evidence came from an unexpected endpoint")
-    if server_time.endpoint != BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time":
+    if server_time.endpoint != BINANCE_PUBLIC_SERVER_TIME_ENDPOINT:
         raise ValueError("server-time evidence came from an unexpected endpoint")
     if server_time.received_at.value < server_time.request_started_at.value:
         raise ValueError("server-time response cannot precede its request")

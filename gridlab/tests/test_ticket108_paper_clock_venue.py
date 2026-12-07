@@ -11,6 +11,7 @@ from gridlab.canonical.events import DomainTime
 from gridlab.canonical.safety import EvidenceCondition, SymbolCondition
 from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime.binance_safety_source import (
+    BINANCE_PUBLIC_SERVER_TIME_ENDPOINT,
     BinanceExchangeInfoEvidenceV1,
     BinanceSafetySourcePolicyV1,
     BinanceServerTimeEvidenceV1,
@@ -48,7 +49,7 @@ def _sources(*, received_age: timedelta = timedelta(seconds=1), status: str = "T
     server_raw = b'{"serverTime":1796385600000}'
     server = BinanceServerTimeEvidenceV1(
         POLICY.identity,
-        "https://data-api.binance.vision/api/v3/time",
+        BINANCE_PUBLIC_SERVER_TIME_ENDPOINT,
         DomainTime(received.value - timedelta(milliseconds=100)),
         received,
         NOW,

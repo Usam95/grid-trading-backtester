@@ -27,6 +27,7 @@ from gridlab.runtime.paper_current_safety import (
     build_paper_current_safety_bundle,
 )
 from gridlab.runtime.binance_safety_source import (
+    BINANCE_PUBLIC_SERVER_TIME_ENDPOINT,
     BinanceExchangeInfoEvidenceV1,
     BinanceSafetySourcePolicyV1,
     BinanceServerTimeEvidenceV1,
@@ -179,7 +180,7 @@ def _current_safety_inputs(**overrides) -> PaperCurrentSafetyInputsV2:
     server_payload = json.dumps({"serverTime": int(server_at.value.timestamp() * 1000)}).encode()
     server_time = BinanceServerTimeEvidenceV1(
         policy_identity=source_policy.identity,
-        endpoint="https://data-api.binance.vision/api/v3/time",
+        endpoint=BINANCE_PUBLIC_SERVER_TIME_ENDPOINT,
         request_started_at=request_at,
         received_at=received_at,
         server_time=server_at,

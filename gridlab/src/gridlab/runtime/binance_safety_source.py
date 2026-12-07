@@ -31,6 +31,7 @@ from gridlab.runtime.binance_public import (
 
 _TIME_PATH = "/api/v3/time"
 _EXCHANGE_INFO_PATH = "/api/v3/exchangeInfo"
+BINANCE_PUBLIC_SERVER_TIME_ENDPOINT = "https://api.binance.com/api/v3/time"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -66,7 +67,7 @@ class BinanceSafetyRestTransport(Protocol):
 
 
 class UrllibBinanceSafetyRestTransport:
-    """Fixed-host, redirect-rejecting unauthenticated Binance market-data transport."""
+    """Fixed-route, redirect-rejecting unauthenticated Binance safety transport."""
 
     def get(
         self, *, path: str, timeout_seconds: float, max_response_bytes: int
@@ -94,9 +95,17 @@ class UrllibBinanceSafetyRestTransport:
             or max_response_bytes <= 0
         ):
             raise ValueError("timeout and response byte limit must be positive")
-        endpoint_name = "server time" if request_route.path == _TIME_PATH else "exchange info"
+        is_server_time = request_route.path == _TIME_PATH
+        endpoint_name = "server time" if is_server_time else "exchange info"
+        # Use the low-latency public time route only for clock evidence; all
+        # symbol-rule reads remain on the market-data-only host.
+        endpoint = (
+            BINANCE_PUBLIC_SERVER_TIME_ENDPOINT
+            if is_server_time
+            else BINANCE_PUBLIC_REST_ENDPOINT + path
+        )
         request = urllib.request.Request(
-            f"{BINANCE_PUBLIC_REST_ENDPOINT}{path}",
+            endpoint,
             method="GET",
             headers={"Accept": "application/json"},
         )
@@ -105,9 +114,10 @@ class UrllibBinanceSafetyRestTransport:
             with opener.open(request, timeout=timeout_seconds) as response:
                 body = response.read(max_response_bytes + 1)
                 parsed = urlsplit(response.geturl())
+                expected_netloc = "api.binance.com" if is_server_time else "data-api.binance.vision"
                 if (
                     parsed.scheme != "https"
-                    or parsed.netloc.lower() != "data-api.binance.vision"
+                    or parsed.netloc.lower() != expected_netloc
                     or parsed.path != request_route.path
                     or parsed.query != request_route.query
                     or parsed.fragment
@@ -244,7 +254,7 @@ class BinanceSafetySourceCollector:
             raise BinancePublicProtocolError("serverTime is outside the supported range") from exc
         result = BinanceServerTimeEvidenceV1(
             self.policy.identity,
-            BINANCE_PUBLIC_REST_ENDPOINT + _TIME_PATH,
+            BINANCE_PUBLIC_SERVER_TIME_ENDPOINT,
             request_started_at,
             received_at,
             server_time,

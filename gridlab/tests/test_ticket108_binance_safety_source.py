@@ -6,7 +6,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from gridlab.canonical.events import DomainTime
-from gridlab.runtime.binance_public import BinanceHttpResponse, BinancePublicProtocolError
+from gridlab.runtime.binance_public import (
+    BinanceHttpResponse,
+    BinancePublicProtocolError,
+    BinancePublicTransportError,
+)
 from gridlab.runtime.binance_safety_source import (
     BinanceSafetySourceCollector,
     BinanceSafetySourcePolicyV1,
@@ -71,6 +75,7 @@ def test_server_time_evidence_preserves_payload_and_binds_explicit_timing_policy
     assert result.payload_sha256 == hashlib.sha256(raw).hexdigest()
     assert result.server_time == NOW
     assert result.measured_clock_skew == timedelta(0)
+    assert result.endpoint == "https://api.binance.com/api/v3/time"
     decision_time = DomainTime(NOW.value + timedelta(milliseconds=60))
     assert result.is_fresh_at(decision_time, policy=source.policy)
     expired_time = DomainTime(decision_time.value + timedelta(seconds=6))
@@ -168,6 +173,82 @@ def test_urllib_safety_transport_keeps_symbol_query_on_fixed_binance_route(monke
 
     assert response.body == b"{}"
     assert requests == [("https://data-api.binance.vision/api/v3/exchangeInfo?symbol=BTCUSDT", 1.5)]
+
+
+def test_urllib_safety_transport_uses_only_public_time_route_for_clock(monkeypatch) -> None:
+    requests: list[str] = []
+
+    class Response:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def geturl(self) -> str:
+            return self.url
+
+        def read(self, limit: int) -> bytes:
+            assert limit == 4097
+            return b'{"serverTime":1796385600000}'
+
+    class Opener:
+        def open(self, request, *, timeout: float):
+            requests.append(request.full_url)
+            return Response(request.full_url)
+
+    monkeypatch.setattr(
+        "gridlab.runtime.binance_safety_source.urllib.request.build_opener",
+        lambda *_handlers: Opener(),
+    )
+    response = UrllibBinanceSafetyRestTransport().get(
+        path="/api/v3/time",
+        timeout_seconds=1.5,
+        max_response_bytes=4096,
+    )
+
+    assert response.body == b'{"serverTime":1796385600000}'
+    assert requests == ["https://api.binance.com/api/v3/time"]
+
+
+def test_urllib_safety_transport_rejects_clock_response_from_another_host(monkeypatch) -> None:
+    class Response:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def geturl(self) -> str:
+            return "https://data-api.binance.vision/api/v3/time"
+
+        def read(self, limit: int) -> bytes:
+            return b'{"serverTime":1796385600000}'
+
+    class Opener:
+        def open(self, request, *, timeout: float):
+            assert request.full_url == "https://api.binance.com/api/v3/time"
+            return Response()
+
+    monkeypatch.setattr(
+        "gridlab.runtime.binance_safety_source.urllib.request.build_opener",
+        lambda *_handlers: Opener(),
+    )
+    with pytest.raises(BinancePublicTransportError, match="escaped the fixed Binance route"):
+        UrllibBinanceSafetyRestTransport().get(
+            path="/api/v3/time",
+            timeout_seconds=1.5,
+            max_response_bytes=4096,
+        )
 
 
 @pytest.mark.parametrize(
