@@ -4,6 +4,7 @@ import json
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 
@@ -76,16 +77,16 @@ def _venue_rules() -> VenueRuleEvidence:
     )
 
 
-def _candles() -> tuple[CandleBar, ...]:
+def _candles(scale: Decimal = Decimal("1")) -> tuple[CandleBar, ...]:
     values = ("99.98", "99.99", "100.00", "100.00", "100.00")
     return tuple(
         CandleBar(
             sequence=index,
             closed_at=DomainTime(AT - timedelta(minutes=5 - index)),
-            open=_exact(value, "price"),
-            high=_exact("100.10", "price"),
-            low=_exact("99.90", "price"),
-            close=_exact(value, "price"),
+            open=_exact(format(Decimal(value) * scale, "f"), "price"),
+            high=_exact(format(Decimal("100.10") * scale, "f"), "price"),
+            low=_exact(format(Decimal("99.90") * scale, "f"), "price"),
+            close=_exact(format(Decimal(value) * scale, "f"), "price"),
             volume=_exact("1", "base_quantity"),
             complete=True,
         )
@@ -170,10 +171,12 @@ def test_paper_shakedown_configuration_is_short_bounded_and_non_qualifying_by_us
     assert policy.observation_window == timedelta(minutes=5)
     assert policy.maximum_observation_age == timedelta(minutes=2)
     assert configuration.symbol == "BTCUSDT"
-    assert configuration.rung_count == 5
-    assert configuration.fixed_quote_principal == _exact("10", "quote_quantity")
-    assert configuration.maximum_quote_capital == _exact("100", "quote_quantity")
-    assert configuration.fee_reserve == _exact("5", "quote_quantity")
+    assert configuration.rung_count == 3
+    assert configuration.fixed_quote_principal == _exact("100", "quote_quantity")
+    assert configuration.maximum_quote_capital == _exact("500", "quote_quantity")
+    assert configuration.fee_reserve == _exact("25", "quote_quantity")
+    assert policy.normal_width == _exact("0.025", "ratio")
+    assert policy.high_volatility_width == _exact("0.03", "ratio")
     assert configuration.stop_price.decimal == 60
     assert configuration.lower_bound_limit.decimal == 65
     assert configuration.upper_bound_limit.decimal == 140
@@ -199,6 +202,51 @@ def test_initial_epoch_uses_canonical_plan_and_has_no_unfunded_bootstrap_sell():
     assert activation.epoch.configuration == configuration
     assert activation.epoch.observation.observed_count == 5
     assert activation.epoch.plan.bootstrap_obligation.gross_base_required.decimal > 0
+
+
+def test_btc_scale_initial_plan_clears_exact_lot_and_fee_cycle_gates():
+    configuration = engineering_paper_shakedown_configuration(
+        reference_price=_exact("100000", "price"),
+        execution_policy_identity="sha256:" + "b" * 64,
+    )
+
+    activation = derive_engineering_paper_shakedown_epoch(
+        configuration=configuration,
+        candles=_candles(Decimal("1000")),
+        decision_time=DomainTime(AT),
+        generation_identity=GENERATION,
+        venue_rules=_venue_rules(),
+    )
+
+    assert activation.epoch is not None
+    assert activation.ladder_placement_allowed
+    assert activation.admission_assessment is not None
+    assert activation.admission_assessment.total_quote_commitment.decimal <= Decimal("500")
+    assert activation.adjacent_cycle_economics
+    assert all(cycle.positive for cycle in activation.adjacent_cycle_economics)
+
+
+def test_refused_plan_reports_only_failed_gate_names_and_reasons():
+    configuration = engineering_paper_shakedown_configuration(
+        reference_price=_exact("100", "price"),
+        execution_policy_identity="sha256:" + "b" * 64,
+    )
+    narrow_policy = replace(
+        configuration.adaptation_policy,
+        normal_width=_exact("0.0002", "ratio"),
+    )
+    configuration = replace(configuration, adaptation_policy=narrow_policy)
+
+    with pytest.raises(ValueError, match="adjacent_cycle_economics=") as error:
+        derive_engineering_paper_shakedown_epoch(
+            configuration=configuration,
+            candles=_candles(),
+            decision_time=DomainTime(AT),
+            generation_identity=GENERATION,
+            venue_rules=_venue_rules(),
+        )
+
+    assert "qualified_sideways_range" not in str(error.value)
 
 
 def test_initial_epoch_accepts_the_connectors_transport_generation_identity():

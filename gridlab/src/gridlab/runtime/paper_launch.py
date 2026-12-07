@@ -29,6 +29,7 @@ from gridlab.canonical.candle_simulation import CandleBar, build_observation_fro
 from gridlab.canonical.configuration import AdaptationPolicy, Spacing, StrategyConfiguration
 from gridlab.canonical.events import DomainTime, EventSource
 from gridlab.canonical.initial_epoch import (
+    ActivationGateOutcome,
     BootstrapEvidence,
     InitialEpochActivation,
     PlanAdmissionContext,
@@ -103,9 +104,9 @@ MAX_WARMUP_SECONDS = 10 * 60
 MAX_BUFFERED_MARKET_FRAMES = 1024
 MAX_BUFFERED_MARKET_BYTES = 2 * 1024 * 1024
 ADAPTATION_CANDLE_COUNT = 5
-SHAKEDOWN_CAPITAL = ExactDecimal.parse("100", kind="quote_quantity")
-SHAKEDOWN_FEE_RESERVE = ExactDecimal.parse("5", kind="quote_quantity")
-SHAKEDOWN_PRINCIPAL = ExactDecimal.parse("10", kind="quote_quantity")
+SHAKEDOWN_CAPITAL = ExactDecimal.parse("500", kind="quote_quantity")
+SHAKEDOWN_FEE_RESERVE = ExactDecimal.parse("25", kind="quote_quantity")
+SHAKEDOWN_PRINCIPAL = ExactDecimal.parse("100", kind="quote_quantity")
 SHAKEDOWN_FEE_RATE = Decimal("0.001")
 SHAKEDOWN_INITIAL_BASE = ExactDecimal.parse("0", kind="base_quantity")
 MAX_ENGINEERING_PAPER_CLOCK_SKEW = timedelta(milliseconds=1500)
@@ -160,8 +161,8 @@ def engineering_paper_shakedown_adaptation_policy() -> AdaptationPolicy:
         transition_cooldown=timedelta(minutes=2),
         transition_expiry=timedelta(minutes=5),
         maximum_transitions_per_day=2,
-        normal_width=ExactDecimal.parse("0.01", kind="ratio"),
-        high_volatility_width=ExactDecimal.parse("0.02", kind="ratio"),
+        normal_width=ExactDecimal.parse("0.025", kind="ratio"),
+        high_volatility_width=ExactDecimal.parse("0.03", kind="ratio"),
         maximum_width=ExactDecimal.parse("0.03", kind="ratio"),
         maximum_upward_shift=ExactDecimal.parse("0.01", kind="ratio"),
     )
@@ -183,6 +184,7 @@ def engineering_paper_shakedown_configuration(
             "evidence_authority": "NON_QUALIFYING",
             "capital_envelope": SHAKEDOWN_CAPITAL,
             "fee_reserve": SHAKEDOWN_FEE_RESERVE,
+            "fixed_quote_principal": SHAKEDOWN_PRINCIPAL,
             "maximum_runtime_seconds": MAX_SHAKEDOWN_SECONDS,
             "maximum_simulated_base_holdings": SHAKEDOWN_INITIAL_BASE,
         },
@@ -193,7 +195,7 @@ def engineering_paper_shakedown_configuration(
         base_asset=PAPER_BASE_ASSET,
         quote_asset=PAPER_QUOTE_ASSET,
         adaptation_policy=engineering_paper_shakedown_adaptation_policy(),
-        rung_count=5,
+        rung_count=3,
         spacing=Spacing.GEOMETRIC,
         fixed_quote_principal=SHAKEDOWN_PRINCIPAL,
         maker_fee=ExactDecimal.parse("0.001", kind="fee_rate"),
@@ -246,7 +248,12 @@ def derive_engineering_paper_shakedown_epoch(
         initial_roles=("BUY",),
     )
     if activation.epoch is None or not activation.ladder_placement_allowed:
-        reasons = ", ".join(gate.reason for gate in activation.gates)
+        failed_gates = tuple(
+            f"{gate.name}={gate.reason}"
+            for gate in activation.gates
+            if gate.outcome is not ActivationGateOutcome.PASSED
+        )
+        reasons = "; ".join(failed_gates) or "ladder_placement_refused_without_failed_gate"
         raise ValueError(f"canonical initial Paper plan was refused: {reasons}")
     return activation
 

@@ -749,6 +749,27 @@ report and this ticket's `Answer`.
   route, and rejection of unfiltered, duplicate-query, time-query, and foreign
   host paths. No network test substitutes for a later real public-data
   shakedown.
+
+### Keep the live BTCUSDT plan inside canonical cycle economics — 2026-12-07
+
+- The next bounded attempt passed healthy market warmup and the symbol-scoped
+  exchangeInfo lookup, then the canonical initial-epoch gate refused the plan.
+  The report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-694777fdd66b5bec.json`;
+  it records no runtime initialization, database, orders, or economic effects.
+- The old refusal text listed every reached gate's reason, including passed
+  gates, which obscured the actual failing gate. Startup now reports only
+  non-passed gate names and reasons. A BTC-price-scale regression uses the
+  same exact tick/step shape as the BTCUSDT venue-rule fixture and proves the
+  revised configuration clears capital, lot, and fee-aware adjacent-cycle
+  checks without changing canonical admission logic.
+- The bounded Engineering Paper preset is now 3 rungs, `100 USDT` fixed quote
+  principal per order, `500 USDT` maximum virtual quote allocation, `25 USDT`
+  fee reserve, `2.5%` normal half-width and `3%` high-volatility half-width
+  (still capped at `3%`). The virtual starting holdings are `0 BTC / 500 USDT`.
+  This retains the five-minute regime-aware adaptation policy and the canonical
+  maximum-width limit; it does not mark the configuration as a research
+  candidate or waive economic gates.
 - Focused connector tests prove an explicit stop skips only terminal depth
   freshness while ordinary closure still checks it; the pipeline-level test
   pins the flag behavior. Another public shakedown is required.
