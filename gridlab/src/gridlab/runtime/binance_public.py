@@ -4254,18 +4254,27 @@ class BinancePublicMarketDataConnector:
         )
         active_start: BinanceGenerationStarted | None = None
         active_closed: BinanceGenerationClosed | None = None
+
+        def tick_observation_pipeline() -> Iterator[BinanceConnectorRecord]:
+            nonlocal source_pipeline_failed, source_pipeline_failure_reason
+            if observation_pipeline is None:
+                return
+            yield from observation_pipeline.tick()
+            if observation_pipeline.failed:
+                source_pipeline_failed = True
+                failure = observation_pipeline.failure_incident
+                source_pipeline_failure_reason = (
+                    failure.incident.kind if failure is not None else None
+                )
+                active.cancel()
+
         try:
             while True:
-                item = active.receive(timeout=self.config.receive_poll_seconds)
                 if observation_pipeline is not None:
-                    yield from observation_pipeline.tick()
-                    if observation_pipeline.failed:
-                        source_pipeline_failed = True
-                        failure = observation_pipeline.failure_incident
-                        source_pipeline_failure_reason = (
-                            failure.incident.kind if failure is not None else None
-                        )
-                        active.cancel()
+                    yield from tick_observation_pipeline()
+                item = active.receive(timeout=self.config.receive_poll_seconds)
+                if isinstance(item, _GenerationMarketEvent) and observation_pipeline is not None:
+                    yield from tick_observation_pipeline()
                 if item is None:
                     if stop_event is not None and stop_event.is_set():
                         active.cancel()

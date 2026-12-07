@@ -565,7 +565,7 @@ def test_connector_ticks_completed_rest_before_processing_received_market_event(
         return ()
 
     def observe_spy(self, observed_event, *, received_monotonic: float):
-        assert tick_states[-1] is True
+        assert tick_states[-2:] == [False, True]
         return ()
 
     monkeypatch.setattr(_BinanceGenerationObservationPipeline, "tick", tick_spy)
