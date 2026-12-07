@@ -133,7 +133,10 @@ def test_refreshes_both_safety_evidence_types_at_generation_start_and_processes_
 
     result = run(instance)
 
-    assert transport.calls == ["/api/v3/time", "/api/v3/exchangeInfo"]
+    assert transport.calls == [
+        "/api/v3/time",
+        "/api/v3/exchangeInfo?symbol=BTCEUR",
+    ]
     assert [type(item[0]).__name__ for item in runtime.evidence] == [
         "BinanceServerTimeEvidenceV1",
         "BinanceExchangeInfoEvidenceV1",

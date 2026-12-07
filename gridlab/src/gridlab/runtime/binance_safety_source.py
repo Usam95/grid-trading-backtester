@@ -71,7 +71,19 @@ class UrllibBinanceSafetyRestTransport:
     def get(
         self, *, path: str, timeout_seconds: float, max_response_bytes: int
     ) -> BinanceHttpResponse:
-        if path not in {_TIME_PATH, _EXCHANGE_INFO_PATH}:
+        request_route = urlsplit(path)
+        if (
+            request_route.scheme
+            or request_route.netloc
+            or request_route.fragment
+            or not (
+                (request_route.path == _TIME_PATH and not request_route.query)
+                or (
+                    request_route.path == _EXCHANGE_INFO_PATH
+                    and re.fullmatch(r"symbol=[A-Z0-9]{1,20}", request_route.query)
+                )
+            )
+        ):
             raise ValueError("unsupported public safety endpoint")
         if (
             isinstance(timeout_seconds, bool)
@@ -82,7 +94,7 @@ class UrllibBinanceSafetyRestTransport:
             or max_response_bytes <= 0
         ):
             raise ValueError("timeout and response byte limit must be positive")
-        endpoint_name = "server time" if path == _TIME_PATH else "exchange info"
+        endpoint_name = "server time" if request_route.path == _TIME_PATH else "exchange info"
         request = urllib.request.Request(
             f"{BINANCE_PUBLIC_REST_ENDPOINT}{path}",
             method="GET",
@@ -96,7 +108,9 @@ class UrllibBinanceSafetyRestTransport:
                 if (
                     parsed.scheme != "https"
                     or parsed.netloc.lower() != "data-api.binance.vision"
-                    or parsed.path != path
+                    or parsed.path != request_route.path
+                    or parsed.query != request_route.query
+                    or parsed.fragment
                 ):
                     raise BinancePublicTransportError(
                         "public safety endpoint escaped the fixed Binance route"
@@ -245,7 +259,7 @@ class BinanceSafetySourceCollector:
         if not re.fullmatch(r"[A-Z0-9]{1,20}", symbol):
             raise ValueError("symbol must be uppercase Binance Spot symbol")
         request_started_at = self._clock()
-        response = self._get(_EXCHANGE_INFO_PATH)
+        response = self._get(f"{_EXCHANGE_INFO_PATH}?symbol={symbol}")
         received_at = self._clock()
         if received_at.value < request_started_at.value:
             raise BinancePublicProtocolError("clock regressed during exchangeInfo request")
@@ -287,7 +301,7 @@ class BinanceSafetySourceCollector:
             )
         return BinanceExchangeInfoEvidenceV1(
             self.policy.identity,
-            BINANCE_PUBLIC_REST_ENDPOINT + _EXCHANGE_INFO_PATH,
+            BINANCE_PUBLIC_REST_ENDPOINT + f"{_EXCHANGE_INFO_PATH}?symbol={symbol}",
             symbol,
             received_at,
             response.body,

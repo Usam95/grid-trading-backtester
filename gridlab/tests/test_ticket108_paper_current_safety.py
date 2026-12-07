@@ -226,7 +226,7 @@ def _current_safety_inputs(**overrides) -> PaperCurrentSafetyInputsV1:
     ).encode()
     exchange_info = BinanceExchangeInfoEvidenceV1(
         policy_identity=source_policy.identity,
-        endpoint="https://data-api.binance.vision/api/v3/exchangeInfo",
+        endpoint=(f"https://data-api.binance.vision/api/v3/exchangeInfo?symbol={context.symbol}"),
         symbol=context.symbol,
         received_at=received_at,
         raw_payload=exchange_payload,

@@ -10,6 +10,7 @@ from gridlab.runtime.binance_public import BinanceHttpResponse, BinancePublicPro
 from gridlab.runtime.binance_safety_source import (
     BinanceSafetySourceCollector,
     BinanceSafetySourcePolicyV1,
+    UrllibBinanceSafetyRestTransport,
 )
 
 
@@ -102,8 +103,10 @@ def test_exchange_info_is_symbol_scoped_and_exact_payload_is_identity_bound() ->
         b'{"filterType":"PRICE_FILTER","tickSize":"0.01"},'
         b'{"filterType":"LOT_SIZE","stepSize":"0.001"}]}]}'
     )
-    source = collector(FakeTransport(raw))
+    transport = FakeTransport(raw)
+    source = collector(transport)
     result = source.collect_exchange_info(symbol="ETHUSDT")
+    assert transport.calls == [("/api/v3/exchangeInfo?symbol=ETHUSDT", 1.5, 4096)]
     assert result.raw_payload == raw
     assert result.payload_sha256 == hashlib.sha256(raw).hexdigest()
     assert result.symbol == "ETHUSDT"
@@ -114,6 +117,7 @@ def test_exchange_info_is_symbol_scoped_and_exact_payload_is_identity_bound() ->
     )
     assert result.filter_types == ("PRICE_FILTER", "LOT_SIZE")
     assert result.identity.startswith("sha256:")
+    assert result.endpoint == ("https://data-api.binance.vision/api/v3/exchangeInfo?symbol=ETHUSDT")
     assert result.is_fresh_at(DomainTime(NOW.value + timedelta(seconds=1)), policy=source.policy)
     assert not result.is_fresh_at(
         DomainTime(NOW.value + timedelta(seconds=6)), policy=source.policy
@@ -122,6 +126,66 @@ def test_exchange_info_is_symbol_scoped_and_exact_payload_is_identity_bound() ->
         DomainTime(NOW.value + timedelta(seconds=1)),
         policy=BinanceSafetySourcePolicyV1(1.5, 4096, timedelta(seconds=2), timedelta(hours=1)),
     )
+
+
+def test_urllib_safety_transport_keeps_symbol_query_on_fixed_binance_route(monkeypatch) -> None:
+    requests: list[tuple[str, float]] = []
+
+    class Response:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def geturl(self) -> str:
+            return self.url
+
+        def read(self, limit: int) -> bytes:
+            assert limit == 4097
+            return b"{}"
+
+    class Opener:
+        def open(self, request, *, timeout: float):
+            requests.append((request.full_url, timeout))
+            return Response(request.full_url)
+
+    monkeypatch.setattr(
+        "gridlab.runtime.binance_safety_source.urllib.request.build_opener",
+        lambda *_handlers: Opener(),
+    )
+    response = UrllibBinanceSafetyRestTransport().get(
+        path="/api/v3/exchangeInfo?symbol=BTCUSDT",
+        timeout_seconds=1.5,
+        max_response_bytes=4096,
+    )
+
+    assert response.body == b"{}"
+    assert requests == [("https://data-api.binance.vision/api/v3/exchangeInfo?symbol=BTCUSDT", 1.5)]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v3/exchangeInfo",
+        "/api/v3/exchangeInfo?symbol=BTCUSDT&symbol=ETHUSDT",
+        "/api/v3/time?symbol=BTCUSDT",
+        "https://example.invalid/api/v3/exchangeInfo?symbol=BTCUSDT",
+    ],
+)
+def test_urllib_safety_transport_rejects_unbounded_or_untrusted_routes(path: str) -> None:
+    with pytest.raises(ValueError, match="unsupported public safety endpoint"):
+        UrllibBinanceSafetyRestTransport().get(
+            path=path,
+            timeout_seconds=1.5,
+            max_response_bytes=4096,
+        )
 
 
 @pytest.mark.parametrize(

@@ -57,7 +57,7 @@ class _SafetyTransport:
         rules = epoch.venue_rules
         self._responses = {
             "/api/v3/time": json.dumps({"serverTime": int(AT.value.timestamp() * 1000)}).encode(),
-            "/api/v3/exchangeInfo": json.dumps(
+            f"/api/v3/exchangeInfo?symbol={symbol}": json.dumps(
                 {
                     "symbols": [
                         {

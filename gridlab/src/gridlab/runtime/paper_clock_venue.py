@@ -47,7 +47,10 @@ def production_venue_rules_from_exchange_info(
         raise TypeError(
             "initial production venue rules require typed Binance exchangeInfo evidence"
         )
-    if evidence.endpoint != BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo":
+    if (
+        evidence.endpoint
+        != BINANCE_PUBLIC_REST_ENDPOINT + f"/api/v3/exchangeInfo?symbol={evidence.symbol}"
+    ):
         raise ValueError(
             "initial production venue rules require the fixed public exchangeInfo endpoint"
         )
@@ -136,7 +139,10 @@ def map_paper_clock_and_venue_evidence(
         or exchange_info.quote_asset != configuration.quote_asset
     ):
         raise ValueError("exchangeInfo symbol and assets do not match the canonical epoch")
-    if exchange_info.endpoint != BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo":
+    if (
+        exchange_info.endpoint
+        != BINANCE_PUBLIC_REST_ENDPOINT + f"/api/v3/exchangeInfo?symbol={exchange_info.symbol}"
+    ):
         raise ValueError("exchangeInfo evidence came from an unexpected endpoint")
     if server_time.endpoint != BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time":
         raise ValueError("server-time evidence came from an unexpected endpoint")
@@ -231,7 +237,10 @@ def current_venue_rule_evidence_from_exchange_info(
         raise ValueError("exchangeInfo must use the active safety policy")
     if not exchange_info.is_fresh_at(decision_time, policy=policy):
         raise ValueError("Binance exchangeInfo evidence is stale at the decision boundary")
-    if exchange_info.endpoint != BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo":
+    if (
+        exchange_info.endpoint
+        != BINANCE_PUBLIC_REST_ENDPOINT + f"/api/v3/exchangeInfo?symbol={exchange_info.symbol}"
+    ):
         raise ValueError("exchangeInfo evidence came from an unexpected endpoint")
     if hashlib.sha256(exchange_info.raw_payload).hexdigest() != exchange_info.payload_sha256:
         raise ValueError("exchangeInfo payload checksum does not match its evidence")

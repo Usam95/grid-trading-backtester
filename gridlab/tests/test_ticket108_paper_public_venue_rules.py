@@ -50,7 +50,7 @@ def exchange_info(*, status: str = "TRADING") -> bytes:
 def evidence(raw: bytes, *, status: str = "TRADING") -> BinanceExchangeInfoEvidenceV1:
     return BinanceExchangeInfoEvidenceV1(
         policy_identity="sha256:" + "1" * 64,
-        endpoint="https://data-api.binance.vision/api/v3/exchangeInfo",
+        endpoint="https://data-api.binance.vision/api/v3/exchangeInfo?symbol=BTCUSDT",
         symbol="BTCUSDT",
         received_at=NOW,
         raw_payload=raw,

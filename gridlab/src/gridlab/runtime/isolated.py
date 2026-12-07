@@ -1841,7 +1841,9 @@ def _decode_safety_source_evidence(
             quote_asset=str(payload["quote_asset"]),
             filter_types=tuple(filters),
         )
-        expected_endpoint = BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo"
+        expected_endpoint = (
+            BINANCE_PUBLIC_REST_ENDPOINT + f"/api/v3/exchangeInfo?symbol={evidence.symbol}"
+        )
     if evidence.endpoint != expected_endpoint or evidence.identity != payload["evidence_identity"]:
         raise ValueError("Binance safety evidence identity or endpoint is invalid")
     return evidence
@@ -7193,16 +7195,17 @@ class SQLiteModeIsolatedRuntime:
             != self._engineering_run_identity.market_data_generation_identity
         ):
             raise ValueError("market-data generation identity does not match the run identity")
+        expected_safety_endpoint = (
+            BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time"
+            if isinstance(evidence, BinanceServerTimeEvidenceV1)
+            else BINANCE_PUBLIC_REST_ENDPOINT + f"/api/v3/exchangeInfo?symbol={evidence.symbol}"
+        )
         if (
             generation.source_name != "binance-public"
             or generation.continuity != "new"
             or generation.predecessor_identity is not None
             or generation.ended_at is not None
-            or evidence.endpoint
-            not in {
-                BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time",
-                BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo",
-            }
+            or evidence.endpoint != expected_safety_endpoint
             or hashlib.sha256(evidence.raw_payload).hexdigest() != evidence.payload_sha256
         ):
             raise ValueError(
@@ -7216,7 +7219,9 @@ class SQLiteModeIsolatedRuntime:
         else:
             configuration = self._seed.active_epoch.configuration
             if (
-                evidence.endpoint != BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo"
+                evidence.endpoint
+                != BINANCE_PUBLIC_REST_ENDPOINT
+                + f"/api/v3/exchangeInfo?symbol={configuration.symbol}"
                 or evidence.symbol != configuration.symbol
                 or evidence.base_asset != configuration.base_asset
                 or evidence.quote_asset != configuration.quote_asset
@@ -7322,7 +7327,10 @@ class SQLiteModeIsolatedRuntime:
                 expected_endpoint = BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/time"
             else:
                 configuration = self._seed.active_epoch.configuration
-                expected_endpoint = BINANCE_PUBLIC_REST_ENDPOINT + "/api/v3/exchangeInfo"
+                expected_endpoint = (
+                    BINANCE_PUBLIC_REST_ENDPOINT
+                    + f"/api/v3/exchangeInfo?symbol={configuration.symbol}"
+                )
                 if (
                     evidence.symbol != configuration.symbol
                     or evidence.base_asset != configuration.base_asset

@@ -66,7 +66,7 @@ def _sources(*, received_age: timedelta = timedelta(seconds=1), status: str = "T
     ).encode()
     exchange = BinanceExchangeInfoEvidenceV1(
         POLICY.identity,
-        "https://data-api.binance.vision/api/v3/exchangeInfo",
+        "https://data-api.binance.vision/api/v3/exchangeInfo?symbol=ETHUSDT",
         "ETHUSDT",
         received,
         exchange_raw,

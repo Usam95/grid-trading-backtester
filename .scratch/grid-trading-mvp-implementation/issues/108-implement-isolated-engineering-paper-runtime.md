@@ -727,6 +727,28 @@ report and this ticket's `Answer`.
   A connector regression distinguishes stopped-loop ticks from ordinary
   operation; a pipeline regression confirms aggregate freshness still runs
   when stopped-loop depth freshness is skipped.
+
+### Keep exchange-rule lookup bounded to the selected market — 2026-12-07
+
+- The next launch passed warmup teardown: the stop-requested generation closed
+  `HEALTHY` after 77,416 observed frames, with 77,276 retained. It then failed
+  in `public_safety_and_plan` because the safety-source response exceeded its
+  2 MiB policy limit. The attempt report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-fee51e37254e7c3e.json`;
+  runtime initialization, database creation, orders, and Paper effects remained
+  zero.
+- Source inspection showed the safety collector requested unfiltered
+  `/api/v3/exchangeInfo`, although the run needs rules for one fixed symbol.
+  Binance documents the optional `symbol` parameter on this endpoint. The
+  collector now requests `/api/v3/exchangeInfo?symbol=<validated symbol>` and
+  the fixed-host transport accepts only that exact bounded query shape; the
+  response cap stays at 2 MiB. It still validates the returned symbol and
+  assets and preserves raw response provenance. See the [official Binance Spot
+  REST API documentation](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#exchange-information).
+- Fake-transport tests verify the symbol-scoped request, the fixed Binance
+  route, and rejection of unfiltered, duplicate-query, time-query, and foreign
+  host paths. No network test substitutes for a later real public-data
+  shakedown.
 - Focused connector tests prove an explicit stop skips only terminal depth
   freshness while ordinary closure still checks it; the pipeline-level test
   pins the flag behavior. Another public shakedown is required.

@@ -39,7 +39,7 @@ class FakeTransport:
     def __init__(self) -> None:
         self.responses = {
             "/api/v3/time": f'{{"serverTime":{int(NOW.value.timestamp() * 1000)}}}'.encode(),
-            "/api/v3/exchangeInfo": (
+            "/api/v3/exchangeInfo?symbol=BTCEUR": (
                 b'{"symbols":[{"symbol":"BTCEUR","status":"TRADING",'
                 b'"baseAsset":"BTC","quoteAsset":"EUR","filters":['
                 b'{"filterType":"PRICE_FILTER","tickSize":"0.01"},'
