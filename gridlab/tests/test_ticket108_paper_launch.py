@@ -468,8 +468,10 @@ def test_live_freshness_policies_allow_measured_subsecond_clock_skew_only():
     assert market_policy.max_last_reconciled_aggregate_age_seconds == 3.0
     assert clock_policy.max_clock_skew == timedelta(milliseconds=1500)
     connector_config = _market_data_config(market_policy)
+    assert connector_config.depth_snapshot_limit == 1000
     assert connector_config.max_buffered_frames == 256
     assert connector_config.max_buffered_bytes == 2 * 1024 * 1024
+    assert connector_config.max_snapshot_bytes == 2 * 1024 * 1024
 
 
 def test_seed_starts_frozen_until_source_bound_paper_evidence_is_persisted():

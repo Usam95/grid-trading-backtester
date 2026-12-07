@@ -561,3 +561,22 @@ report and this ticket's `Answer`.
   actual receive sample.
 - Public startup and the bounded engineering shakedown remain pending. No
   runtime or Paper economic effect has started from this checkpoint.
+
+### Extend the bounded initial BBO coverage — 2026-12-07
+
+- The next public startup attempt, at source revision `1d9256b`, reached the
+  valid snapshot bridge but stopped during warmup when a live depth diff
+  exhausted one side of the known-level BBO book. Its retained report is
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-de6aa5b103c60e8f.json`.
+  The read-only connector diagnostic showed the 100-level snapshot covered bids
+  from 46,962.00 down to 46,940.33 USDT and asks from 46,962.01 up to 46,983.91
+  USDT; the public book moved beyond the known bid levels during warmup. This
+  was a correct fail-closed response to insufficient snapshot coverage.
+- The local Paper profile now requests the maximum supported bounded snapshot
+  of 1,000 levels per side, still subject to the existing 2 MiB response cap.
+  The book continues to admit BBO only within exact levels returned by that
+  snapshot and sequence-validated diffs; exhaustion beyond those levels still
+  fails closed. No synthetic levels or out-of-coverage BBO are introduced.
+- A Paper profile test asserts the 1,000-level snapshot and unchanged 256-frame,
+  2 MiB queue and 2 MiB snapshot bounds. Public startup and the shakedown remain
+  pending; no runtime or Paper economic effect has started from this checkpoint.

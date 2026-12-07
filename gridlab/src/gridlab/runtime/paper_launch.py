@@ -766,7 +766,9 @@ def _market_data_config(
         symbol=PAPER_SYMBOL,
         aggregate_trade_stream_enabled=True,
         aggregate_trade_reconciliation_policy=policy,
-        depth_snapshot_limit=100,
+        # Keep BBO reconstruction bounded while covering fast moves beyond the
+        # narrow 100-level range observed during the public warmup shakedown.
+        depth_snapshot_limit=1000,
         max_message_bytes=256 * 1024,
         max_snapshot_bytes=2 * 1024 * 1024,
         max_aggregate_trade_response_bytes=2 * 1024 * 1024,
