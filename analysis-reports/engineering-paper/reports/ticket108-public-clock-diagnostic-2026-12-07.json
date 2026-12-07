@@ -1,0 +1,52 @@
+{
+  "schema_version": "engineering-paper-public-clock-diagnostic/v1",
+  "observed_date_utc": "2026-12-07",
+  "purpose": "Bounded read-only diagnosis of public Paper startup freshness failures",
+  "authentication_used": false,
+  "runtime_started": false,
+  "orders_or_economic_effects": false,
+  "pair": "BTCUSDT",
+  "endpoints": {
+    "aggregate_trades": "https://data-api.binance.vision/api/v3/aggTrades?symbol=BTCUSDT&limit=1",
+    "server_time": "https://data-api.binance.vision/api/v3/time"
+  },
+  "measurement_definitions": {
+    "aggregate_trade_signed_age_seconds": "local response receipt time minus Binance aggregate-trade T timestamp; negative means Binance T is ahead",
+    "server_midpoint_skew_seconds": "Binance serverTime minus midpoint of local request start and response receipt; positive means server time is ahead",
+    "server_ahead_at_response_seconds": "Binance serverTime minus local response receipt time; positive means server time is ahead"
+  },
+  "samples": [
+    {
+      "aggregate_trade_signed_age_seconds": -0.553188,
+      "aggregate_rest_duration_seconds": 1.281,
+      "server_midpoint_skew_seconds": 1.206,
+      "server_ahead_at_response_seconds": 0.592
+    },
+    {
+      "aggregate_trade_signed_age_seconds": -0.429370,
+      "aggregate_rest_duration_seconds": 1.312,
+      "server_midpoint_skew_seconds": 1.194,
+      "server_ahead_at_response_seconds": 0.587
+    },
+    {
+      "aggregate_trade_signed_age_seconds": -0.502820,
+      "aggregate_rest_duration_seconds": 1.265,
+      "server_midpoint_skew_seconds": 1.213,
+      "server_ahead_at_response_seconds": 0.583
+    }
+  ],
+  "selected_engineering_paper_policy": {
+    "max_exchange_future_skew_seconds": 0.75,
+    "max_server_time_midpoint_skew_seconds": 1.5,
+    "max_aggregate_trade_age_seconds": 3.0,
+    "max_last_reconciled_aggregate_age_seconds": 3.0,
+    "reconciliation_deadline_seconds": 5.0
+  },
+  "policy_rationale": "Three read-only samples fit the explicit 750 ms future-skew and 1.5 s measured-clock-skew bounds. The 3 s source-age limits, 5 s reconciliation deadline, identity overlap, deduplication, and no-gap-inference semantics remain unchanged.",
+  "windows_time_resync": {
+    "command": "w32tm /resync /rediscover",
+    "result": "ACCESS_DENIED",
+    "system_clock_changed": false
+  },
+  "qualification_credit": false
+}

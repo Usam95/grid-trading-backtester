@@ -3086,16 +3086,28 @@ class BinanceAggregateTradeReconciler:
                 "aggregate-trade REST response exceeded its configured duration",
             )
             return self._result(now=now, monotonic_now=monotonic_now)
-        if page.observations and not self._is_fresh(
-            page.observations[-1].aggregate_trade.trade_time,
-            now,
-            max_age=self.policy.max_rest_latest_trade_age_seconds,
-        ):
-            self._fail(
-                BinanceAggregateTradeReconciliationState.STALE,
-                "newest REST aggregate trade is stale or future-dated",
-            )
-            return self._result(now=now, monotonic_now=monotonic_now)
+        if page.observations:
+            newest_trade = page.observations[-1].aggregate_trade
+            trade_age_seconds = (now.value - newest_trade.trade_time.value).total_seconds()
+            if not self._is_fresh(
+                newest_trade.trade_time,
+                now,
+                max_age=self.policy.max_rest_latest_trade_age_seconds,
+            ):
+                self._fail(
+                    BinanceAggregateTradeReconciliationState.STALE,
+                    "newest REST aggregate trade is stale or future-dated; "
+                    f"aggregate_id={newest_trade.aggregate_id}; "
+                    f"trade_time={newest_trade.trade_time.value.isoformat()}; "
+                    f"response_received_at={page.response_received_at.value.isoformat()}; "
+                    f"observed_at={now.value.isoformat()}; "
+                    f"signed_age_seconds={trade_age_seconds:.6f}; "
+                    f"maximum_age_seconds={self.policy.max_rest_latest_trade_age_seconds:.6f}; "
+                    f"maximum_future_skew_seconds="
+                    f"{self.policy.max_exchange_future_skew_seconds:.6f}; "
+                    f"request_duration_seconds={page.request_duration_seconds:.6f}",
+                )
+                return self._result(now=now, monotonic_now=monotonic_now)
 
         if not self._bootstrap_started:
             if page.requested_from_id is not None:
@@ -3185,6 +3197,9 @@ class BinanceAggregateTradeReconciler:
         self._validate_now(now, monotonic_now)
         self._expire_pending(now, monotonic_now)
         if not self._failed and self._last_reconciled_trade is not None:
+            trade_age_seconds = (
+                now.value - self._last_reconciled_trade.trade_time.value
+            ).total_seconds()
             if not self._is_fresh(
                 self._last_reconciled_trade.trade_time,
                 now,
@@ -3192,7 +3207,15 @@ class BinanceAggregateTradeReconciler:
             ):
                 self._fail(
                     BinanceAggregateTradeReconciliationState.STALE,
-                    "last reconciled aggregate trade exceeded its configured age",
+                    "last reconciled aggregate trade is stale or future-dated; "
+                    f"aggregate_id={self._last_reconciled_trade.aggregate_id}; "
+                    f"trade_time={self._last_reconciled_trade.trade_time.value.isoformat()}; "
+                    f"observed_at={now.value.isoformat()}; "
+                    f"signed_age_seconds={trade_age_seconds:.6f}; "
+                    "maximum_age_seconds="
+                    f"{self.policy.max_last_reconciled_aggregate_age_seconds:.6f}; "
+                    f"maximum_future_skew_seconds="
+                    f"{self.policy.max_exchange_future_skew_seconds:.6f}",
                 )
         if self._failed:
             state = self._state

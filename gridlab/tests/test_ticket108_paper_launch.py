@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -18,8 +19,10 @@ from gridlab.runtime.paper_launch import (
     _market_data_config,
     _market_policy,
     _await_initial_generation_and_candles,
+    _close_failed_warmup_records,
     _finish_warmup_generation,
     _runtime_seed,
+    _safety_source_policy,
     _startup_failure_report,
     derive_engineering_paper_shakedown_epoch,
     engineering_paper_shakedown_adaptation_policy,
@@ -344,6 +347,14 @@ def test_warmup_connector_is_stopped_and_closed_before_runtime_setup():
     assert discarded_klines == 1
     assert unadmitted_non_klines == 1
 
+    degraded = replace(closed, quality=CaptureQuality.DEGRADED)
+    with pytest.raises(RuntimeError, match="without healthy capture quality: DEGRADED"):
+        _finish_warmup_generation(
+            iter((degraded,)),
+            expected_generation=generation,
+            stop_event=threading.Event(),
+        )
+
 
 def test_warmup_generation_shutdown_fails_closed_without_its_close_record():
     generation = MarketDataGeneration(
@@ -391,6 +402,26 @@ def test_warmup_handoff_rejects_a_buffered_event_from_another_generation():
         )
 
 
+def test_failed_warmup_closes_connector_without_draining_more_records():
+    closed = []
+
+    def records():
+        try:
+            yield "buffered-event"
+            raise AssertionError("failed warmup cleanup must not drain buffered records")
+        finally:
+            closed.append(True)
+
+    iterator = records()
+    assert next(iterator) == "buffered-event"
+    stop_event = threading.Event()
+
+    _close_failed_warmup_records(iterator, stop_event=stop_event)
+
+    assert stop_event.is_set()
+    assert closed == [True]
+
+
 def test_pre_runtime_failure_report_is_nonqualifying_and_records_zero_effects():
     policy = _market_policy()
     report = _startup_failure_report(
@@ -426,6 +457,16 @@ def test_shakedown_execution_policy_leaves_canonical_order_headroom():
 
     assert policy.max_open_orders == 20
     assert policy.initial_roles == ("BUY",)
+
+
+def test_live_freshness_policies_allow_measured_subsecond_clock_skew_only():
+    market_policy = _market_policy()
+    clock_policy = _safety_source_policy()
+
+    assert market_policy.max_exchange_future_skew_seconds == 0.75
+    assert market_policy.max_rest_latest_trade_age_seconds == 3.0
+    assert market_policy.max_last_reconciled_aggregate_age_seconds == 3.0
+    assert clock_policy.max_clock_skew == timedelta(milliseconds=1500)
 
 
 def test_seed_starts_frozen_until_source_bound_paper_evidence_is_persisted():

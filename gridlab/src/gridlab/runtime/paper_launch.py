@@ -634,9 +634,8 @@ def launch_local_engineering_paper(
         warmup_stop_event.set()
         if warmup_generation_close is None:
             try:
-                warmup_generation_close, *_ = _finish_warmup_generation(
+                _close_failed_warmup_records(
                     warmup_records,
-                    expected_generation=warmup_generation,
                     stop_event=warmup_stop_event,
                 )
             except Exception as close_exc:
@@ -673,9 +672,8 @@ def launch_local_engineering_paper(
         warmup_stop_event.set()
         if warmup_generation_close is None:
             try:
-                warmup_generation_close, *_ = _finish_warmup_generation(
+                _close_failed_warmup_records(
                     warmup_records,
-                    expected_generation=warmup_generation,
                     stop_event=warmup_stop_event,
                 )
             except Exception:
@@ -743,7 +741,7 @@ def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
         max_depth_event_age_seconds=3.0,
         max_depth_receive_age_seconds=3.0,
         max_aggregate_depth_event_skew_seconds=1.0,
-        max_exchange_future_skew_seconds=0.25,
+        max_exchange_future_skew_seconds=0.75,
         rest_poll_interval_seconds=1.0,
         rest_weight_budget_per_minute=240,
         max_pending_aggregate_events=256,
@@ -754,7 +752,7 @@ def _safety_source_policy() -> BinanceSafetySourcePolicyV1:
     return BinanceSafetySourcePolicyV1(
         timeout_seconds=2.0,
         max_response_bytes=2 * 1024 * 1024,
-        max_clock_skew=timedelta(milliseconds=500),
+        max_clock_skew=timedelta(milliseconds=1500),
         max_observation_age=timedelta(seconds=30),
     )
 
@@ -775,7 +773,7 @@ def _market_data_config(
         max_dedupe_entries=4096,
         max_event_age_seconds=3.0,
         max_exchange_event_age_seconds=3.0,
-        max_exchange_future_skew_seconds=0.25,
+        max_exchange_future_skew_seconds=0.75,
         depth_bridge_timeout_seconds=5.0,
         max_snapshot_attempts=3,
         max_reconnects=0,
@@ -897,8 +895,11 @@ def _finish_warmup_generation(
                     "warmup generation did not close on the requested boundary: "
                     f"{record.generation.closure_reason}"
                 )
-            if record.quality is CaptureQuality.FAILED:
-                raise RuntimeError("warmup generation closed with failed capture quality")
+            if record.quality is not CaptureQuality.HEALTHY:
+                raise RuntimeError(
+                    "warmup generation closed without healthy capture quality: "
+                    f"{record.quality.value}"
+                )
             return (
                 record,
                 records_seen,
@@ -920,6 +921,18 @@ def _finish_warmup_generation(
         else:
             non_kline_records_not_admitted += 1
     raise RuntimeError("warmup generation did not close cleanly within its record bound")
+
+
+def _close_failed_warmup_records(
+    records: Iterator[object],
+    *,
+    stop_event: threading.Event,
+) -> None:
+    """Cancel an errored connector without draining more buffered market events."""
+    stop_event.set()
+    close = getattr(records, "close", None)
+    if callable(close):
+        close()
 
 
 def _warmup_record_generation_identity(record: object) -> str | None:

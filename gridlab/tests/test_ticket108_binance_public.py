@@ -612,6 +612,38 @@ def test_aggregate_trade_recovery_rejects_a_stale_committed_anchor() -> None:
     assert snapshot.next_from_id == 100
 
 
+def test_stale_rest_bootstrap_retains_signed_trade_age_and_clock_bounds():
+    policy = _aggregate_trade_policy()
+    reconciler = BinanceAggregateTradeReconciler(symbol="BTCUSDT", policy=policy)
+    response_received_at = _RECEIVED
+    trade_time = DomainTime(_RECEIVED.value + timedelta(milliseconds=400))
+    page = _aggregate_rest_page(
+        [
+            _aggregate_rest_row(
+                100,
+                trade_time_ms=int(trade_time.value.timestamp() * 1000),
+            )
+        ],
+        requested_from_id=None,
+        response_received_at=response_received_at,
+    )
+
+    result = reconciler.apply_rest_page(
+        page,
+        now=response_received_at,
+        monotonic_now=1.0,
+    )
+
+    assert result.snapshot.state == "STALE"
+    assert "signed_age_seconds=-0.400000" in result.snapshot.detail
+    assert f"trade_time={trade_time.value.isoformat()}" in result.snapshot.detail
+    assert (
+        f"response_received_at={response_received_at.value.isoformat()}" in result.snapshot.detail
+    )
+    assert f"observed_at={response_received_at.value.isoformat()}" in result.snapshot.detail
+    assert "maximum_future_skew_seconds=0.250000" in result.snapshot.detail
+
+
 def test_unreconciled_websocket_aggregate_expires_by_source_age() -> None:
     event = _aggregate_event(
         101,

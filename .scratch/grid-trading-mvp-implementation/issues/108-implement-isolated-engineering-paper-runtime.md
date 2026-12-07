@@ -463,13 +463,25 @@ report and this ticket's `Answer`.
   and fails closed on source-generation, freshness, accounting, or recovery
   mismatches. It has no private credentials or venue-order transport.
 - The combined focused Ticket 108, 21, 25, 26, allocation-persistence and
-  safety-posture run passed **539 tests** before startup-failure reporting was
-  added. After that addition, all **19** Paper-launch tests pass. Ruff passes
-  across changed Python files; these deterministic fixture checks do not
-  establish live operation.
-- A pre-runtime failure now emits its own persisted non-qualifying startup
-  report with the exact source incident detail and generation-close metrics;
-  a failed source preflight cannot be mistaken for an operating Paper run.
+  safety-posture run passed **557 tests** after the final code changes. Ruff
+  passes across 92 changed Python files; six files already failed formatting at
+  the `main` baseline were left as-is. The fixture suite does not establish
+  live operation.
+- The first public startup attempt at source revision `d8cbdf4` aborted before
+  runtime initialization. Three bounded read-only Binance samples measured the
+  newest aggregate trade from 429–553 ms ahead of local receive time and the
+  server clock from 1.194–1.213 s ahead at request midpoint. Windows time
+  resync was denied by the execution environment. The samples and policy
+  rationale are in
+  `analysis-reports/engineering-paper/reports/ticket108-public-clock-diagnostic-2026-12-07.json`.
+  The failed startup is retained at
+  `analysis-reports/engineering-paper/reports/ticket108-paper-startup-08be6c6aa3729c75.json`;
+  it records zero orders, dispatches, fills, or Paper effects.
+- The fixed launch policy now allows at most 750 ms future timestamp skew and
+  1.5 s measured local clock skew based on those observations. The 3 s maximum
+  source-age bounds, 5 s reconciliation deadline, stream identity checks, and
+  no-gap inference rule are unchanged. Aborted connector cleanup closes the
+  iterator without draining more buffered market events.
 - The bounded public-data shakedown and its persisted evidence report remain
   required before acceptance can be marked complete. Ticket 29 retention and
   Ticket 30 automatic backup cadence remain separate, incomplete criteria.
