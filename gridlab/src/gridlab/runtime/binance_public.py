@@ -3930,11 +3930,16 @@ class _BinanceGenerationObservationPipeline:
     def failure_incident(self) -> BinanceConnectorIncident | None:
         return self._failure
 
-    def tick(self) -> tuple[BinanceConnectorRecord, ...]:
+    def tick(
+        self,
+        *,
+        check_depth_freshness: bool = True,
+    ) -> tuple[BinanceConnectorRecord, ...]:
         records = list(self._complete_rest_request(wait=False))
         if self._failure is None:
             self._check_aggregate_freshness()
-            self._check_depth_freshness()
+            if check_depth_freshness:
+                self._check_depth_freshness()
         if (
             self._failure is None
             and not self._finished
@@ -4264,7 +4269,8 @@ class BinancePublicMarketDataConnector:
             nonlocal source_pipeline_failed, source_pipeline_failure_reason
             if observation_pipeline is None:
                 return
-            yield from observation_pipeline.tick()
+            stop_requested = stop_event is not None and stop_event.is_set()
+            yield from observation_pipeline.tick(check_depth_freshness=not stop_requested)
             if observation_pipeline.failed:
                 source_pipeline_failed = True
                 failure = observation_pipeline.failure_incident

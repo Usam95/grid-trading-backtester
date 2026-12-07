@@ -565,10 +565,12 @@ def test_connector_ticks_completed_rest_before_processing_received_market_event(
     connector = BinancePublicMarketDataConnector(config)
     monkeypatch.setattr(connector, "_new_generation_worker", lambda **kwargs: worker)
     tick_states: list[bool] = []
+    tick_freshness_checks: list[bool] = []
     finish_freshness_checks: list[bool] = []
 
-    def tick_spy(self):
+    def tick_spy(self, *, check_depth_freshness: bool = True):
         tick_states.append(worker.market_event_delivered)
+        tick_freshness_checks.append(check_depth_freshness)
         return ()
 
     def observe_spy(self, observed_event, *, received_monotonic: float):
@@ -583,9 +585,14 @@ def test_connector_ticks_completed_rest_before_processing_received_market_event(
     monkeypatch.setattr(_BinanceGenerationObservationPipeline, "observe_event", observe_spy)
     monkeypatch.setattr(_BinanceGenerationObservationPipeline, "finish", finish_spy)
 
-    records = list(connector.records(max_reconnects=0))
+    stop_event = threading.Event()
+    if closure_reason == "STOP_REQUESTED":
+        stop_event.set()
+    records = list(connector.records(stop_event=stop_event, max_reconnects=0))
 
     assert any(isinstance(record, BinancePublicMarketEvent) for record in records)
+    assert tick_freshness_checks
+    assert set(tick_freshness_checks) == {check_depth_freshness}
     assert finish_freshness_checks == [check_depth_freshness]
 
 
@@ -659,6 +666,57 @@ def test_observation_pipeline_finish_preserves_explicit_depth_freshness_policy(
 
     assert records == ()
     assert checks == ([True] if check_depth_freshness else [])
+    assert not pipeline.failed
+
+
+def test_observation_pipeline_stop_tick_skips_only_depth_freshness(monkeypatch) -> None:
+    policy = _aggregate_trade_policy()
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        aggregate_trade_stream_enabled=True,
+        aggregate_trade_reconciliation_policy=policy,
+    )
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-public",
+        endpoint="wss://data-stream.binance.vision/stream",
+        subscriptions=config.stream_names,
+        source_identity="generation-stop-tick-freshness",
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_RECEIVED,
+        ended_at=None,
+    )
+    aggregate_checks: list[bool] = []
+    depth_checks: list[bool] = []
+    now = DomainTime(_RECEIVED.value + timedelta(milliseconds=300))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pipeline = _BinanceGenerationObservationPipeline(
+            generation=generation,
+            config=config,
+            rest_transport=_FakeAggregateTradesRestTransport([]),
+            rest_executor=executor,
+            wall_clock=lambda: now,
+            monotonic_clock=lambda: 3.0,
+        )
+        pipeline._next_poll_monotonic = 100.0
+        monkeypatch.setattr(
+            pipeline,
+            "_check_aggregate_freshness",
+            lambda: aggregate_checks.append(True),
+        )
+        monkeypatch.setattr(
+            pipeline,
+            "_check_depth_freshness",
+            lambda: depth_checks.append(True),
+        )
+
+        records = pipeline.tick(check_depth_freshness=False)
+
+    assert records == ()
+    assert aggregate_checks == [True]
+    assert depth_checks == []
     assert not pipeline.failed
 
 

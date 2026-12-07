@@ -713,13 +713,20 @@ report and this ticket's `Answer`.
   generation. During this explicit stop, the connector flushes and validates
   aggregate REST reconciliation; an unconditional final BBO freshness check
   then treated the naturally aging, discarded book as a live failure.
-- `finish()` now retains its normal depth-freshness check for ordinary
-  generation closure and planned rotation, but skips only that terminal check
-  when the generation closure reason is `STOP_REQUESTED`. Per-event/tick and
-  BBO-admission freshness, depth bridge/sequence validation, aggregate REST
-  reconciliation, and healthy-capture closure requirements remain unchanged.
-  The runtime is not operating on that warmup generation, so no market effects
-  can follow the stop; the active Paper generation starts separately.
+- The first correction skipped the terminal depth-freshness check in `finish()`
+  for `STOP_REQUESTED`, while retaining it for ordinary closure and planned
+  rotation. A retry exposed an earlier periodic `tick()` check in the receive
+  loop: the stopped warmup generation naturally aged while its close was
+  draining REST. The connector now also skips only tick-time BBO freshness
+  while the caller's stop event is set. Aggregate freshness and REST
+  reconciliation continue; admitted-event freshness, BBO admission checks,
+  depth bridge/sequence validation, normal periodic checks, and healthy-capture
+  closure requirements remain in force.
+- The stopped warmup generation is not passed to the runtime and produces no
+  market effects. Runtime startup obtains a separate fresh public generation.
+  A connector regression distinguishes stopped-loop ticks from ordinary
+  operation; a pipeline regression confirms aggregate freshness still runs
+  when stopped-loop depth freshness is skipped.
 - Focused connector tests prove an explicit stop skips only terminal depth
   freshness while ordinary closure still checks it; the pipeline-level test
   pins the flag behavior. Another public shakedown is required.
