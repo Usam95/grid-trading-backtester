@@ -67,8 +67,12 @@ def _cost_policy(*, fee_rate: str = "0.001") -> PaperLiquidationCostPolicyV1:
     )
 
 
-def _configured_runtime(path, *, maximum_age: timedelta = timedelta(seconds=4)):
+def _configured_runtime(
+    path, *, maximum_age: timedelta = timedelta(seconds=4), posture: SafetyPosture | None = None
+):
     seed = replace(runtime_seed(), environment="ENGINEERING_PAPER")
+    if posture is not None:
+        seed = replace(seed, safety=replace(seed.safety, posture=posture))
     execution_policy = EngineeringPaperExecutionPolicy(
         fee_rate=Decimal("0.001"),
         fee_asset="EUR",
@@ -240,6 +244,65 @@ def test_initial_risk_baseline_commits_once_with_source_provenance_and_survives_
     recovered = reopened.recover(recovered_at=DomainTime(AT.value + timedelta(seconds=4)))
     assert recovered.paper_initial_risk_baseline is not None
     assert recovered.paper_initial_risk_baseline.identity == baseline.identity
+
+
+def test_start_enables_operation_from_the_unevaluated_launcher_seed_posture(tmp_path) -> None:
+    from gridlab.runtime.isolated import (
+        OperatorCommandKind,
+        OperatorCommandLifecycle,
+        OperatorCommandRequest,
+    )
+
+    runtime, seed, _profile, context, _policy = _configured_runtime(
+        tmp_path / "paper-seed-posture-start.sqlite", posture=SafetyPosture.FROZEN
+    )
+    _commit_allocation(runtime, context)
+    _admit_depth(runtime)
+    assert runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    projection = runtime.projection()
+    assert projection.safety_posture is SafetyPosture.FROZEN
+    assert projection.paper_safety_runtime_state is None
+
+    requested = DomainTime(AT.value + timedelta(seconds=3))
+    receipt = runtime.admit_operator_command(
+        OperatorCommandRequest(
+            schema_version="operator-command-request/v1",
+            kind=OperatorCommandKind.START,
+            operator_id="local-engineering-operator",
+            environment="ENGINEERING_PAPER",
+            run_id=seed.run_id,
+            idempotency_key="seed-posture-start",
+            nonce="seed-posture-start-nonce",
+            requested_at=requested,
+            expires_at=DomainTime(requested.value + timedelta(minutes=1)),
+        ),
+        admitted_at=requested,
+    )
+    assert receipt.admitted, receipt.refusal_reason
+    result = runtime.confirm_operator_command(
+        receipt.command_id, confirmed_at=DomainTime(requested.value + timedelta(milliseconds=1))
+    )
+
+    assert result.lifecycle is OperatorCommandLifecycle.APPLIED
+    started = runtime.projection()
+    assert started.runtime_phase is RuntimePhase.OPERATING
+    assert not started.dispatch_interlock_active
+    assert started.safety_posture is not SafetyPosture.FROZEN
+    assert runtime.operating_boundaries(after_sequence=0)[-1].enabled is True
+
+
+def test_start_keeps_a_latched_freeze_that_current_safety_established(tmp_path) -> None:
+    from gridlab.runtime.isolated import _apply_start_safety_posture
+
+    assert _apply_start_safety_posture(SafetyPosture.FROZEN, safety_state=object()) is (
+        SafetyPosture.FROZEN
+    )
+    assert _apply_start_safety_posture(SafetyPosture.FROZEN, safety_state=None) is (
+        SafetyPosture.NORMAL
+    )
+    assert _apply_start_safety_posture(SafetyPosture.CLOSED, safety_state=None) is (
+        SafetyPosture.CLOSED
+    )
 
 
 def test_prebaseline_aggregate_trade_allows_baseline_and_preserves_sequence(tmp_path) -> None:

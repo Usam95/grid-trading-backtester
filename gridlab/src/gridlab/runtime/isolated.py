@@ -2658,6 +2658,21 @@ def _paper_current_evidence_category(item: RuntimeIngressItem) -> str | None:
     return None
 
 
+def _apply_start_safety_posture(
+    posture: SafetyPosture, *, safety_state: object | None
+) -> SafetyPosture:
+    """Replace only the unobserved seed freeze when START authorizes operation.
+
+    A run is seeded FROZEN because no current evidence exists yet. Current safety
+    is built only from an aggregate observation while OPERATING, so the seed
+    placeholder cannot be cleared any other way. Once a current-safety state has
+    been recorded, a FROZEN posture is an evaluated latch and START keeps it.
+    """
+    if posture is SafetyPosture.FROZEN and safety_state is None:
+        return SafetyPosture.NORMAL
+    return posture
+
+
 def _operating_enabled(projection: RuntimeProjection) -> bool:
     return (
         projection.runtime_phase is RuntimePhase.OPERATING
@@ -7581,6 +7596,9 @@ class SQLiteModeIsolatedRuntime:
         elif kind is OperatorCommandKind.START:
             runtime_phase = RuntimePhase.OPERATING
             dispatch_interlock_active = False
+            safety_posture = _apply_start_safety_posture(
+                safety_posture, safety_state=projection.paper_safety_runtime_state
+            )
 
         readiness = _readiness_for(
             runtime_phase,
