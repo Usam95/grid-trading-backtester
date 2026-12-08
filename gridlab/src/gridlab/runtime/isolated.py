@@ -5655,6 +5655,13 @@ class SQLiteModeIsolatedRuntime:
                 causation_event_id=item.event.event_id,
                 prior_decision=prior_decision,
                 bootstrap_history_identity=bootstrap_identity,
+                max_future_skew=(
+                    timedelta(
+                        seconds=self._paper_market_freshness_policy.max_exchange_future_skew_seconds
+                    )
+                    if self._paper_market_freshness_policy is not None
+                    else timedelta(0)
+                ),
             )
         except (TypeError, ValueError) as exc:
             return f"paper_adaptation_window_invalid:{type(exc).__name__}"

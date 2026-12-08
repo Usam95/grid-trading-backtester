@@ -249,6 +249,23 @@ def test_boundary_duplicate_never_enters_the_window_twice(tmp_path) -> None:
     assert observation.sequence_end - observation.sequence_start == count - 1
 
 
+def test_exchange_stamp_ahead_of_local_clock_within_skew_still_builds_the_window(tmp_path) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    runtime = booted.runtime
+    live_open = _first_live_open_ms()
+    _admit_bootstrap(booted, last_open_ms=live_open - MINUTE_MS, count=_window_minutes(booted))
+    ingress = BinancePublicMarketDataRuntimeIngress(
+        runtime, policy_identity=booted.market_policy.identity
+    )
+    ingress.bind_generation(BinanceGenerationStarted(booted.generation))
+    # Received 250 ms before the exchange event stamp: a behind local clock.
+    record = _live_kline(booted, live_open, -250)
+    assert ingress.admit_closed_kline(record, committed_at=_at(20)).admitted
+    assert runtime.process_next(committed_at=_at(30)) is not None
+    assert len(_pending_observations(runtime)) == 1
+    assert not runtime.projection().dispatch_interlock_active
+
+
 def test_early_full_fill_reacts_using_durable_bootstrap_adaptation(tmp_path) -> None:
     booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
     runtime = booted.runtime

@@ -35,6 +35,7 @@ def build_paper_adaptation_observation(
     generation_identity: str,
     decision_time: DomainTime,
     prior_decision: PriorDecisionEvidence | None = None,
+    max_future_skew: timedelta = timedelta(0),
 ) -> AdaptationObservation:
     """Build an exact past-only observation from a complete closed-candle window.
 
@@ -73,7 +74,8 @@ def build_paper_adaptation_observation(
         raise ValueError("Paper adaptation candle sequence gap prevents a complete observation")
     if any(item.candle_bar.closed_at.value > decision_time.value for item in window):
         raise ValueError("Paper adaptation candle did not close before decision time")
-    if any(item.event_time.value > item.received_time.value for item in window):
+    # Exchange stamps may lead the local receive clock by the configured skew.
+    if any(item.event_time.value - item.received_time.value > max_future_skew for item in window):
         raise ValueError("Paper adaptation source event occurred after its receive time")
     if any(item.received_time.value > decision_time.value for item in window):
         raise ValueError("Paper adaptation candle was received after decision time")
@@ -109,6 +111,7 @@ def build_paper_adaptation_ingress_item(
     causation_event_id: str,
     prior_decision: PriorDecisionEvidence | None = None,
     bootstrap_history_identity: str | None = None,
+    max_future_skew: timedelta = timedelta(0),
 ) -> RuntimeIngressItem:
     """Build a codec-ready adaptation ingress item from journaled closed candles.
 
@@ -132,6 +135,7 @@ def build_paper_adaptation_ingress_item(
         generation_identity=generation_identity,
         decision_time=decision_time,
         prior_decision=prior_decision,
+        max_future_skew=max_future_skew,
     )
     payload = {
         "generation_identity": generation_identity,
