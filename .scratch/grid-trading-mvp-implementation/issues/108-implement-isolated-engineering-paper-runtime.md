@@ -1369,3 +1369,5 @@ report and this ticket's `Answer`.
   launcher with stubbed transports (the launcher hard-wires its transports).
 - Ruff: 16 full-repository errors are identical at HEAD (same tool/config) and
   none are in touched files.
+
+- First 60 s live diagnostic (clean source 117d34e) failed closed before START at the REST-to-WebSocket handoff: the REST fetch preceded a minute boundary and the stream connected after it (expected 1796715780000, observed 1796715840000). Evidence: ticket108-paper-shakedown-e23754ee40eb2505.json in the validation worktree ticket108-validation-117d34e. Change: a bounded (at most 5 candles) missed interval is now backfilled from a second REST fetch (own history identity, only the missing candles, kept as REST bootstrap rows) and recorded in live_kline_handoff.backfilled_history_identities; without the callback or beyond the bound the handoff still fails closed. Covered by test_live_handoff_backfills_only_a_bounded_missed_interval_through_the_callback.

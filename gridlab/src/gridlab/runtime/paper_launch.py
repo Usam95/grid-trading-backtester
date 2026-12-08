@@ -27,7 +27,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Iterator, cast
+from typing import Callable, Iterator, cast
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationObservation
@@ -422,6 +422,7 @@ def launch_local_engineering_paper(
     initial_live_kline: BinancePublicMarketEvent | None = None
     active_generation_identity: str | None = None
     pre_start_records_discarded = 0
+    backfilled_histories: list[_InitialKlineHistory] = []
     live_kline_handoff_seconds: float | None = None
     startup_preparation_seconds: float | None = None
     database_path: Path | None = None
@@ -660,6 +661,32 @@ def launch_local_engineering_paper(
             row_payloads=initial_candle_history.row_payloads,
             row_payload_sha256=initial_candle_history.row_payload_sha256,
         )
+        backfilled_histories.clear()
+
+        def backfill_missed_klines(expected: int, observed: int) -> None:
+            history = _fetch_initial_kline_history(
+                symbol=PAPER_SYMBOL,
+                safety_collector=safety_collector,
+                adaptation_policy=engineering_paper_shakedown_adaptation_policy(),
+                maximum_response_seconds=market_policy.max_rest_response_duration_seconds,
+            )
+            selected = [
+                index
+                for index, candle in enumerate(history.candles)
+                if expected <= candle.source_sequence < observed
+            ]
+            if len(selected) != (observed - expected) // 60_000:
+                raise ValueError("REST backfill does not cover the missed live Kline interval")
+            runtime.admit_paper_bootstrap_candles(
+                history_identity=history.source_identity,
+                endpoint=history.endpoint,
+                response_payload_sha256=history.response_payload_sha256,
+                candles=tuple(history.candles[index] for index in selected),
+                row_payloads=tuple(history.row_payloads[index] for index in selected),
+                row_payload_sha256=tuple(history.row_payload_sha256[index] for index in selected),
+            )
+            backfilled_histories.append(history)
+
         (
             live_generation,
             initial_live_kline,
@@ -671,6 +698,7 @@ def launch_local_engineering_paper(
             expected_generation_identity=active_generation_identity,
             expected_sequence=initial_candle_history.latest_sequence + 60_000,
             stop_event=stop_event,
+            backfill=backfill_missed_klines,
         )
         startup_preparation_seconds = time.monotonic() - launch_started_monotonic
         runner = BinancePublicRuntimeRunner(
@@ -768,6 +796,7 @@ def launch_local_engineering_paper(
         initial_live_kline=initial_live_kline,
         pre_start_records_discarded=pre_start_records_discarded,
         live_kline_handoff_seconds=live_kline_handoff_seconds,
+        handoff_backfills=tuple(backfilled_histories),
         startup_preparation_seconds=startup_preparation_seconds,
         execution_policy=plan.execution_policy,
         runner_result=runner_result,
@@ -1081,6 +1110,7 @@ def _await_live_kline_handoff(
     expected_generation_identity: str,
     expected_sequence: int,
     stop_event: threading.Event,
+    backfill: Callable[[int, int], None] | None = None,
 ) -> tuple[MarketDataGeneration, BinancePublicMarketEvent, Iterator[object], int, float]:
     """Require the first live closed Kline to immediately follow the REST history."""
     started = time.monotonic()
@@ -1132,10 +1162,20 @@ def _await_live_kline_handoff(
             if candle.symbol != PAPER_SYMBOL or candle.interval != "1m":
                 raise ValueError("live handoff Kline differs from the fixed Paper market")
             if candle.source_sequence != expected_sequence:
-                raise ValueError(
-                    "REST-to-WebSocket Kline sequence is not contiguous: "
-                    f"expected={expected_sequence}, observed={candle.source_sequence}"
-                )
+                gap_ms = candle.source_sequence - expected_sequence
+                if (
+                    backfill is None
+                    or gap_ms <= 0
+                    or gap_ms % 60_000
+                    or gap_ms > ADAPTATION_CANDLE_COUNT * 60_000
+                ):
+                    raise ValueError(
+                        "REST-to-WebSocket Kline sequence is not contiguous: "
+                        f"expected={expected_sequence}, observed={candle.source_sequence}"
+                    )
+                # A minute boundary passed between the REST fetch and the stream
+                # connection: the missed closed candles are fetched, not assumed.
+                backfill(expected_sequence, candle.source_sequence)
             return generation, record, iterator, skipped_records, time.monotonic() - started
         skipped_records += 1
     raise RuntimeError("live Kline handoff exceeded the bounded record limit")
@@ -1321,6 +1361,7 @@ def _collect_run_evidence(
     initial_live_kline: BinancePublicMarketEvent | None,
     pre_start_records_discarded: int,
     live_kline_handoff_seconds: float | None,
+    handoff_backfills: tuple[_InitialKlineHistory, ...],
     startup_preparation_seconds: float | None,
     execution_policy: EngineeringPaperExecutionPolicy,
     runner_result: BinanceRunnerResult | None,
@@ -1520,6 +1561,9 @@ def _collect_run_evidence(
             "initial_kline_history": _initial_kline_history_evidence(initial_candle_history),
             "live_kline_handoff": {
                 "expected_next_sequence": initial_candle_history.latest_sequence + 60_000,
+                "backfilled_history_identities": [
+                    history.source_identity for history in handoff_backfills
+                ],
                 "observed_sequence": (
                     initial_live_kline.closed_kline.source_sequence
                     if initial_live_kline is not None
@@ -1532,8 +1576,11 @@ def _collect_run_evidence(
                 "gap_free": (
                     initial_live_kline is not None
                     and initial_live_kline.closed_kline is not None
-                    and initial_live_kline.closed_kline.source_sequence
-                    == initial_candle_history.latest_sequence + 60_000
+                    and (
+                        initial_live_kline.closed_kline.source_sequence
+                        == initial_candle_history.latest_sequence + 60_000
+                        or bool(handoff_backfills)
+                    )
                 ),
                 "wait_seconds": live_kline_handoff_seconds,
                 "pre_start_records_discarded": pre_start_records_discarded,

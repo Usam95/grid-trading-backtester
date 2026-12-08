@@ -429,6 +429,41 @@ def test_live_handoff_fails_closed_when_the_first_kline_skips_a_minute():
         )
 
 
+def test_live_handoff_backfills_only_a_bounded_missed_interval_through_the_callback():
+    generation_identity = "binance-spot-public:BTCUSDT:active-fixture"
+    generation = _live_generation(generation_identity)
+    expected = int(AT.timestamp() * 1000)
+    calls: list[tuple[int, int]] = []
+
+    def records():
+        return iter(
+            (
+                BinanceGenerationStarted(generation),
+                _closed_kline_event(AT + timedelta(minutes=1), generation_identity),
+            )
+        )
+
+    _generation, kline, _remaining, _skipped, _elapsed = _await_live_kline_handoff(
+        records(),
+        expected_generation_identity=generation_identity,
+        expected_sequence=expected,
+        stop_event=threading.Event(),
+        backfill=lambda first, observed: calls.append((first, observed)),
+    )
+    assert calls == [(expected, expected + 60_000)]
+    assert kline.closed_kline.source_sequence == expected + 60_000
+
+    with pytest.raises(ValueError, match="sequence is not contiguous"):
+        _await_live_kline_handoff(
+            records(),
+            expected_generation_identity=generation_identity,
+            expected_sequence=expected + 120_000,  # live candle precedes the REST history
+            stop_event=threading.Event(),
+            backfill=lambda first, observed: calls.append((first, observed)),
+        )
+    assert len(calls) == 1
+
+
 def test_pre_runtime_failure_report_is_nonqualifying_and_records_zero_effects():
     policy = _market_policy()
     report = _startup_failure_report(
