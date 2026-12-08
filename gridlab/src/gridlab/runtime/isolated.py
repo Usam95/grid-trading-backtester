@@ -5619,6 +5619,8 @@ class SQLiteModeIsolatedRuntime:
             SELECT transition_json
             FROM runtime_journal
             WHERE json_extract(item_json, '$.kind') = ?
+              AND json_extract(transition_json, '$.kind')
+                  IS NOT 'paper-adaptation-observation-retained/v1'
             ORDER BY processing_sequence DESC
             LIMIT 1
             """,
@@ -8812,7 +8814,31 @@ class SQLiteModeIsolatedRuntime:
                 and item.kind is IngressItemKind.MARKET_EVENT
                 and item.aggregate_trade_observation is not None
             )
-            if self._seed.environment == "ENGINEERING_PAPER" and (
+            if (
+                self._seed.environment == "ENGINEERING_PAPER"
+                and item.kind is IngressItemKind.ADAPTATION_OBSERVATION
+                and entry.projection.runtime_phase is not RuntimePhase.OPERATING
+            ):
+                # Bootstrap evidence can complete before operator START; it is
+                # retained for later decisions, and no transition is evaluated
+                # or refused while the runtime is not operating.
+                entry = self._finalize_paper_order_decision_entry(
+                    entry,
+                    prior_fingerprint=prior.fingerprint,
+                    transition_payload={
+                        "kind": "paper-adaptation-observation-retained/v1",
+                        "profile_kind": "ENGINEERING_PAPER",
+                        "evidence_authority": "NON_QUALIFYING",
+                        "source_event_id": item.event.event_id,
+                        "runtime_phase": entry.projection.runtime_phase.value,
+                        "command_ids": [],
+                    },
+                    changed_commands=entry.changed_commands,
+                    safety_posture=entry.projection.safety_posture,
+                    dispatch_interlock_active=entry.projection.dispatch_interlock_active,
+                    paper_safety_runtime_state=entry.projection.paper_safety_runtime_state,
+                )
+            elif self._seed.environment == "ENGINEERING_PAPER" and (
                 item.kind is IngressItemKind.ADAPTATION_OBSERVATION or transition_market_recheck
             ):
                 if _paper_safety_batch_history is not None:

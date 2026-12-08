@@ -266,6 +266,24 @@ def test_exchange_stamp_ahead_of_local_clock_within_skew_still_builds_the_window
     assert not runtime.projection().dispatch_interlock_active
 
 
+def test_adaptation_completed_before_start_is_retained_without_freezing(tmp_path) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    runtime = booted.runtime
+    live_open = _first_live_open_ms()
+    _admit_bootstrap(booted, last_open_ms=live_open - MINUTE_MS, count=_window_minutes(booted))
+    runtime.recover(recovered_at=_at(5))
+    assert runtime.projection().runtime_phase.value == "FROZEN_READY"
+
+    _admit_live(booted, live_open, 850)
+    entry = runtime.process_next(committed_at=_at(860))
+    assert entry is not None
+    assert entry.transition_payload["kind"] == "paper-adaptation-observation-retained/v1"
+    assert runtime.projection().runtime_phase.value == "FROZEN_READY"
+    assert not runtime.command_states() or all(
+        state.lifecycle.value != "DISPATCHED" for state in runtime.command_states()
+    )
+
+
 def test_early_full_fill_reacts_using_durable_bootstrap_adaptation(tmp_path) -> None:
     booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
     runtime = booted.runtime
