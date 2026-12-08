@@ -10,8 +10,11 @@ from gridlab.runtime.paper_capital import (
     build_paper_capital_commitment_facts,
     current_paper_capital_source_identity,
 )
-from gridlab.runtime.paper_current_safety import build_paper_current_safety_bundle
-from test_ticket108_paper_current_safety import _current_safety_inputs
+from gridlab.runtime.paper_current_safety import (
+    _PaperCurrentSafetyConstruction,
+    build_paper_current_safety_bundle,
+)
+from test_ticket108_paper_current_safety import _current_safety_inputs, _pending_buy_intent
 
 
 def _with_current_commitment(inputs, amount: str):
@@ -114,3 +117,49 @@ def test_current_commitment_over_envelope_fails_closed() -> None:
 
     assert bundle.safety.paper_posture is SafetyPosture.FROZEN
     assert "worst_case_commitment_exceeds_envelope" in bundle.safety.paper_reason_codes
+
+
+@pytest.mark.parametrize("amount", ["100", "125", "260"])
+def test_source_construction_matches_validating_compatibility_bundle(amount: str) -> None:
+    inputs = _with_current_commitment(_current_safety_inputs(), amount)
+    construction = _PaperCurrentSafetyConstruction(
+        allocation=inputs.allocation,
+        epoch=inputs.active_epoch,
+        context=inputs.run_context,
+        policy=inputs.capital_policy,
+        quote_commitment=inputs.capital_evidence.source_quote_commitment,
+        pending_buys=inputs.pending_buy_decisions,
+        execution_policy=inputs.execution_policy,
+    )
+    source_inputs = replace(inputs, capital_evidence=construction.capital_evidence)
+
+    bundle, rules = construction.build_with_venue_rules(source_inputs)
+    assert bundle == build_paper_current_safety_bundle(inputs)
+    from gridlab.runtime.paper_clock_venue import current_venue_rule_evidence_from_exchange_info
+
+    assert rules == current_venue_rule_evidence_from_exchange_info(
+        exchange_info=inputs.exchange_info_evidence,
+        policy=inputs.clock_policy,
+        decision_time=inputs.decision_time,
+        epoch=inputs.active_epoch,
+    )
+
+
+def test_source_construction_rejects_changed_pending_buys() -> None:
+    inputs = _with_current_commitment(_current_safety_inputs(), "125")
+    construction = _PaperCurrentSafetyConstruction(
+        allocation=inputs.allocation,
+        epoch=inputs.active_epoch,
+        context=inputs.run_context,
+        policy=inputs.capital_policy,
+        quote_commitment=inputs.capital_evidence.source_quote_commitment,
+        pending_buys=inputs.pending_buy_decisions,
+        execution_policy=inputs.execution_policy,
+    )
+    changed = replace(
+        inputs,
+        capital_evidence=construction.capital_evidence,
+        pending_buy_decisions=(_pending_buy_intent(inputs),),
+    )
+    with pytest.raises(ValueError, match="differ from their capital sources"):
+        construction.build(changed)

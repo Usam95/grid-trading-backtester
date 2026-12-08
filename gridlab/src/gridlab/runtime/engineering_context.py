@@ -149,7 +149,7 @@ class EngineeringPaperRunContext:
 
     def evidence_metadata(self) -> dict[str, Any]:
         payload = self.to_payload()
-        payload["identity"] = self.identity
+        payload["identity"] = content_identity(self.schema_version, payload)
         return payload
 
     @classmethod
@@ -391,7 +391,7 @@ class CanonicalOnlineOrderIntentV1:
 
     def evidence_metadata(self) -> dict[str, Any]:
         payload = self.to_payload()
-        payload["identity"] = self.identity
+        payload["identity"] = content_identity(self.schema_version, payload)
         return payload
 
     @classmethod

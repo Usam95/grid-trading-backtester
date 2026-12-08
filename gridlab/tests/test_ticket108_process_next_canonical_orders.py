@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -12,9 +14,11 @@ import pytest
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationState
 from gridlab.canonical.events import CanonicalEvent, DomainTime
+from gridlab.canonical.operator_controls import StopDisposition
 from gridlab.canonical.safety import SafetyPosture
 from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime.binance_ingress import BinancePublicMarketDataRuntimeIngress
+from gridlab.runtime.binance_runner import BinanceOperatingInterval, BinancePublicRuntimeRunner
 from gridlab.runtime.binance_public import (
     BinanceAggregateTradeReconciliationPolicy,
     BinanceGenerationStarted,
@@ -180,16 +184,18 @@ def _capital_policy(seed, profile, context, execution_policy) -> PaperCapitalSaf
     )
 
 
-def _later_aggregate_trade_record(*, generation, policy, price: str, event_time: DomainTime):
+def _later_aggregate_trade_record(
+    *, generation, policy, price: str, event_time: DomainTime, aggregate_id: int = 24
+):
     """Build distinct exact REST evidence for a later full Paper fill."""
     source = _record()
     trade = replace(
         source.observation.aggregate_trade,
-        source_event_key="BTCEUR@aggTrade:24",
-        source_sequence=24,
-        aggregate_id=24,
-        first_trade_id=47,
-        last_trade_id=48,
+        source_event_key=f"BTCEUR@aggTrade:{aggregate_id}",
+        source_sequence=aggregate_id,
+        aggregate_id=aggregate_id,
+        first_trade_id=aggregate_id * 2 - 1,
+        last_trade_id=aggregate_id * 2,
         trade_time=event_time,
         received_time=event_time,
         price=price,
@@ -249,7 +255,11 @@ def _later_aggregate_trade_record(*, generation, policy, price: str, event_time:
 
 
 def _boot_runtime_with_accepted_initial_buy(
-    tmp_path, *, initial_base: str = "0", initial_quote_holdings: str = "200"
+    tmp_path,
+    *,
+    initial_base: str = "0",
+    initial_quote_holdings: str = "200",
+    max_open_orders: int = 10,
 ) -> SimpleNamespace:
     """Boot an explicitly STARTed Paper runtime whose initial BUY was accepted."""
     seed = runtime_seed()
@@ -275,7 +285,7 @@ def _boot_runtime_with_accepted_initial_buy(
         quote_asset="EUR",
         participation_cap=Decimal("0.05"),
         queue_ahead=Decimal("0"),
-        max_open_orders=10,
+        max_open_orders=max_open_orders,
         initial_roles=("BUY",),
     )
     profile = replace(
@@ -537,6 +547,1106 @@ def _persisted_state(runtime):
             "SELECT COUNT(*) FROM runtime_ingress WHERE processed = 0"
         ).fetchone()[0]
     return allocation, outbox, unprocessed
+
+
+def test_paper_decision_reuses_the_transaction_validated_projection(tmp_path, monkeypatch) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    record = _later_aggregate_trade_record(
+        generation=booted.generation, policy=booted.market_policy, price="100", event_time=at
+    )
+    assert booted.ingress.admit(record, committed_at=at).admitted
+    calls = 0
+    projection = booted.runtime._projection
+
+    def counted(connection, **kwargs):
+        nonlocal calls
+        calls += 1
+        return projection(connection, **kwargs)
+
+    monkeypatch.setattr(booted.runtime, "_projection", counted)
+    entry = booted.runtime.process_next(committed_at=at)
+    assert entry is not None
+    assert (
+        entry.projection.paper_safety_runtime_state.processing_sequence == entry.processing_sequence
+    )
+    assert calls == 1
+
+
+def test_paper_no_decision_reuses_allocation_validated_by_safety(tmp_path, monkeypatch) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    runtime = booted.runtime
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    record = _later_aggregate_trade_record(
+        generation=booted.generation, policy=booted.market_policy, price="100", event_time=at
+    )
+    assert booted.ingress.admit(record, committed_at=at).admitted
+    journal = runtime._allocation_journal
+    assert journal is not None
+    projection = journal._projection
+    safety = runtime._build_current_paper_safety_in_transaction
+    decision = runtime._record_paper_canonical_order_decision
+    calls = 0
+    calls_after_safety = None
+
+    def counted_projection(connection):
+        nonlocal calls
+        calls += 1
+        return projection(connection)
+
+    def counted_safety(*args, **kwargs):
+        nonlocal calls_after_safety
+        result = safety(*args, **kwargs)
+        calls_after_safety = calls
+        return result
+
+    def checked_decision(*args, **kwargs):
+        result = decision(*args, **kwargs)
+        assert calls_after_safety is not None
+        assert calls == calls_after_safety
+        return result
+
+    monkeypatch.setattr(journal, "_projection", counted_projection)
+    monkeypatch.setattr(runtime, "_build_current_paper_safety_in_transaction", counted_safety)
+    monkeypatch.setattr(runtime, "_record_paper_canonical_order_decision", checked_decision)
+    entry = runtime.process_next(committed_at=at)
+    assert entry is not None
+    assert not entry.changed_commands
+
+
+def test_paper_operator_stop_records_its_committed_operating_boundary(tmp_path) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    runtime = booted.runtime
+    before = runtime.operating_boundaries(after_sequence=0)
+    at = DomainTime(AT.value + timedelta(seconds=1))
+    request = OperatorCommandRequest(
+        schema_version="operator-command-request/v1",
+        kind=OperatorCommandKind.OPERATOR_STOP,
+        operator_id="local-test",
+        environment="ENGINEERING_PAPER",
+        run_id=booted.seed.run_id,
+        idempotency_key="stop-boundary",
+        nonce="stop-boundary",
+        requested_at=at,
+        expires_at=DomainTime(at.value + timedelta(minutes=1)),
+        disposition=StopDisposition.RETAIN_HOLDING,
+    )
+    preview = runtime.admit_operator_command(request, admitted_at=at)
+    assert preview.lifecycle is OperatorCommandLifecycle.PREVIEW_ISSUED
+    result = runtime.confirm_operator_command(preview.command_id, confirmed_at=at)
+    assert result.lifecycle is OperatorCommandLifecycle.APPLIED
+    projection = runtime.projection()
+    assert projection.runtime_phase is RuntimePhase.OPERATING
+    assert projection.dispatch_interlock_active
+    after = runtime.operating_boundaries(after_sequence=before[-1].sequence)
+    assert len(after) == 1
+    assert not after[0].enabled
+    assert after[0].observed_at is not None
+    assert after[0].monotonic_seconds is not None
+
+
+def test_paper_operator_stop_boundary_rolls_back_with_projection(tmp_path, monkeypatch) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    runtime = booted.runtime
+    before = runtime.projection()
+    cursor = runtime.operating_boundary_cursor()
+    at = DomainTime(AT.value + timedelta(seconds=1))
+    preview = runtime.admit_operator_command(
+        OperatorCommandRequest(
+            schema_version="operator-command-request/v1",
+            kind=OperatorCommandKind.OPERATOR_STOP,
+            operator_id="local-test",
+            environment="ENGINEERING_PAPER",
+            run_id=booted.seed.run_id,
+            idempotency_key="rollback-stop",
+            nonce="rollback-stop",
+            requested_at=at,
+            expires_at=DomainTime(at.value + timedelta(minutes=1)),
+            disposition=StopDisposition.RETAIN_HOLDING,
+        ),
+        admitted_at=at,
+    )
+
+    def fail_before_commit(connection, *, before, after):
+        assert before and not after
+        connection.execute("INSERT INTO runtime_operating_boundary (enabled) VALUES (0)")
+        raise RuntimeError("injected boundary commit failure")
+
+    monkeypatch.setattr(runtime, "_commit_operating_transition", fail_before_commit)
+    with pytest.raises(RuntimeError, match="injected boundary commit failure"):
+        runtime.confirm_operator_command(preview.command_id, confirmed_at=at)
+    assert runtime.projection() == before
+    assert runtime.operating_boundaries(after_sequence=cursor) == ()
+
+
+def test_disabled_boundary_is_sampled_before_commit_and_survives_scheduling_delay(
+    tmp_path, monkeypatch
+) -> None:
+    import gridlab.runtime.isolated as isolated
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    runtime = booted.runtime
+    cursor = runtime.operating_boundary_cursor()
+    clock = SimpleNamespace(seconds=2.0)
+    monkeypatch.setattr(isolated, "time", SimpleNamespace(monotonic=lambda: clock.seconds))
+
+    class DelayedCommit:
+        def __init__(self, connection):
+            self.connection = connection
+            self.commits = 0
+
+        def execute(self, *args):
+            return self.connection.execute(*args)
+
+        def commit(self):
+            self.commits += 1
+            clock.seconds = 3.0
+            self.connection.commit()
+            clock.seconds = 13.0
+
+    with runtime._connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        delayed = DelayedCommit(connection)
+        runtime._commit_operating_transition(delayed, before=True, after=False)
+    (boundary,) = runtime.operating_boundaries(after_sequence=cursor)
+    assert delayed.commits == 1
+    assert boundary.monotonic_seconds == 2.0
+    assert boundary.monotonic_seconds <= 3.0
+    assert boundary.clock_domain == isolated._OPERATING_CLOCK_DOMAIN
+
+
+def test_missing_start_evidence_does_not_prevent_frozen_recovery(tmp_path) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    with booted.runtime._connect() as connection:
+        connection.execute("DELETE FROM runtime_operating_boundary")
+    with pytest.raises(RuntimeError, match="no durable enabled START"):
+        booted.runtime.operating_start_certificate()
+    recovered = booted.runtime.recover(recovered_at=DomainTime(AT.value + timedelta(seconds=2)))
+    assert recovered.runtime_phase is RuntimePhase.FROZEN_READY
+    assert recovered.dispatch_interlock_active
+
+
+@pytest.mark.parametrize("external_signal", [False, True])
+def test_runner_certifies_timer_freeze_but_not_unobserved_stop_signal(
+    tmp_path, external_signal
+) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    stop = threading.Event()
+    interval = BinanceOperatingInterval(clock=lambda: DomainTime(AT.value + timedelta(seconds=2)))
+    runner = BinancePublicRuntimeRunner(
+        connector=None,
+        ingress=SimpleNamespace(bind_generation=lambda record: None),
+        runtime=booted.runtime,
+        clock=lambda: DomainTime(AT.value + timedelta(seconds=2)),
+    )
+
+    def records():
+        if external_signal:
+            stop.set()
+        else:
+            assert stop.wait(5)
+        yield from ()
+
+    result = runner.run(
+        operator_start_confirmed=True,
+        stop_event=stop,
+        max_records=10,
+        max_seconds=0.1,
+        records=records(),
+        initial_generation=booted.generation,
+        operating_interval=interval,
+    )
+    assert booted.runtime.projection().runtime_phase is RuntimePhase.FROZEN_READY
+    if external_signal:
+        assert result.stop_reason == "operator_stop"
+        assert not interval.certified
+    else:
+        assert result.stop_reason == "time_budget"
+        assert interval.certified
+        assert interval.seconds >= 0.1
+
+
+def test_unobserved_stop_before_durable_freeze_cannot_certify_duration(tmp_path) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    stop = threading.Event()
+    at = DomainTime(AT.value + timedelta(seconds=2))
+    interval = BinanceOperatingInterval(clock=lambda: at)
+    runner = BinancePublicRuntimeRunner(
+        connector=None,
+        ingress=SimpleNamespace(bind_generation=lambda record: None),
+        runtime=booted.runtime,
+        clock=lambda: at,
+    )
+
+    def records():
+        stop.set()
+        assert booted.runtime.freeze_operation(stopped_at=at)
+        yield from ()
+
+    runner.run(
+        operator_start_confirmed=True,
+        stop_event=stop,
+        max_records=10,
+        max_seconds=10,
+        records=records(),
+        initial_generation=booted.generation,
+        operating_interval=interval,
+    )
+    assert not interval.certified
+    assert booted.runtime.projection().runtime_phase is RuntimePhase.FROZEN_READY
+
+
+@pytest.mark.parametrize("transition", ["stop", "freeze", "unknown-domain"])
+def test_paper_runner_uses_independent_disabled_boundary(tmp_path, transition, monkeypatch) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    runtime = booted.runtime
+    ready = threading.Event()
+    stopped = threading.Event()
+    errors = []
+    boundary = []
+    released = []
+    disabled_committed = []
+    start = runtime.operating_boundaries(after_sequence=0)[-1]
+    assert start.enabled
+    at = DomainTime(AT.value + timedelta(seconds=1))
+
+    def operator() -> None:
+        try:
+            assert ready.wait(5)
+            cursor = runtime.operating_boundary_cursor()
+            if transition in {"stop", "unknown-domain"}:
+                if transition == "unknown-domain":
+                    import gridlab.runtime.isolated as isolated
+
+                    monkeypatch.setattr(isolated, "_OPERATING_CLOCK_DOMAIN", "different-process")
+                request = OperatorCommandRequest(
+                    schema_version="operator-command-request/v1",
+                    kind=OperatorCommandKind.OPERATOR_STOP,
+                    operator_id="local-test",
+                    environment="ENGINEERING_PAPER",
+                    run_id=booted.seed.run_id,
+                    idempotency_key="independent-stop",
+                    nonce="independent-stop",
+                    requested_at=at,
+                    expires_at=DomainTime(at.value + timedelta(minutes=1)),
+                    disposition=StopDisposition.RETAIN_HOLDING,
+                )
+                preview = runtime.admit_operator_command(request, admitted_at=at)
+                result = runtime.confirm_operator_command(preview.command_id, confirmed_at=at)
+                assert result.lifecycle is OperatorCommandLifecycle.APPLIED
+            else:
+                _admit_fill(booted)
+                entry = runtime.process_next(
+                    committed_at=DomainTime(AT.value + timedelta(milliseconds=920))
+                )
+                assert entry is not None
+                assert entry.projection.safety_posture is SafetyPosture.FROZEN
+            disabled_committed.append(time.monotonic())
+            boundary.extend(runtime.operating_boundaries(after_sequence=cursor))
+            projection = runtime.projection()
+            assert projection.runtime_phase is RuntimePhase.OPERATING
+            assert projection.dispatch_interlock_active
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            stopped.set()
+
+    def records():
+        ready.set()
+        assert stopped.wait(5)
+        time.sleep(0.2)
+        released.append(time.monotonic())
+        yield from ()
+
+    def clock():
+        return DomainTime(AT.value + timedelta(seconds=2))
+
+    interval = BinanceOperatingInterval(clock=clock)
+    runner = BinancePublicRuntimeRunner(
+        connector=None,
+        ingress=SimpleNamespace(bind_generation=lambda record: None),
+        runtime=runtime,
+        clock=clock,
+    )
+    worker = threading.Thread(target=operator)
+    worker.start()
+    before_runner = time.monotonic()
+    try:
+        options = dict(
+            operator_start_confirmed=True,
+            stop_event=threading.Event(),
+            max_records=10,
+            max_seconds=10,
+            records=records(),
+            initial_generation=booted.generation,
+            operating_interval=interval,
+        )
+        if transition == "unknown-domain":
+            with pytest.raises(RuntimeError, match="operating-boundary"):
+                runner.run(**options)
+            result = None
+        else:
+            result = runner.run(**options)
+    finally:
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert not errors
+    assert len(boundary) == 1
+    if transition == "unknown-domain":
+        assert not interval.certified
+        assert runtime.projection().runtime_phase is RuntimePhase.FROZEN_READY
+        return
+    assert result is not None
+    assert result.stop_reason == "runtime_disabled"
+    assert interval.certified
+    assert interval._started_monotonic >= before_runner
+    assert boundary[0].monotonic_seconds <= disabled_committed[0]
+    assert interval.seconds <= disabled_committed[0] - before_runner
+    assert interval.ended_at == boundary[0].observed_at
+    assert released[0] - boundary[0].monotonic_seconds >= 0.2
+
+
+def test_current_safety_derives_capital_once_per_market_observation(tmp_path, monkeypatch) -> None:
+    from gridlab.runtime import isolated, paper_current_safety
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+
+    calls = 0
+    derive_capital = paper_current_safety.build_paper_capital_commitment_facts
+
+    def measured_capital(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return derive_capital(*args, **kwargs)
+
+    monkeypatch.setattr(
+        isolated, "build_paper_capital_commitment_facts", measured_capital, raising=False
+    )
+    monkeypatch.setattr(
+        paper_current_safety, "build_paper_capital_commitment_facts", measured_capital
+    )
+    entries = booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert len(entries) == 2
+    assert all(entry.projection.paper_safety_runtime_state is not None for entry in entries)
+    assert calls == len(entries)
+
+
+def test_batch_reuses_simulator_state_without_losing_market_observations(
+    tmp_path, monkeypatch
+) -> None:
+    from gridlab.runtime.paper_store import EngineeringPaperSnapshotStore
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 28):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+
+    loads = 0
+    original_load = EngineeringPaperSnapshotStore._load_owned_engine
+
+    def measured_load(store, owner):
+        nonlocal loads
+        loads += 1
+        return original_load(store, owner)
+
+    monkeypatch.setattr(EngineeringPaperSnapshotStore, "_load_owned_engine", measured_load)
+    entries = booted.runtime.process_next_batch(max_items=4, clock=lambda: at)
+    assert len(entries) == 4
+    assert all(
+        entry.projection.paper_safety_runtime_state.processing_sequence == entry.processing_sequence
+        for entry in entries
+    )
+    assert loads < 2 * len(entries)
+    with booted.runtime._connect() as connection:
+        snapshot = EngineeringPaperSnapshotStore(
+            connection,
+            profile=booted.profile,
+            run_context=booted.context,
+            run_identity=booted.profile.bind_run(
+                run_id=booted.context.run_id,
+                market_data_generation_identity=booted.generation.source_identity,
+            ),
+            market_data_generation_identity=booted.generation.source_identity,
+            execution_policy=booted.execution_policy,
+        ).load()
+    assert snapshot is not None
+    assert {f"BTCEUR:{aggregate_id}" for aggregate_id in range(24, 28)} <= set(
+        snapshot.engineering_seen_aggregate_ids
+    )
+    assert not snapshot.state.fills
+
+
+def test_batch_discards_simulator_mutated_before_savepoint_rollback(tmp_path, monkeypatch) -> None:
+    from gridlab.runtime.paper import PaperSimulationEngine
+    from gridlab.runtime.paper_store import EngineeringPaperSnapshotStore
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+
+    original_process = PaperSimulationEngine.process_market_event
+    failed = False
+
+    def fail_after_mutation(simulator, event):
+        nonlocal failed
+        result = original_process(simulator, event)
+        if not failed:
+            failed = True
+            raise ValueError("injected failure after simulator mutation")
+        return result
+
+    monkeypatch.setattr(PaperSimulationEngine, "process_market_event", fail_after_mutation)
+    entries = booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert len(entries) == 2
+    assert entries[0].transition_payload["kind"] == "paper-fill-refusal/v1"
+    assert entries[0].projection.dispatch_interlock_active
+    with booted.runtime._connect() as connection:
+        snapshot = EngineeringPaperSnapshotStore(
+            connection,
+            profile=booted.profile,
+            run_context=booted.context,
+            run_identity=booted.profile.bind_run(
+                run_id=booted.context.run_id,
+                market_data_generation_identity=booted.generation.source_identity,
+            ),
+            market_data_generation_identity=booted.generation.source_identity,
+            execution_policy=booted.execution_policy,
+        ).load()
+    assert snapshot is not None
+    assert "BTCEUR:24" not in snapshot.engineering_seen_aggregate_ids
+    assert "BTCEUR:25" in snapshot.engineering_seen_aggregate_ids
+    assert not snapshot.state.fills
+
+
+def test_savepoint_rollback_invalidates_owned_fill_transition_in_same_batch(
+    tmp_path, monkeypatch
+) -> None:
+    import gridlab.runtime.paper_fill_economics as economics
+    from gridlab.runtime.paper_store import EngineeringPaperSnapshotStore, PaperSnapshotStoreError
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    _admit_fill(booted)
+    at = DomainTime(AT.value + timedelta(milliseconds=920))
+    record = _later_aggregate_trade_record(
+        generation=booted.generation,
+        policy=booted.market_policy,
+        price="100",
+        event_time=at,
+        aggregate_id=25,
+    )
+    assert booted.ingress.admit(record, committed_at=at).admitted
+    captured = []
+    original_process = EngineeringPaperSnapshotStore._process_owned_market_event
+
+    def reject_after_fill(**kwargs):
+        captured.append((kwargs["transition"], kwargs["fill"], kwargs["market"]))
+        raise ValueError("injected failure after owned fill")
+
+    def check_after_rollback(store, *args):
+        if captured:
+            transition, fill, market = captured[0]
+            with pytest.raises(PaperSnapshotStoreError, match="not the owned market transition"):
+                transition.assert_bound(fill, market)
+        return original_process(store, *args)
+
+    monkeypatch.setattr(economics, "_paper_fill_batch_from_owned_transition", reject_after_fill)
+    monkeypatch.setattr(
+        EngineeringPaperSnapshotStore, "_process_owned_market_event", check_after_rollback
+    )
+    entries = booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert len(entries) == 2
+    assert len(captured) == 1
+    assert entries[0].transition_payload["kind"] == "paper-fill-refusal/v1"
+    assert not booted.runtime.allocation_projection().fills
+
+
+def test_batch_rejects_changed_simulator_snapshot_and_rolls_back(tmp_path, monkeypatch) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    prior = booted.runtime.projection()
+    original_safety = booted.runtime._build_current_paper_safety_in_transaction
+    calls = 0
+
+    def tamper_snapshot(connection, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            connection.execute(
+                "UPDATE engineering_paper_snapshots SET payload = ?",
+                ('{"codec_version":"paper-snapshot-codec/v1"}',),
+            )
+        return original_safety(connection, **kwargs)
+
+    monkeypatch.setattr(
+        booted.runtime, "_build_current_paper_safety_in_transaction", tamper_snapshot
+    )
+    with pytest.raises(ValueError, match="snapshot"):
+        booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert booted.runtime.projection() == prior
+    assert len(booted.runtime.pending_ingress()) == 2
+    monkeypatch.setattr(
+        booted.runtime, "_build_current_paper_safety_in_transaction", original_safety
+    )
+    assert len(booted.runtime.process_next_batch(max_items=2, clock=lambda: at)) == 2
+
+
+def test_current_safety_selection_is_bounded_across_transactions(tmp_path, monkeypatch) -> None:
+    import gridlab.runtime.isolated as isolated
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    in_safety = False
+    counts = []
+    decodes = 0
+    original_safety = booted.runtime._build_current_paper_safety_in_transaction
+    original_decode = isolated._decode_ingress_item
+
+    def measured_safety(*args, **kwargs):
+        nonlocal in_safety, decodes
+        decodes = 0
+        in_safety = True
+        try:
+            return original_safety(*args, **kwargs)
+        finally:
+            in_safety = False
+            counts.append(decodes)
+
+    def measured_decode(payload):
+        nonlocal decodes
+        if in_safety:
+            decodes += 1
+        return original_decode(payload)
+
+    monkeypatch.setattr(
+        booted.runtime, "_build_current_paper_safety_in_transaction", measured_safety
+    )
+    monkeypatch.setattr(isolated, "_decode_ingress_item", measured_decode)
+    for aggregate_id in range(24, 46):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+        assert booted.runtime.process_next(committed_at=at) is not None
+
+    assert len(counts) == 22
+    assert counts[-1] <= counts[0] + 2
+
+
+def test_current_safety_does_not_select_future_admitted_depth(tmp_path, monkeypatch) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    aggregate = _later_aggregate_trade_record(
+        generation=booted.generation,
+        policy=booted.market_policy,
+        price="100",
+        event_time=at,
+        aggregate_id=24,
+    )
+    assert booted.ingress.admit(aggregate, committed_at=at).admitted
+    depth = _depth_item_at(event_time=at, received_time=at, source_sequence=1003)
+    event = CanonicalEvent.create(
+        schema=depth.event.schema,
+        source=depth.event.source,
+        source_event_key=depth.event.source_event_key,
+        source_sequence=depth.event.source_sequence,
+        event_time=depth.event.event_time,
+        received_time=depth.event.received_time,
+        correlation_id=depth.event.correlation_id,
+        causation_id=depth.event.causation_id,
+        payload={
+            **depth.event.payload,
+            "market_data_policy_identity": booted.market_policy.identity,
+        },
+    )
+    depth = replace(depth, event=event, market_data_generation=booted.generation)
+    assert booted.runtime.admit_transport_observation(depth, committed_at=at).admitted
+    observed = []
+    original = booted.runtime._build_current_paper_safety_in_transaction
+
+    def capture(*args, **kwargs):
+        result = original(*args, **kwargs)
+        observed.append(result.bundle.valuation_evidence.observed_at)
+        return result
+
+    monkeypatch.setattr(booted.runtime, "_build_current_paper_safety_in_transaction", capture)
+    assert booted.runtime.process_next(committed_at=at) is not None
+    assert booted.runtime.process_next(committed_at=at) is not None
+    next_aggregate = _later_aggregate_trade_record(
+        generation=booted.generation,
+        policy=booted.market_policy,
+        price="100",
+        event_time=at,
+        aggregate_id=25,
+    )
+    assert booted.ingress.admit(next_aggregate, committed_at=at).admitted
+    assert booted.runtime.process_next(committed_at=at) is not None
+    assert observed == [DomainTime(AT.value + timedelta(milliseconds=650)), at]
+
+
+@pytest.mark.parametrize("corruption", ["watermark", "generation"])
+def test_current_evidence_rebuild_and_binding_refusal(tmp_path, corruption) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    with booted.runtime._connect() as connection:
+        before = connection.execute("SELECT * FROM paper_current_evidence").fetchone()
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DELETE FROM paper_current_evidence")
+        booted.runtime._rebuild_paper_current_evidence(connection)
+        assert connection.execute("SELECT * FROM paper_current_evidence").fetchone() == before
+        connection.commit()
+        if corruption == "watermark":
+            connection.execute(
+                "UPDATE paper_current_evidence SET processing_watermark = processing_watermark - 1"
+            )
+        else:
+            connection.execute(
+                "UPDATE paper_current_evidence SET generation = ?",
+                ("sha256:incompatible-generation",),
+            )
+        connection.commit()
+    aggregate = _later_aggregate_trade_record(
+        generation=booted.generation,
+        policy=booted.market_policy,
+        price="100",
+        event_time=at,
+        aggregate_id=24,
+    )
+    assert booted.ingress.admit(aggregate, committed_at=at).admitted
+    with pytest.raises(ValueError, match="watermark"):
+        booted.runtime.process_next(committed_at=at)
+    assert len(booted.runtime.pending_ingress()) == 1
+
+
+def test_batch_safety_does_not_redecode_unchanged_ingress_history(tmp_path, monkeypatch) -> None:
+    import gridlab.runtime.isolated as isolated
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 28):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    with booted.runtime._connect() as connection:
+        history_count = connection.execute(
+            "SELECT count(*) FROM runtime_ingress WHERE processed = 1"
+        ).fetchone()[0]
+
+    in_safety = False
+    decodes = 0
+    original_safety = booted.runtime._build_current_paper_safety_in_transaction
+    original_decode = isolated._decode_ingress_item
+
+    def measured_safety(*args, **kwargs):
+        nonlocal in_safety
+        in_safety = True
+        try:
+            return original_safety(*args, **kwargs)
+        finally:
+            in_safety = False
+
+    def measured_decode(payload):
+        nonlocal decodes
+        if in_safety:
+            decodes += 1
+        return original_decode(payload)
+
+    monkeypatch.setattr(
+        booted.runtime, "_build_current_paper_safety_in_transaction", measured_safety
+    )
+    monkeypatch.setattr(isolated, "_decode_ingress_item", measured_decode)
+    entries = booted.runtime.process_next_batch(max_items=4, clock=lambda: at)
+    assert len(entries) == 4
+    assert all(
+        entry.projection.paper_safety_runtime_state.processing_sequence == entry.processing_sequence
+        for entry in entries
+    )
+    # Three selected historical facts are decoded again for each later decision.
+    assert decodes <= history_count + 16
+
+
+def test_recovery_audits_historical_ingress_mutation(tmp_path, monkeypatch) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    original_safety = booted.runtime._build_current_paper_safety_in_transaction
+    calls = 0
+
+    def mutate_history(connection, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            connection.execute(
+                "UPDATE runtime_ingress SET item_json = ? WHERE ingress_sequence = 1",
+                ("{tampered",),
+            )
+        return original_safety(connection, **kwargs)
+
+    monkeypatch.setattr(
+        booted.runtime, "_build_current_paper_safety_in_transaction", mutate_history
+    )
+    assert len(booted.runtime.process_next_batch(max_items=2, clock=lambda: at)) == 2
+    monkeypatch.setattr(
+        booted.runtime, "_build_current_paper_safety_in_transaction", original_safety
+    )
+    with pytest.raises(ValueError, match="processed Paper ingress differs from its journal"):
+        booted.runtime.recover(recovered_at=at)
+
+
+def test_current_evidence_rebuild_rejects_changed_historical_projection(tmp_path) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    with booted.runtime._connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            "SELECT processing_sequence, projection_json FROM runtime_journal "
+            "ORDER BY processing_sequence LIMIT 1"
+        ).fetchone()
+        payload = json.loads(row[1])
+        payload["replay_fingerprint"] = "sha256:" + "0" * 64
+        connection.execute(
+            "UPDATE runtime_journal SET projection_json = ? WHERE processing_sequence = ?",
+            (json.dumps(payload), row[0]),
+        )
+        with pytest.raises(ValueError, match="journal projection"):
+            booted.runtime._rebuild_paper_current_evidence(connection)
+        connection.rollback()
+
+
+def test_committed_batch_projection_bytes_match_journal_and_returned_state(tmp_path) -> None:
+    import gridlab.runtime.isolated as isolated
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    entries = booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert len(entries) == 2
+    with booted.runtime._connect() as connection:
+        for entry in entries:
+            row = connection.execute(
+                "SELECT projection_json, projection_fingerprint FROM runtime_journal "
+                "WHERE processing_sequence = ?",
+                (entry.processing_sequence,),
+            ).fetchone()
+            assert row == (
+                isolated._json(isolated._encode_projection(entry.projection)),
+                entry.projection.fingerprint,
+            )
+        assert (
+            connection.execute(
+                "SELECT projection_json, projection_fingerprint FROM runtime_projection"
+            ).fetchone()
+            == row
+        )
+
+
+def test_batch_revalidates_unchanged_baseline_without_reconstructing_it(tmp_path, monkeypatch):
+    import gridlab.runtime.isolated as isolated
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 28):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    in_baseline_validation = False
+    decodes = 0
+    original_validate = booted.runtime._validate_paper_baseline_journal
+    original_decode = isolated._decode_projection
+
+    def measured_validate(*args, **kwargs):
+        nonlocal in_baseline_validation
+        in_baseline_validation = True
+        try:
+            return original_validate(*args, **kwargs)
+        finally:
+            in_baseline_validation = False
+
+    def measured_decode(payload):
+        nonlocal decodes
+        if in_baseline_validation:
+            decodes += 1
+        return original_decode(payload)
+
+    monkeypatch.setattr(booted.runtime, "_validate_paper_baseline_journal", measured_validate)
+    monkeypatch.setattr(isolated, "_decode_projection", measured_decode)
+    assert len(booted.runtime.process_next_batch(max_items=4, clock=lambda: at)) == 4
+    assert decodes == 2
+
+
+def test_batch_baseline_journal_mutation_invalidates_reuse_and_rolls_back(tmp_path, monkeypatch):
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    before = booted.runtime.projection()
+    validate = booted.runtime._validate_paper_baseline_journal
+    calls = 0
+
+    def mutate(connection, baseline, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            connection.execute(
+                "UPDATE runtime_journal SET transition_json = ? WHERE processing_sequence = ?",
+                ("{}", baseline.processing_sequence),
+            )
+        return validate(connection, baseline, **kwargs)
+
+    monkeypatch.setattr(booted.runtime, "_validate_paper_baseline_journal", mutate)
+    with pytest.raises(ValueError, match="baseline journal transition identity is invalid"):
+        booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert booted.runtime.projection() == before
+    assert len(booted.runtime.pending_ingress()) == 2
+    monkeypatch.setattr(booted.runtime, "_validate_paper_baseline_journal", validate)
+    assert len(booted.runtime.process_next_batch(max_items=2, clock=lambda: at)) == 2
+
+
+def test_batch_reuses_exact_just_written_safety_projection(tmp_path, monkeypatch):
+    import gridlab.runtime.isolated as isolated
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 28):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    in_validation = False
+    decodes = 0
+    validate = booted.runtime._validate_paper_safety_runtime_state_journal
+    decode = isolated._decode_projection
+
+    def measured_validate(*args, **kwargs):
+        nonlocal in_validation
+        in_validation = True
+        try:
+            return validate(*args, **kwargs)
+        finally:
+            in_validation = False
+
+    def measured_decode(payload):
+        nonlocal decodes
+        if in_validation:
+            decodes += 1
+        return decode(payload)
+
+    monkeypatch.setattr(
+        booted.runtime, "_validate_paper_safety_runtime_state_journal", measured_validate
+    )
+    monkeypatch.setattr(isolated, "_decode_projection", measured_decode)
+    assert len(booted.runtime.process_next_batch(max_items=4, clock=lambda: at)) == 4
+    assert decodes == 1
+
+
+def test_batch_safety_journal_mutation_invalidates_reuse_and_rolls_back(tmp_path, monkeypatch):
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    before = booted.runtime.projection()
+    validate = booted.runtime._validate_paper_safety_runtime_state_journal
+    calls = 0
+
+    def mutate(connection, state, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            connection.execute(
+                "UPDATE runtime_journal SET projection_json = ? WHERE processing_sequence = ?",
+                ("{}", state.processing_sequence),
+            )
+        return validate(connection, state, **kwargs)
+
+    monkeypatch.setattr(booted.runtime, "_validate_paper_safety_runtime_state_journal", mutate)
+    with pytest.raises((KeyError, ValueError)):
+        booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert booted.runtime.projection() == before
+    assert len(booted.runtime.pending_ingress()) == 2
+    monkeypatch.setattr(booted.runtime, "_validate_paper_safety_runtime_state_journal", validate)
+    assert len(booted.runtime.process_next_batch(max_items=2, clock=lambda: at)) == 2
+
+
+def test_batch_reuses_exact_just_written_runtime_projection(tmp_path, monkeypatch):
+    import gridlab.runtime.isolated as isolated
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 28):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    in_projection = False
+    decodes = 0
+    projection = booted.runtime._projection
+    decode = isolated._decode_projection
+
+    def measured_projection(*args, **kwargs):
+        nonlocal in_projection
+        in_projection = True
+        try:
+            return projection(*args, **kwargs)
+        finally:
+            in_projection = False
+
+    def measured_decode(payload):
+        nonlocal decodes
+        if in_projection:
+            decodes += 1
+        return decode(payload)
+
+    monkeypatch.setattr(booted.runtime, "_projection", measured_projection)
+    monkeypatch.setattr(isolated, "_decode_projection", measured_decode)
+    assert len(booted.runtime.process_next_batch(max_items=4, clock=lambda: at)) == 4
+    assert decodes == 4
+
+
+def test_batch_runtime_projection_mutation_invalidates_reuse_and_rolls_back(tmp_path, monkeypatch):
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    before = booted.runtime.projection()
+    projection = booted.runtime._projection
+    calls = 0
+
+    def mutate(connection, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            connection.execute("UPDATE runtime_projection SET projection_json = '{}'")
+        return projection(connection, **kwargs)
+
+    monkeypatch.setattr(booted.runtime, "_projection", mutate)
+    with pytest.raises((KeyError, ValueError)):
+        booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert booted.runtime.projection() == before
+    assert len(booted.runtime.pending_ingress()) == 2
+    monkeypatch.setattr(booted.runtime, "_projection", projection)
+    assert len(booted.runtime.process_next_batch(max_items=2, clock=lambda: at)) == 2
+
+
+def test_batch_mutated_cached_projection_is_reconstructed_from_storage(tmp_path, monkeypatch):
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="100",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    expected_lifecycle = booted.runtime.projection().grid_lifecycle
+    process = booted.runtime.process_next
+    calls = 0
+
+    def mutate_cached(**kwargs):
+        nonlocal calls
+        entry = process(**kwargs)
+        calls += 1
+        if calls == 1:
+            object.__setattr__(entry.projection, "grid_lifecycle", "TAMPERED")
+        return entry
+
+    monkeypatch.setattr(booted.runtime, "process_next", mutate_cached)
+    entries = booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert len(entries) == 2
+    assert entries[1].projection.grid_lifecycle == expected_lifecycle
+    assert booted.runtime.projection().grid_lifecycle == expected_lifecycle
 
 
 def test_process_next_emits_canonical_paper_orders_after_confirmed_start_and_recovers_frozen(

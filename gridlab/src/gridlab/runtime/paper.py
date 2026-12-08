@@ -353,6 +353,13 @@ class PaperSimulationEngine:
         ``EngineeringPaperSnapshotStore``. This check is deliberately local to
         the simulator: it does not accept caller assertions about health.
         """
+        snapshot, integrity, _payload = self._prepare_current_snapshot()
+        PaperSimulationEngine.restore(snapshot)
+        return integrity
+
+    def _prepare_current_snapshot(
+        self,
+    ) -> tuple[PaperSimulationSnapshot, PaperSimulationIntegrity, str]:
         if self.execution_profile != "ENGINEERING_PAPER":
             raise ValueError("simulator integrity check requires ENGINEERING_PAPER")
         state = self._state
@@ -531,13 +538,10 @@ class PaperSimulationEngine:
                 raise ValueError("Engineering Paper balances differ from simulator holdings")
 
         # Use the same versioned identity contract as the SQLite snapshot codec.
-        from gridlab.runtime.paper_snapshot_identity import paper_snapshot_identity
+        from gridlab.runtime.paper_snapshot_codec import _encode_snapshot_document
 
-        snapshot_identity = paper_snapshot_identity(
-            snapshot,
-            validate=PaperSimulationEngine.restore,
-        )
-        return PaperSimulationIntegrity(
+        payload, snapshot_identity = _encode_snapshot_document(snapshot)
+        integrity = PaperSimulationIntegrity(
             schema_version="paper-simulation-integrity/v1",
             snapshot_identity=snapshot_identity,
             order_count=len(state.orders),
@@ -549,6 +553,7 @@ class PaperSimulationEngine:
             quote_holdings=state.quote_holdings,
             frozen=state.frozen,
         )
+        return snapshot, integrity, payload
 
     @classmethod
     def restore(

@@ -8,25 +8,59 @@ authoritative journal/projection transaction.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import Protocol
 
 from gridlab.canonical._identity import content_identity
+from gridlab.runtime.binance_public import BinanceAggregateTradeObservationRecord
 from gridlab.runtime.engineering_context import EngineeringPaperRunContext
 from gridlab.runtime.engineering_profile import EngineeringPaperProfile, EngineeringPaperRunIdentity
 from gridlab.runtime.paper import (
     PaperEvidenceKind,
     PaperExecutionState,
+    PaperFillRecord,
     PaperSimulationEngine,
+    PaperSimulationIntegrity,
     PaperSimulationSnapshot,
     PaperSimulationState,
 )
 from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
-from gridlab.runtime.paper_snapshot_codec import decode_snapshot, encode_snapshot
+from gridlab.runtime.paper_snapshot_codec import (
+    _decode_snapshot_document,
+    decode_snapshot,
+    encode_snapshot,
+)
 
 
 class PaperSnapshotStoreError(ValueError):
     """Raised when a stored snapshot is corrupt or bound to another run."""
+
+
+class _PaperTransactionOwner(Protocol):
+    connection: sqlite3.Connection
+    active: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _OwnedPaperMarketTransition:
+    store: EngineeringPaperSnapshotStore
+    snapshot: PaperSimulationSnapshot
+    snapshot_identity: str
+    market: BinanceAggregateTradeObservationRecord
+    fills: tuple[PaperFillRecord, ...]
+
+    def assert_bound(
+        self, fill: PaperFillRecord, market: BinanceAggregateTradeObservationRecord
+    ) -> None:
+        self.store._assert_owner()
+        if (
+            self.store._owned_transition is not self
+            or self.store._owned_snapshot is not self.snapshot
+            or self.market is not market
+            or self.fills != (fill,)
+        ):
+            raise PaperSnapshotStoreError("Paper fill is not the owned market transition")
 
 
 class EngineeringPaperSnapshotStore:
@@ -72,6 +106,12 @@ class EngineeringPaperSnapshotStore:
                 "Paper profile, run context, generation, and policy identities must agree"
             )
         self._connection = connection
+        self._owned_engine: PaperSimulationEngine | None = None
+        self._owner: _PaperTransactionOwner | None = None
+        self._owned_snapshot: PaperSimulationSnapshot | None = None
+        self._owned_identity: str | None = None
+        self._owned_transition: _OwnedPaperMarketTransition | None = None
+        self._owned_transition_pending = False
         self._profile = profile
         self._context = run_context
         self._run_identity = run_identity
@@ -130,7 +170,7 @@ class EngineeringPaperSnapshotStore:
             raise PaperSnapshotStoreError(
                 "Paper snapshot save requires the caller's active SQLite transaction"
             )
-        self._validate_snapshot(snapshot)
+        self.restore_engine(snapshot)
         payload = encode_snapshot(snapshot)
         envelope_identity = _payload_identity(payload)
         self._connection.execute(
@@ -151,9 +191,11 @@ class EngineeringPaperSnapshotStore:
         typed_snapshot = _restore_enum_types(snapshot)
         if encode_snapshot(typed_snapshot) != encode_snapshot(snapshot):
             raise PaperSnapshotStoreError("typed Paper snapshot differs from its stored identity")
-        return PaperSimulationEngine.restore(
+        engine = PaperSimulationEngine.restore(
             typed_snapshot, max_open_orders=self._policy.max_open_orders
         )
+        engine._prepare_current_snapshot()
+        return engine
 
     def load(self) -> PaperSimulationSnapshot | None:
         row = self._connection.execute(
@@ -179,6 +221,142 @@ class EngineeringPaperSnapshotStore:
                 "stored Paper snapshot failed identity or simulator validation"
             ) from exc
         return snapshot
+
+    def _load_owned_engine(
+        self,
+        owner: _PaperTransactionOwner,
+    ) -> (
+        tuple[
+            PaperSimulationEngine,
+            PaperSimulationSnapshot,
+            PaperSimulationIntegrity,
+            tuple[str, str, str],
+            str,
+        ]
+        | None
+    ):
+        if (
+            not self._connection.in_transaction
+            or owner.connection is not self._connection
+            or not owner.active
+        ):
+            raise PaperSnapshotStoreError("Paper simulator load requires an active transaction")
+        row = self._connection.execute(
+            "SELECT binding_fingerprint, snapshot_identity, payload "
+            "FROM engineering_paper_snapshots WHERE run_id = ?",
+            (self._context.run_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        fingerprint, expected_identity, payload = row
+        if fingerprint != self._fingerprint:
+            raise PaperSnapshotStoreError("stored Paper snapshot binding identity mismatch")
+        try:
+            snapshot, envelope_identity = _decode_snapshot_document(payload)
+            if envelope_identity != expected_identity:
+                raise PaperSnapshotStoreError("stored Paper snapshot row identity mismatch")
+            self._validate_snapshot(snapshot)
+            engine = PaperSimulationEngine.restore(
+                _restore_enum_types(snapshot), max_open_orders=self._policy.max_open_orders
+            )
+            typed_snapshot, integrity, prepared_payload = engine._prepare_current_snapshot()
+            if integrity.snapshot_identity != expected_identity:
+                raise PaperSnapshotStoreError(
+                    "typed Paper snapshot differs from its stored identity"
+                )
+        except PaperSnapshotStoreError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise PaperSnapshotStoreError(
+                "stored Paper snapshot failed identity or simulator validation"
+            ) from exc
+        self._owned_engine = engine
+        self._owner = owner
+        self._owned_snapshot = typed_snapshot
+        self._owned_identity = integrity.snapshot_identity
+        return engine, typed_snapshot, integrity, row, prepared_payload
+
+    def _assert_owner(self) -> None:
+        if (
+            self._owner is None
+            or not self._owner.active
+            or self._owner.connection is not self._connection
+            or not self._connection.in_transaction
+        ):
+            raise PaperSnapshotStoreError("Paper simulator belongs to another transaction or store")
+
+    def _invalidate_owned_engine(self) -> None:
+        self._owned_engine = None
+        self._owned_snapshot = None
+        self._owned_identity = None
+        self._owned_transition = None
+        self._owned_transition_pending = False
+
+    def _process_owned_market_event(
+        self,
+        engine: PaperSimulationEngine,
+        snapshot: PaperSimulationSnapshot,
+        snapshot_identity: str,
+        market: BinanceAggregateTradeObservationRecord,
+    ) -> _OwnedPaperMarketTransition:
+        self._assert_owner()
+        if (
+            engine is not self._owned_engine
+            or snapshot is not self._owned_snapshot
+            or snapshot_identity != self._owned_identity
+            or self._owned_transition_pending
+        ):
+            raise PaperSnapshotStoreError("Paper simulator belongs to another transaction or store")
+        if engine.max_open_orders != self._policy.max_open_orders:
+            raise PaperSnapshotStoreError("Paper simulator order limit differs from its policy")
+        self._owned_transition = None
+        self._owned_transition_pending = True
+        fills = engine.process_market_event(market)
+        transition = _OwnedPaperMarketTransition(self, snapshot, snapshot_identity, market, fills)
+        self._owned_transition = transition
+        return transition
+
+    def _save_owned_engine(
+        self, engine: PaperSimulationEngine
+    ) -> tuple[PaperSimulationSnapshot, PaperSimulationIntegrity, tuple[str, str, str]]:
+        self._assert_owner()
+        if engine is not self._owned_engine or (
+            self._owned_transition_pending and self._owned_transition is None
+        ):
+            raise PaperSnapshotStoreError("Paper simulator belongs to another transaction or store")
+        succeeded = False
+        try:
+            if engine.max_open_orders != self._policy.max_open_orders:
+                raise PaperSnapshotStoreError("Paper simulator order limit differs from its policy")
+            snapshot, integrity, payload = engine._prepare_current_snapshot()
+            self._validate_snapshot(snapshot)
+            self._connection.execute(
+                """INSERT INTO engineering_paper_snapshots
+                   (run_id, binding_fingerprint, snapshot_identity, payload)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(run_id) DO UPDATE SET
+                     binding_fingerprint=excluded.binding_fingerprint,
+                     snapshot_identity=excluded.snapshot_identity,
+                     payload=excluded.payload""",
+                (self._context.run_id, self._fingerprint, integrity.snapshot_identity, payload),
+            )
+            row = self._connection.execute(
+                "SELECT binding_fingerprint, snapshot_identity, payload "
+                "FROM engineering_paper_snapshots WHERE run_id = ?",
+                (self._context.run_id,),
+            ).fetchone()
+            expected = (self._fingerprint, integrity.snapshot_identity, payload)
+            if row != expected:
+                raise PaperSnapshotStoreError("persisted Paper snapshot row is missing or changed")
+            self._owned_snapshot = snapshot
+            self._owned_identity = integrity.snapshot_identity
+            self._owned_transition = None
+            self._owned_transition_pending = False
+            succeeded = True
+            return snapshot, integrity, row
+        finally:
+            if not succeeded:
+                self._invalidate_owned_engine()
 
     def _validate_snapshot(self, snapshot: PaperSimulationSnapshot) -> None:
         if not isinstance(snapshot, PaperSimulationSnapshot):

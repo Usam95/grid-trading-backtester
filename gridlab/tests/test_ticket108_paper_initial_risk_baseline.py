@@ -242,6 +242,116 @@ def test_initial_risk_baseline_commits_once_with_source_provenance_and_survives_
     assert recovered.paper_initial_risk_baseline.identity == baseline.identity
 
 
+def test_prebaseline_aggregate_trade_allows_baseline_and_preserves_sequence(tmp_path) -> None:
+    from gridlab.runtime.binance_ingress import BinancePublicMarketDataRuntimeIngress
+    from gridlab.runtime.binance_public import BinanceGenerationStarted
+    from gridlab.runtime.paper_snapshot_codec import decode_snapshot
+    from test_ticket108_process_next_canonical_orders import _later_aggregate_trade_record
+
+    path = tmp_path / "paper-trade-before-baseline.sqlite"
+    runtime, seed, profile, context, execution_policy = _configured_runtime(path)
+    _commit_allocation(runtime, context)
+    event_time = DomainTime(AT.value + timedelta(milliseconds=500))
+    record = _later_aggregate_trade_record(
+        generation=_generation(), policy=_market_policy(), price="100", event_time=event_time
+    )
+    ingress = BinancePublicMarketDataRuntimeIngress(runtime, policy_identity=MARKET_POLICY_ID)
+    ingress.bind_generation(BinanceGenerationStarted(record.generation))
+    receipt = ingress.admit(record, committed_at=event_time)
+    assert receipt.admitted
+    trade_entry = runtime.process_next(committed_at=event_time)
+    assert trade_entry is not None
+    assert trade_entry.item.aggregate_trade_observation == record
+    assert trade_entry.transition_payload["kind"] == "paper-market-observation/v1"
+    with runtime._connect() as connection:
+        snapshot = decode_snapshot(
+            connection.execute(
+                "SELECT payload FROM engineering_paper_snapshots WHERE run_id = ?",
+                (context.run_id,),
+            ).fetchone()[0]
+        )
+    assert snapshot.engineering_sequences_by_generation == ((GENERATION_ID, 24),)
+    assert snapshot.engineering_seen_aggregate_ids == ("BTCEUR:24",)
+    assert not snapshot.state.orders
+    assert not snapshot.state.fills
+
+    depth = _depth_item_at(
+        event_time=DomainTime(AT.value + timedelta(seconds=1)),
+        received_time=DomainTime(AT.value + timedelta(seconds=1, milliseconds=20)),
+    )
+    assert runtime.admit_transport_observation(
+        depth, committed_at=DomainTime(AT.value + timedelta(seconds=1, milliseconds=30))
+    ).admitted
+    entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    assert entry is not None
+    assert entry.transition_payload["kind"] == "paper-initial-risk-baseline/v1"
+    assert runtime.projection().paper_initial_risk_baseline is not None
+    assert runtime.projection().runtime_phase is RuntimePhase.FROZEN_READY
+    assert ingress.admit(record, committed_at=event_time).duplicate
+
+    reopened = SQLiteModeIsolatedRuntime(
+        path,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+        engineering_profile=profile,
+        engineering_run_context=context,
+        engineering_execution_policy=execution_policy,
+        paper_liquidation_cost_policy=_cost_policy(),
+        paper_valuation_maximum_age=timedelta(seconds=4),
+        market_data_generation_identity=GENERATION_ID,
+        paper_market_freshness_policy=_market_policy(),
+    )
+    recovered = reopened.recover(recovered_at=DomainTime(AT.value + timedelta(seconds=3)))
+    assert recovered.paper_initial_risk_baseline is not None
+    assert recovered.runtime_phase is RuntimePhase.FROZEN_READY
+    assert reopened.pending_ingress() == ()
+
+
+@pytest.mark.parametrize("rehash", [False, True])
+def test_prebaseline_aggregate_journal_tampering_blocks_baseline(tmp_path, rehash) -> None:
+    from gridlab.runtime.binance_ingress import BinancePublicMarketDataRuntimeIngress
+    from gridlab.runtime.binance_public import BinanceGenerationStarted
+    from test_ticket108_process_next_canonical_orders import _later_aggregate_trade_record
+
+    runtime, _, _, context, _ = _configured_runtime(tmp_path / "paper-trade-tamper.sqlite")
+    _commit_allocation(runtime, context)
+    event_time = DomainTime(AT.value + timedelta(milliseconds=500))
+    record = _later_aggregate_trade_record(
+        generation=_generation(), policy=_market_policy(), price="100", event_time=event_time
+    )
+    ingress = BinancePublicMarketDataRuntimeIngress(runtime, policy_identity=MARKET_POLICY_ID)
+    ingress.bind_generation(BinanceGenerationStarted(record.generation))
+    assert ingress.admit(record, committed_at=event_time).admitted
+    assert runtime.process_next(committed_at=event_time) is not None
+    with runtime._connect() as connection:
+        sequence, payload = connection.execute(
+            "SELECT processing_sequence, transition_json FROM runtime_journal "
+            "WHERE transition_json IS NOT NULL ORDER BY processing_sequence DESC LIMIT 1"
+        ).fetchone()
+        transition = json.loads(payload)
+        if rehash:
+            transition["unexpected"] = "tampered"
+            connection.execute(
+                "UPDATE runtime_journal SET transition_json = ?, transition_fingerprint = ? "
+                "WHERE processing_sequence = ?",
+                (
+                    json.dumps(transition),
+                    content_identity("paper-fill-transaction-transition/v1", transition),
+                    sequence,
+                ),
+            )
+        else:
+            transition["snapshot_identity"] = "sha256:tampered"
+            connection.execute(
+                "UPDATE runtime_journal SET transition_json = ? WHERE processing_sequence = ?",
+                (json.dumps(transition), sequence),
+            )
+    _admit_depth(runtime)
+    with pytest.raises(ValueError, match="aggregate journal"):
+        runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    assert runtime.projection().paper_initial_risk_baseline is None
+
+
 def test_non_aggregate_market_observation_does_not_freeze_order_admission(tmp_path) -> None:
     runtime, _, _, context, _ = _configured_runtime(tmp_path / "paper-non-aggregate-safety.sqlite")
     _commit_allocation(runtime, context)
@@ -378,6 +488,8 @@ def test_runtime_processing_batch_rolls_back_as_one_recovery_unit(tmp_path, monk
         (first, second), clock=lambda: DomainTime(AT.value + timedelta(seconds=1, milliseconds=200))
     )
     allocation_before = runtime.allocation_projection().fingerprint
+    with runtime._connect() as connection:
+        evidence_before = connection.execute("SELECT * FROM paper_current_evidence").fetchone()
     original_process_next = runtime.process_next
     calls = 0
 
@@ -404,6 +516,9 @@ def test_runtime_processing_batch_rolls_back_as_one_recovery_unit(tmp_path, monk
         ).fetchall()
         assert [int(row[0]) for row in rows] == [0, 0]
         assert connection.execute("SELECT COUNT(*) FROM runtime_journal").fetchone()[0] == 1
+        assert (
+            connection.execute("SELECT * FROM paper_current_evidence").fetchone() == evidence_before
+        )
 
     reopened = SQLiteModeIsolatedRuntime(
         path,
@@ -639,6 +754,29 @@ def test_initial_risk_baseline_refuses_corrupt_snapshot_and_wrong_policy(tmp_pat
     with pytest.raises(PaperSnapshotStoreError):
         runtime2.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
     assert runtime2.projection().paper_initial_risk_baseline is None
+
+
+def test_initial_risk_baseline_refuses_unjournaled_rehashed_snapshot_state(tmp_path) -> None:
+    from gridlab.runtime.paper_snapshot_codec import decode_snapshot, encode_snapshot
+
+    runtime, _, _, context, _ = _configured_runtime(tmp_path / "paper-risk-unjournaled.sqlite")
+    _commit_allocation(runtime, context)
+    with runtime._connect() as connection:
+        payload = connection.execute(
+            "SELECT payload FROM engineering_paper_snapshots WHERE run_id = ?", (context.run_id,)
+        ).fetchone()[0]
+        tampered = replace(decode_snapshot(payload), last_event_key="unjournaled")
+        encoded = encode_snapshot(tampered)
+        connection.execute(
+            "UPDATE engineering_paper_snapshots SET payload = ?, snapshot_identity = ? "
+            "WHERE run_id = ?",
+            (encoded, json.loads(encoded)["identity"], context.run_id),
+        )
+    _admit_depth(runtime)
+    entry = runtime.process_next(committed_at=DomainTime(AT.value + timedelta(seconds=2)))
+    assert entry.transition_payload["kind"] == "paper-initial-risk-baseline-refused/v1"
+    assert entry.transition_payload["reason_code"] == "opening_snapshot_changed"
+    assert runtime.projection().paper_initial_risk_baseline is None
 
 
 def test_initial_risk_baseline_projection_tampering_fails_on_reopen(tmp_path) -> None:

@@ -15,6 +15,29 @@ public Binance Spot market evidence, uses the canonical decision path and
 durable Paper simulation, and emits explicitly non-qualifying engineering
 evidence. Preserve the existing SQLite runtime and formal Research behavior.
 
+## Authorized verification boundaries
+
+The following is the target contract for the remaining work, not a claim that
+the current implementation already provides every boundary:
+
+- Validate new input shape, types, source, symbol, generation and sequence
+  before effects commit; retain indexed duplicate prevention and per-input
+  provenance at durable admission and processing.
+- Reevaluate evidence age, clock skew, generation, epoch, venue conditions,
+  operator controls and interlocks when used. Validate affected balances,
+  reservations, accepted terms, fills, fees and allocation consistency before
+  each economic transition commits.
+- Accepted historical evidence is immutable under supported application writes.
+  Complete history reconstruction, old-row hash verification and historical
+  corruption detection occur at startup, recovery and an explicit audit
+  boundary. A supported STOP is a current control change, not tampering.
+- Establish stable run, configuration, policy and epoch identities once per
+  immutable value/version and invalidate on change. Historical summaries
+  belong on reporting/audit paths, not routine observation processing.
+
+These boundaries do not relax production freshness or skew limits, permit
+retimestamping, or apply a trade-age limit to a closed one-minute candle.
+
 ## Acceptance criteria
 
 - [ ] An immutable typed profile binds `ENGINEERING_PAPER` to
@@ -884,3 +907,465 @@ report and this ticket's `Answer`.
   Next: commit this one measured bound adjustment, then retry one 60-second
   diagnostic. Do not start the final 30-minute session until warmup and the
   active runtime both pass.
+
+### Continuation checkpoint — 2026-12-07
+
+- At `d608b75`, the default launcher uses 1,024 buffered frames and a
+  three-second aggregate REST response limit. The untracked `ef521a...`
+  shakedown used diagnostic overrides of 8,192 frames and five seconds.
+  Both `0b1f...` and `ef521a...` processed market observations but had no
+  durable START; neither demonstrates active Paper throughput.
+- Both runs journaled `opening_snapshot_changed` baseline refusals after
+  aggregate trades reached the simulator before the first depth observation.
+  The local correction preserves the simulator's aggregate sequence and
+  dedupe state while checking it against the durable, source-bound aggregate
+  journal and snapshot transition. Opening holdings and the absence of orders
+  and fills are still required. Focused tests cover the observed ordering,
+  journal tampering, duplicate delivery, and frozen recovery. The correction
+  is not yet committed or live-verified.
+- An independently paced, file-backed local Paper fixture with three
+  acknowledged synthetic orders showed queue growth at 50 and 150 offered
+  observations/second and stopped on stale depth valuation. It excluded
+  WebSocket capture and actual REST reconciliation and had no fills or fees.
+  Processing batches dominated admission batches; profiling shows repeated
+  identity/projection work and full historical ingress decoding. This does
+  not establish which stage caused the earlier live overflow.
+- The launcher's `active_runtime` measurement starts before durable START and
+  ends after runner recovery; it cannot establish a full 30-minute operating
+  interval. Its timer likewise starts before START. Both this boundary and the
+  measured consumer overload remain blockers for the requested acceptance.
+- Focused startup, connector, Paper economics, and recovery selection: 229
+  passed; focused Ruff and formatting passed. No new public runtime or
+  30-minute session was launched. Ticket 108 remains claimed and unresolved;
+  no acceptance checkbox or Answer has been added. Ticket 29 retention and
+  Ticket 30 automatic backup cadence remain incomplete.
+- Detailed evidence and limits are recorded at
+  `C:\Users\W4TV5V8\PROJECTS\Codex\backtester\analysis-reports\copilot-findings\ticket108-continuation-2026-12-07.md`.
+
+### Consumer and baseline continuation — 2026-12-07
+
+- Review found that the local pre-baseline fix accepted a modified transition
+  when its transition fingerprint was recomputed. The baseline now verifies
+  the journal projection binding and replays the source-bound pre-baseline
+  aggregate observations from the opening simulator state, checking every
+  snapshot identity and the final persisted snapshot. A rehashed unjournaled
+  snapshot and a rehashed modified transition are refused; START, deduplication
+  and frozen recovery remain covered by focused tests.
+- Current-safety processing reuses the already validated projection within
+  `process_next` and retains at most four selected raw ingress facts within a
+  single batch transaction. Before reuse, a digest over the complete raw
+  historical prefix detects mutations and forces revalidation. The state is
+  discarded on transaction completion or rollback; recovery and the next
+  transaction reconstruct it. The history is still scanned and hashed, so
+  long-history cost is not eliminated.
+- The reproducible offline diagnostic is `tools/ticket108_consumer_probe.py`.
+  With the existing independently paced five-aggregate-to-one-depth fixture
+  at 50 observations/s, 100 were offered at 50.56/s and processed at 19.48/s
+  before recovery. The queue peaked at 56, had 52 queued plus eight in flight
+  when production stopped, and drained in 3.156 seconds. Maximum
+  scheduled-to-commit latency was 3.214 seconds. There were no queue or ingress
+  rejections, duplicates, pending rows, new orders, fills, or fees; three
+  synthetic orders existed before measurement. This is still overload, not a
+  passing 50/s check or live Paper evidence. The fixture has two-second market
+  ages, five-second valuation age and five-second clock skew, not production
+  policies. It does not exercise WebSocket or real REST reconciliation.
+- In the measured run the first four full batches (0–24 prior probe records)
+  averaged 324 ms, and four at 64–88 prior records averaged 348 ms. This small,
+  noisy comparison does not establish long-run scaling. Durable projections
+  included `OPERATING/REDUCE_ONLY`, not proof of unrestricted trading.
+- Focused correctness, provenance, source, startup and recovery tests:
+  **257 passed in 34.38s**. Focused Ruff checks passed. The operating-duration
+  timer and report are still incorrect: START is not the timer origin and
+  runner recovery is counted. A freeze or STOP may set the dispatch interlock
+  while the runtime phase remains `OPERATING`, so phase alone is insufficient
+  to locate the operating end. No timer fix or duration regression was
+  completed in this checkpoint.
+- No source-default live check, complete gate, 30-minute session, commit, or
+  merge was performed. Ticket 108 remains claimed and incomplete; Tickets 29
+  and 30 remain incomplete. The next unblocked work is to resolve the
+  remaining consumer overload and operating-duration boundary before the
+  live check. Full details are in the findings document cited above.
+
+### Processing and timing continuation — 2026-12-07
+
+- The transaction-local reuse now also compares the exact just-written safety
+  journal row and safety-state identity before avoiding reconstruction. The
+  immediately preceding runtime projection is reused only while its stored
+  JSON and re-encoded in-memory value both match the original write. Baseline
+  and safety journal validation remain in force; any changed row is
+  reconstructed and checked. Both caches are confined to one writer
+  transaction and discarded on commit or rollback. Tests cover altered
+  journal/projection rows, in-memory mutation, rollback, and retry. This
+  removes repeated reconstruction but does not remove the complete ingress
+  prefix scan or hashing, whose cost increases with history.
+- The final independently paced 50-observation/s fixture offered 100 at
+  50.56/s. All 100 were admitted; 96 were processed before failure and four
+  during frozen recovery, with no queue rejection, duplicate, or final pending
+  work. The queue peaked at 66, with 60 queued and eight in flight at producer
+  stop. Processing through the failed batch took 6.994 seconds, excluding
+  0.344 seconds of recovery; p95/max queue residence was 4.297/4.672 seconds,
+  and p95/max scheduled-to-commit latency was 4.728/4.828 seconds for 96
+  committed observations. The run failed with stale depth valuation, so it
+  does not meet the sustained consumer criterion. A longer 200-observation
+  attempt also failed stale with 104 still in the upstream queue.
+- This fixture bypasses WebSocket capture and actual REST reconciliation,
+  uses a synthetic clock and fake safety transport, and differs from
+  production in its two-second market age, five-second valuation age and
+  five-second clock-skew limits. All 82 measured safety evaluations denied
+  placement because of insufficient venue-order headroom; 62 also reported
+  stale strategy input. Three simulated orders existed before and after the
+  measurement, with no measured new orders, fills or fees. This is not
+  unrestricted operation or live acceptance evidence.
+- The duration work starts its timer after the confirmed baseline-gated START,
+  separates startup from operation and recovery, checks the dispatch interlock,
+  and does not finish an in-flight batch's interval at the timer callback.
+  Startup expiry before the callback prevents START; expiry during the callback
+  still cannot cancel an already executing confirmation. A deterministic
+  expected-failure test demonstrates another unresolved defect: an interlock
+  applied asynchronously while the record iterator blocks is noticed too late
+  (10 seconds reported rather than three). Therefore the current duration
+  report must not be used as acceptance evidence.
+- The affected selection initially reported 270 passed, one failed and one
+  expected failure. The failed safety-refresh test depended on clock-call
+  count; its clock now advances at the source-record boundary, and that
+  module passed six tests. After the timer adjustment, the runner and refresh
+  modules passed 25 tests with one expected failure. Focused Ruff, formatting
+  and `git diff --check` passed, with CRLF conversion warnings.
+- No live integration, complete gate, 30-minute session, commit, or merge was
+  performed. Ticket 108 remains claimed and incomplete; no Answer or new
+  acceptance check is added. Tickets 29 and 30 remain incomplete. The next
+  work is safe sustained consumer processing and a durable enable/disable
+  timing boundary, including external interlocks.
+
+### Independent disable boundary and controlled comparison — 2026-12-07
+
+- The asynchronous STOP case is now a passing, non-xfailed test. An additional
+  file-backed SQLite test commits operator STOP or a safety freeze from a
+  separate writer while the runner's iterator is blocked; both retain
+  `OPERATING` phase and activate the interlock. The runner uses the recorded
+  disabled boundary rather than the later iterator return. A rollback test
+  verifies an uncommitted boundary and projection are both discarded.
+- Boundary evidence is provisional: the transition row is committed with the
+  projection, but the writer samples monotonic time only *after* that commit
+  and finalizes the row in a second transaction. A descheduled writer can
+  therefore record the end late; an interrupted finalization leaves pending
+  evidence and raises explicitly. This timing uncertainty and the use of
+  host-monotonic timestamps across restarts remain unresolved, so the duration
+  report is not yet acceptance-safe. Recovery now rereads its final projection
+  under the same writer transaction as the final frozen update.
+- A controlled 50-observation/s comparison toggled only transaction-local
+  reuse of the just-written runtime projection. The prior and current paths
+  processed 80 records before recovery at 11.86/s and 12.03/s, respectively;
+  both failed stale valuation with 12 records still upstream and eight more
+  processed during recovery. The small difference is not evidence that either
+  path is faster. Full raw-prefix scans/hashing are implementation choices,
+  not an explicit ticket requirement, but source identity, journal authority,
+  in-transaction mutation detection, rollback and recovery must be preserved.
+- An aggregate with existing canonical orders and no fill no longer reloads
+  the allocation immediately after current safety already validated it.
+  The focused regression failed before that change and passed after it.
+  The subsequent 50/s run offered 100 at 50.53/s, admitted 96, processed 88
+  before stale-valuation failure at 12.87/s, processed eight during recovery,
+  and left four upstream. Queue peak was 76; there were no rejections or
+  duplicates. All 75 measured safety evaluations denied placement and 64
+  reported stale strategy inputs. No measured orders, fills or fees were
+  created; three synthetic orders predated the measurement. This is not a
+  passing sustained consumer or live Paper result.
+- No source-default live check, complete gate, 30-minute session, commit,
+  merge, Answer, or acceptance check was added. Ticket 108 remains claimed;
+  Tickets 29 and 30 remain incomplete. Detailed commands, accounting and
+  evidence paths are in the findings document already cited above.
+
+### Operating fixture, identity profile and conservative duration — 2026-12-07
+
+- The operating fixture now supplies fresh initial adaptation evidence and
+  20 simulator order slots. Its first synthetic aggregate triggers a fill;
+  measured effects were one new managed order, one fill and EUR 0.0199979820
+  in fees. Its five aggregate-to-one depth mix is synthetic and has not been
+  established as representative of the subscribed live streams.
+- A processing-only profile identified recursive canonical identity
+  normalization and its repeated type checks as the largest exclusive
+  costs; short-prefix hashing was not dominant. The canonical scalar fast
+  path retains subclass overrides and a golden source identity. The
+  independently paced 50-observation/s fixture still accumulated a queue
+  of 52 and entered `REDUCE_ONLY`. Its latest run offered 100 at 50.56/s,
+  processed all 100 at 22.10/s before recovery, and drained 2.516 seconds
+  after production ended. Forty of 84 safety evaluations allowed placement;
+  44 found stale strategy input. Fixture age and skew limits differ from
+  production; this is neither stable normal operation nor live evidence.
+- The duration certificate samples START after durable enablement and the
+  disabled lower bound before the disabling commit, in its transaction.
+  An unknown clock domain, interrupted run, or an external stop signal
+  observed before the durable boundary prevents certification. STOP and
+  freeze can disable dispatch while phase remains `OPERATING`. Recovery
+  remains frozen; cross-process disable boundaries are intentionally
+  uncertifiable with the current process-local clock domain.
+- The affected correctness, provenance, restart and runtime selection
+  passed 297 tests; the subsequent timing and duration-threshold selection
+  passed 62 tests. Focused Ruff, format and `git diff --check` passed, with
+  LF-to-CRLF warnings. Details, exact commands, processing-only profile and
+  source diff are recorded in
+  `C:\Users\W4TV5V8\PROJECTS\Codex\backtester\analysis-reports\copilot-findings\ticket108-continuation-2026-12-07.md`.
+- The 50/s processing backlog remains a blocker. No short live integration,
+  complete gate, 30-minute session, commit, merge, Answer or acceptance
+  check was added. Ticket 108 remains claimed; Tickets 29 and 30 remain
+  incomplete. Next work is evidence-backed sustained processing at the
+  relevant subscribed workload.
+
+### Transaction-local simulator reuse — 2026-12-07
+
+- The writer transaction reuses an established simulator version after checking
+  that its stored snapshot row still matches. It invalidates the version before
+  simulator mutation, after a fill savepoint rollback, and before less-frequent
+  order/epoch transitions. Current control state is not cached across
+  transactions. The strict public snapshot load and save boundaries are
+  unchanged. This is a partial first slice: snapshot validation/encoding is
+  still duplicated on load/save, historical simulator content still grows, and
+  current safety still scans the ingress prefix.
+- A focused regression showed eight loads for four aggregate observations before
+  this change and passes with reuse. Additional tests cover a mutated simulator
+  after savepoint rollback and a changed snapshot row in a batch. Five focused
+  modules passed 42 tests; six identity, recovery, provenance, runner and STOP
+  modules passed 64 tests. These are fixture results, not acceptance evidence.
+- The comparable synthetic 50/s probe offered 100 at 50.53/s, processed 88
+  normally over 6.994 seconds, processed eight during frozen recovery, and left
+  four upstream. Queue peak was 72; 68 were queued and eight in flight at
+  production stop. It failed on stale depth valuation. One synthetic fill and
+  one new managed order incurred EUR 0.0199979820 in fees; 60 of 74 safety
+  evaluations reported stale strategy inputs. The fixture uses two-second
+  market ages, five-second valuation and five-second clock skew, not production
+  policies, and excludes live transport/reconciliation.
+- Session evidence is retained under
+  `C:\Users\W4TV5V8\.copilot\session-state\f55cd7f5-d497-442e-b47b-a4da59f7885e\files`
+  as `ticket108-baseline.json`, `ticket108-baseline-repeat.json`,
+  `ticket108-simulator-reuse.json`, and `ticket108-reuse-profile\processing.pstats`.
+  The diagnostic profile overlaps a formatting-only source update and is not
+  throughput evidence.
+- Ticket 108 remains claimed and incomplete. The current-evidence projection,
+  bounded historical state, REST bootstrap continuity, partial-batch deadline,
+  production-policy capacity experiment, live integration, complete gate and
+  30-minute acceptance remain unverified or unimplemented. No commit, merge,
+  new Answer or acceptance check was added.
+
+### Single capital derivation — 2026-12-07
+
+- Current safety now derives capital evidence once from the transaction's
+  allocation, epoch, run context, policy, quote commitment and pending BUY
+  decisions. Its private construction binds those source objects to the inputs
+  evaluated; the public supplied-evidence API still rederives and validates.
+  Canonical input identity and full bundle equality were checked against that
+  validating API for initial, changed and over-envelope commitments.
+- A runtime regression observed four capital derivations for two market
+  observations before the change and two afterward. Five focused capital,
+  safety and transaction modules passed 59 tests. This is a fixture-level
+  construction result, not a capacity or acceptance measurement.
+- The simulator preparation work and the remaining work listed above are still
+  incomplete. Venue-response reuse, bounded active exposure and stable canonical
+  representations are also not established. No production-policy or live run
+  was performed on this partial change.
+
+### Current-evidence projection — 2026-12-07
+
+- The existing unprofiled comparison reported 12.58 observations/s over 6.994
+  seconds. In the separate processing profile, ingress `decode_row` used
+  0.280 cumulative seconds across 212 calls, snapshot `save` 0.127 seconds
+  across 25 calls, and historical `hash_row` 0.023 seconds across 689 calls.
+  Cumulative timings overlap and are not additive. This selected bounded
+  current-evidence projection as the next structural change.
+- A run/symbol/generation-bound projection now advances with every processed
+  journal entry and processed marker in their transaction. Safety loads at most
+  the four referenced facts and the current candidate, never later admitted
+  inputs. Startup and recovery rebuild references from ingress and journal;
+  mismatched bindings or watermark refuse processing. Full historical
+  cryptographic journal-chain auditing is not established by this reconstruction.
+- The cross-transaction regression decoded 9 versus 30 ingress items for
+  equivalent decisions before the change; the new path stays bounded. Focused
+  tests cover future-admitted depth, rebuild, binding mismatch, recovery
+  detection of changed old ingress, and outer batch rollback. Six modules passed
+  64 tests. These are fixture-level checks.
+- One comparable unprofiled synthetic probe offered 100 at 50.15/s, admitted
+  and processed 100 before recovery in 6.478 seconds (15.44/s), with queue peak
+  68 and 68 queued plus eight in flight at producer stop. Last-commit drain was
+  4.375 seconds. No upstream or database-pending observations remained. The
+  synthetic fill/order/fee effects were unchanged; 70 of 84 safety decisions
+  had stale strategy inputs. All 84 decisions decoded four ingress items each.
+  This finite drain is not sustainable capacity evidence.
+- The prior failed batch began with `BTCEUR@aggTrade:10088`, processing position
+  111, sourced and received at 12:00:02.660 UTC and admitted at 12:00:07.691.
+  Its last processed depth was position 104, sourced and received at
+  12:00:02.560; the next depth was position 112 and could not be used by the
+  earlier event. At admission the selected depth was already at least 5.131
+  seconds old, exceeding the five-second event-time valuation limit. The exact
+  failed decision timestamp was not retained because the batch rolled back.
+  Producer timestamps stopped near 12:00:02.880 while processing continued;
+  backlog and lack of later depth refresh both apply to this finite fixture.
+  The two-second market and five-second skew fixture policies are not production
+  policies.
+- Probe artifacts: `ticket108-current-evidence.json` and
+  `ticket108-current-evidence\` under the session `files` directory. HEAD was
+  `d608b75a6a73a9a0361270e906d29e96ba47d69f` with the Ticket 108 worktree dirty.
+  Remaining work includes the prepared simulator boundary, bounded simulator
+  history, startup continuity, partial-batch delivery and production-policy
+  qualification. No live integration, final gate, acceptance, commit or Answer
+  was performed.
+
+### Prepared simulator and venue evidence — 2026-12-07
+
+- The transaction-owned snapshot preparation now retains its typed snapshot,
+  canonical payload, identity and integrity result. Fill accounting consumes
+  the owned transition that actually produced the fill, instead of encoding
+  and replaying that prior state again. Independently supplied public fill
+  evidence still requires canonical snapshot validation and deterministic
+  replay. The owned transition is invalidated on savepoint rollback and cannot
+  be used after its transaction. The current snapshot still contains growing
+  historical orders, fills and aggregate identities; this is not bounded-state
+  completion.
+- Current safety and current venue rules now derive from the same
+  decision-time-validated exchange response. The public venue-rule API still
+  validates independently. Rebuild additionally verifies each historical
+  journal projection identity and the processing sequence; it still does not
+  prove the full historical journal fingerprint chain. The evidence query plan
+  used ingress integer-primary-key and journal ingress-index lookups.
+- The focused owned-fill, store, codec, transaction, economics and canonical
+  orders run passed 65 tests. A follow-up selection passed 13 tests, and three
+  focused rollback/rebuild regressions passed. The final focused ten-module
+  transaction, safety and recovery regression passed 99 tests. Ruff, formatting
+  and `git diff --check` passed; Git reported existing LF-to-CRLF warnings.
+  These are fixture results, not acceptance evidence.
+- The unprofiled two-second synthetic 50/s probe offered 100 at 50.56/s,
+  admitted and processed 100 normally in 6.509 seconds (15.36/s); zero were
+  recovery-processed or left upstream/database-pending. Queue peak was 68;
+  68 queued and eight in flight at producer stop; last-commit drain was 4.406
+  seconds. There was one synthetic fill, one new managed order and EUR
+  0.0199979820 in fees. Of 84 safety decisions, 70 had stale strategy inputs.
+  The fixture used two-second market ages, five-second valuation and five-second
+  clock skew, and excludes live transport/reconciliation. Finite drain is not
+  sustainable capacity evidence.
+- Normal processing recorded 13 owned loads, 84 saves, 97 preparations,
+  97 document encodes and 97 simulator restores; 97 encoded payloads totaled
+  858,959 bytes, ranging from 4,770 to 9,607 bytes. In the immediately prior
+  instrumented fixture, one fill caused one additional encode and two additional
+  restores beyond its 10 loads plus 64 saves; the owned-transition run had no
+  such extra encode or restore. The workloads processed different counts and
+  are not a throughput comparison.
+- In the earlier instrumented failed run, `BTCEUR@aggTrade:10075` was ingress
+  and processing position 96, item identity
+  `sha256:f7af2c433af6d4ee7d47682a44731b624f133b0ece60efb659e85d88cf75831a`.
+  Its scheduled/source/received time was 12:00:02.400 UTC; admission was
+  12:00:07.113 and the failed valuation decision was 12:00:07.332. Its queue
+  residence was 4.687 seconds and scheduled-to-decision delay was 4.932 seconds.
+  The selected depth was position 90, source key ending `:5071`, identity
+  `sha256:b83237b76bbb4af40c1c0a20b0e2a8cb60f3374104ff24f3f9345e943f3c9fb5`;
+  its original event and receive times were 12:00:02.320, admitted at
+  12:00:06.457 and processed at 12:00:06.785. The actual predicate was
+  decision time minus depth event time greater than five seconds: 5.012 seconds.
+  The producer had stopped. Backlog aging and the finite fixture's lack of
+  subsequent updates both matter; strategy-input freshness is a different
+  predicate. No future depth was selected or evidence retimestamped.
+- Artifacts are `ticket108-prepared-venue-probe.json`,
+  `ticket108-owned-transition-probe.json` and their sibling directories in the
+  session `files` directory. They were run at dirty HEAD
+  `d608b75a6a73a9a0361270e906d29e96ba47d69f`; the first predates the owned
+  fill transition. Bounded simulator history, complete audit, REST bootstrap
+  continuity, bounded partial-batch delivery, production-policy capacity and
+  history scaling, clean commit/validation worktree, live integration, formal
+  gate and 30-minute acceptance remain incomplete. No Answer or acceptance
+  check was added.
+
+### Owned-save and projection-write follow-up — 2026-12-07
+
+- The current processing-only profile identifies identity construction and
+  safety as much larger cumulative costs than simulator restoration. Owned
+  saves no longer restore the snapshot they just prepared; the bound order
+  limit is checked explicitly, other current and policy checks remain, and a
+  failed save invalidates the candidate. A red-capable test also exposed an
+  independently supplied snapshot with negative holdings being accepted by
+  the public store; public store saves and loads now run simulator integrity
+  validation. Codec structural compatibility is unchanged.
+  The projection writer also reuses its exact encoded projection and identity
+  for the journal entry. Historical snapshot traversal, serialization and
+  unchanged-version payload reuse are not yet eliminated.
+- A focused five-module regression passed 52 tests before the projection-write
+  change; a subsequent projection/rollback/current-evidence selection passed
+  13 tests (27 deselected); after the public-store fix the store, fill, codec
+  and accepted-order modules passed 22 tests, and the canonical-order, baseline,
+  transaction and safety modules passed 60. Focused Ruff, formatting and
+  `git diff --check` passed after that fix with existing LF-to-CRLF warnings.
+- The unprofiled `ticket108-owned-save-probe.json` synthetic 50/s fixture
+  offered 100, admitted 56, processed 48 before failure, and recovered eight.
+  It failed on selected depth event age 5.022 seconds against the five-second
+  valuation limit; 44 observations remained upstream. Backlog aging and the
+  stopped finite producer both contributed. Twenty-six of 40 decisions had
+  stale strategy inputs, a distinct predicate.
+- Before the public-store fix, the subsequent unprofiled
+  `ticket108-projection-write-probe.json` ran alongside lint checks and offered
+  100 at 50.15/s, admitted and processed all 100 in 5.431 seconds (18.41/s);
+  recovery processed zero. Peak queue was 60, with 60 queued and eight in
+  flight at producer stop; last-commit drain was 3.328 seconds. There were
+  four managed orders, one fill, EUR 0.0199979820 in fees, and final holdings
+  0.20018 BTC / 179.9820200180 EUR. Sixty-four of 84 safety decisions
+  had stale strategy inputs and placement disabled. The   fixture has two-second
+  market ages, five-second valuation and five-second skew, and excludes live
+  transport/reconciliation. Finite drain is not a capacity or safety pass.
+- The last probe counted 13 owned loads, 84 owned saves, zero public saves,
+  97 preparations and encodes, and 13 restores, versus 97 restores in the
+  earlier comparable completed fixture. Encoded snapshots totaled 858,959
+  bytes and grew from 4,770 to 9,607 bytes; four orders, one fill and 85 seen
+  aggregate IDs dominate retained history. Current safety decoded four records
+  per decision, not a proof of bounded total processing. The full audit
+  remains incomplete because prior projection evidence for all historical
+  journal links is not retained across out-of-band projection writes.
+- Profile, probe files and exact stale-depth timestamps are recorded in the
+  existing continuation findings. All measurements used dirty HEAD
+  `d608b75a6a73a9a0361270e906d29e96ba47d69f`. Bounded state and history
+  reconstruction, full audit, startup continuity, partial-batch delivery,
+  production-policy scaling, clean validation, live integration, final gate,
+  and 30-minute acceptance remain outstanding. No Answer or acceptance
+  checkbox was added.
+
+### Case C: deferred fill reaction and operator continuation (2026-12-07)
+
+- Each committed fill now writes a `paper_fill_reactions` row (PK run_id +
+  fill_id, status PENDING/RESOLVED, follow-on order ids, origin epoch, source
+  and generation bindings, fill sequences) in the fill's own transaction. A
+  pending reaction is decided on the next eligible aggregate observation while
+  the runtime is OPERATING with no interlock; its decision, outbox intent and
+  RESOLVED status commit in one writer transaction. A canonical refusal (for
+  example an incompatible epoch) leaves it PENDING and frozen; no cancellation
+  or release rule was added. Identical re-registration is idempotent; a
+  conflicting binding raises `engineering_paper_fill_reaction_binding_conflict`.
+- Continuation: START on a FROZEN_READY run with an enabled operating-boundary
+  record is permitted after recorded fills only if the allocation and simulator
+  are explained (`_paper_continuation_refusal`: every fill has a reaction row,
+  filled/active/open orders agree with the simulator, no unexplained orders).
+  Initial START keeps `engineering_paper_start_allocation_changed_after_baseline`.
+  The baseline is never rewritten and safety latches are not cleared.
+- Binding: the follow-on command is bound by its pair obligation; the existing
+  paired-order binding re-keys the fill-created order to the accepted venue id
+  on acknowledgement (one order, one reservation, same quantity).
+- Limits: runs with fills committed before this change have no ledger rows and
+  are blocked by the continuation gate (`unexplained_allocation_fill`); no
+  legacy backfill. Partial/multi-fill refusals unchanged. Focused tests only:
+  not acceptance evidence. Case B, clean validation, live and acceptance remain.
+
+### Bootstrap adaptation (case B) - focused evidence, not acceptance
+
+- Defect found: the launcher fetched five REST closed candles but used them only
+  to build the plan, so an early valid full fill (before a full live window)
+  was refused with `paper_fresh_adaptation_observation_missing`.
+- Change: the launcher now persists the REST candles (`paper_bootstrap_candles`,
+  per run and `source_sequence`, REST endpoint/response hash/row hash retained,
+  idempotent, conflicting rows rejected) before the live handoff. The rolling
+  window builder prepends them to live closed candles of the same generation;
+  gaps and duplicates are still rejected by the existing window builder.
+  REST candles are never ingress observations; the observation carries
+  `bootstrap_history_identity`. The existing handoff contract is unchanged
+  (`_await_live_kline_handoff` fails closed on a repeated or missing interval).
+- Defect fixed on the way: the prior-decision lookup for the second and later
+  adaptation observations read the wrong payload nesting and froze with
+  `paper_adaptation_prior_decision_invalid`; now covered by the rolling test.
+- Tests: `test_ticket108_bootstrap_adaptation.py` (6). Limitation: they drive the
+  real runtime/ingress/adaptation path with REST-style candles, not the full
+  launcher with stubbed transports (the launcher hard-wires its transports).
+- Ruff: 16 full-repository errors are identical at HEAD (same tool/config) and
+  none are in touched files.

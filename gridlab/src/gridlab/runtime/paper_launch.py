@@ -76,7 +76,11 @@ from gridlab.runtime.binance_public import (
     BinancePublicTransportError,
     _RejectBinancePublicRestRedirect,
 )
-from gridlab.runtime.binance_runner import BinancePublicRuntimeRunner, BinanceRunnerResult
+from gridlab.runtime.binance_runner import (
+    BinanceOperatingInterval,
+    BinancePublicRuntimeRunner,
+    BinanceRunnerResult,
+)
 from gridlab.runtime.binance_safety_source import (
     BinanceSafetySourceCollector,
     BinanceSafetySourcePolicyV1,
@@ -112,6 +116,7 @@ MAX_SHAKEDOWN_SECONDS = 30 * 60
 MIN_SHAKEDOWN_SECONDS = 60
 MAX_RUN_RECORDS = 500_000
 MAX_LIVE_KLINE_HANDOFF_SECONDS = 90
+MAX_INITIAL_BASELINE_START_SECONDS = 90
 MAX_INITIAL_KLINE_RESPONSE_BYTES = 64 * 1024
 MAX_BUFFERED_MARKET_FRAMES = 1024
 MAX_BUFFERED_MARKET_BYTES = 2 * 1024 * 1024
@@ -404,7 +409,8 @@ def launch_local_engineering_paper(
     runner_result: BinanceRunnerResult | None = None
     active_runtime_started_at: DomainTime | None = None
     active_runtime_ended_at: DomainTime | None = None
-    active_runtime_seconds: float | None = None
+    active_runtime_seconds: float | None = 0.0
+    operating_interval = BinanceOperatingInterval(clock=_utc_now)
     failure: str | None = None
     plan: EngineeringPaperShakedownPlan | None = None
     seed: RuntimeSeed | None = None
@@ -646,6 +652,14 @@ def launch_local_engineering_paper(
             active_connector.records(stop_event=stop_event, max_reconnects=0)
         )
         assert initial_candle_history is not None
+        runtime.admit_paper_bootstrap_candles(
+            history_identity=initial_candle_history.source_identity,
+            endpoint=initial_candle_history.endpoint,
+            response_payload_sha256=initial_candle_history.response_payload_sha256,
+            candles=initial_candle_history.candles,
+            row_payloads=initial_candle_history.row_payloads,
+            row_payload_sha256=initial_candle_history.row_payload_sha256,
+        )
         (
             live_generation,
             initial_live_kline,
@@ -669,8 +683,6 @@ def launch_local_engineering_paper(
             safety_source_refresh_interval=timedelta(seconds=30),
         )
         failure_stage = "active_runtime"
-        active_runtime_started_at = _utc_now()
-        active_runtime_monotonic_started_at = time.monotonic()
         try:
             assert initial_live_kline is not None and live_generation is not None
             runner_result = runner.run(
@@ -681,12 +693,13 @@ def launch_local_engineering_paper(
                 records=_prepend_record(initial_live_kline, active_records_iterator),
                 initial_generation=live_generation,
                 start_after_initial_baseline=confirm_start_after_baseline,
+                max_startup_seconds=MAX_INITIAL_BASELINE_START_SECONDS,
+                operating_interval=operating_interval,
             )
         finally:
-            active_runtime_ended_at = _utc_now()
-            active_runtime_seconds = max(
-                0.0, time.monotonic() - active_runtime_monotonic_started_at
-            )
+            active_runtime_started_at = operating_interval.started_at
+            active_runtime_ended_at = operating_interval.ended_at
+            active_runtime_seconds = operating_interval.seconds
     except Exception as exc:
         failure = f"{type(exc).__name__}: {exc}"
         stop_event.set()
@@ -761,6 +774,7 @@ def launch_local_engineering_paper(
         active_runtime_started_at=active_runtime_started_at,
         active_runtime_ended_at=active_runtime_ended_at,
         active_runtime_seconds=active_runtime_seconds,
+        active_runtime_certified=operating_interval.certified,
         plan=plan,
         requested_duration_seconds=duration,
         failure=failure,
@@ -1286,6 +1300,14 @@ def _ingress_policy() -> IngressCapacityPolicy:
     )
 
 
+def _certified_duration_met(
+    seconds: float | None, *, certified: bool, minimum_seconds: int
+) -> bool:
+    return (
+        certified and seconds is not None and math.isfinite(seconds) and seconds >= minimum_seconds
+    )
+
+
 def _collect_run_evidence(
     *,
     runtime: SQLiteModeIsolatedRuntime,
@@ -1305,6 +1327,7 @@ def _collect_run_evidence(
     active_runtime_started_at: DomainTime | None,
     active_runtime_ended_at: DomainTime | None,
     active_runtime_seconds: float | None,
+    active_runtime_certified: bool,
     plan: EngineeringPaperShakedownPlan,
     requested_duration_seconds: int,
     failure: str | None,
@@ -1366,6 +1389,11 @@ def _collect_run_evidence(
         and no_automatic_replay
         and no_pending_input
     )
+    requested_duration_met = _certified_duration_met(
+        measured_runtime_seconds,
+        certified=active_runtime_certified,
+        minimum_seconds=requested_duration_seconds,
+    )
     bounded_completion = (
         failure is None
         and runner_result is not None
@@ -1374,8 +1402,7 @@ def _collect_run_evidence(
         and generation_matches_context
         and paper_dispatches is not None
         and paper_dispatches > 0
-        and measured_runtime_seconds is not None
-        and measured_runtime_seconds >= requested_duration_seconds - 1.0
+        and requested_duration_met
         and integrity
         and recovery_ok
     )
@@ -1559,6 +1586,7 @@ def _collect_run_evidence(
             "startup_market_data_preparation_seconds": startup_warmup_seconds,
             "startup_preparation_duration_seconds": startup_preparation_seconds,
             "live_kline_handoff_max_seconds": MAX_LIVE_KLINE_HANDOFF_SECONDS,
+            "initial_baseline_start_max_seconds": MAX_INITIAL_BASELINE_START_SECONDS,
             "active_runtime_started_at": (
                 active_runtime_started_at.value.isoformat()
                 if active_runtime_started_at is not None
@@ -1570,9 +1598,10 @@ def _collect_run_evidence(
                 else None
             ),
             "active_runtime_duration_seconds": measured_runtime_seconds,
-            "active_runtime_duration_met_requested": (
-                measured_runtime_seconds is not None
-                and measured_runtime_seconds >= requested_duration_seconds - 1.0
+            "active_runtime_duration_certified_lower_bound": active_runtime_certified,
+            "active_runtime_duration_met_requested": requested_duration_met,
+            "certified_30_minute_duration_met": _certified_duration_met(
+                measured_runtime_seconds, certified=active_runtime_certified, minimum_seconds=1800
             ),
             "maximum_duration_seconds": MAX_SHAKEDOWN_SECONDS,
             "maximum_runtime_records": MAX_RUN_RECORDS,

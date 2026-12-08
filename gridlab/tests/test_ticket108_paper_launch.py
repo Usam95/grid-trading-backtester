@@ -22,6 +22,7 @@ from gridlab.runtime.paper_launch import (
     SHAKEDOWN_FEE_RESERVE,
     _market_data_config,
     _market_policy,
+    _certified_duration_met,
     _await_live_kline_handoff,
     _parse_initial_kline_history,
     _runtime_seed,
@@ -338,6 +339,22 @@ def test_rest_initial_history_uses_exact_recent_closed_candles():
     )
 
 
+@pytest.mark.parametrize(
+    ("offset_ms", "expected_minutes_before"),
+    [(-1, 2), (0, 1), (1, 1)],
+)
+def test_rest_initial_history_selects_latest_closed_minute_at_boundary(
+    offset_ms, expected_minutes_before
+):
+    rows = [_rest_kline_row(AT - timedelta(minutes=6 - minute)) for minute in range(7)]
+
+    history = _history_response(rows, server_time=AT + timedelta(milliseconds=offset_ms))
+
+    assert history.candles[-1].open_time_ms == int(
+        (AT - timedelta(minutes=expected_minutes_before)).timestamp() * 1000
+    )
+
+
 def test_rest_initial_history_rejects_a_gap_in_the_selected_closed_candles():
     row_minutes = (0, 1, 3, 4, 5, 6)
     rows = [_rest_kline_row(AT - timedelta(minutes=5 - minute)) for minute in row_minutes]
@@ -441,6 +458,20 @@ def test_pre_runtime_failure_report_is_nonqualifying_and_records_zero_effects():
     assert report["operation"]["paper_dispatches"] == 0
     assert report["operation"]["operator_start_confirmed"] is True
     assert report["failure"].endswith("REST trade age exceeded limit")
+
+
+@pytest.mark.parametrize(
+    ("seconds", "certified", "expected"),
+    [
+        (None, False, False),
+        (1800.0, False, False),
+        (1799.999, True, False),
+        (1800.0, True, True),
+        (float("inf"), True, False),
+    ],
+)
+def test_30_minute_duration_requires_a_finite_certified_lower_bound(seconds, certified, expected):
+    assert _certified_duration_met(seconds, certified=certified, minimum_seconds=1800) is expected
 
 
 def test_shakedown_execution_policy_leaves_canonical_order_headroom():

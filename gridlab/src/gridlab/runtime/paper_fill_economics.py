@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from decimal import Decimal
 
 from gridlab.accounting.allocation import (
@@ -30,10 +31,17 @@ from gridlab.runtime.paper import (
 from gridlab.runtime.paper_acceptance import PaperOrderAcceptedTermsV1
 from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
 from gridlab.runtime.paper_snapshot_codec import encode_snapshot
+from gridlab.runtime.paper_store import _OwnedPaperMarketTransition
 
 
 def _quantity(value: Decimal) -> ExactDecimal:
     return ExactDecimal.parse(format(value, "f"), kind="native_asset_quantity")
+
+
+@dataclass(frozen=True, slots=True)
+class _ExternalPaperFillPrior:
+    snapshot: PaperSimulationSnapshot
+    identity: str
 
 
 def paper_fill_batch(
@@ -55,6 +63,65 @@ def paper_fill_batch(
     This function is deliberately pure. It supports a single full fill and raises
     before producing evidence when any identity, fee, or trade-through check fails.
     """
+    return _build_paper_fill_batch(
+        fill=fill,
+        accepted=accepted,
+        command=command,
+        profile=profile,
+        policy=policy,
+        allocation=allocation,
+        market=market,
+        expected_generation_identity=expected_generation_identity,
+        prior=_ExternalPaperFillPrior(prior_snapshot, prior_snapshot_identity),
+        processing_position=processing_position,
+    )
+
+
+def _paper_fill_batch_from_owned_transition(
+    *,
+    fill: PaperFillRecord,
+    accepted: PaperOrderAcceptedTermsV1,
+    command: ManagedCommandIntent,
+    profile: EngineeringPaperProfile,
+    policy: EngineeringPaperExecutionPolicy,
+    allocation: AllocationProjection,
+    market: BinanceAggregateTradeObservationRecord,
+    expected_generation_identity: str,
+    transition: _OwnedPaperMarketTransition,
+    processing_position: int,
+) -> PostingBatch:
+    transition.assert_bound(fill, market)
+    return _build_paper_fill_batch(
+        fill=fill,
+        accepted=accepted,
+        command=command,
+        profile=profile,
+        policy=policy,
+        allocation=allocation,
+        market=market,
+        expected_generation_identity=expected_generation_identity,
+        prior=transition,
+        processing_position=processing_position,
+    )
+
+
+def _build_paper_fill_batch(
+    *,
+    fill: PaperFillRecord,
+    accepted: PaperOrderAcceptedTermsV1,
+    command: ManagedCommandIntent,
+    profile: EngineeringPaperProfile,
+    policy: EngineeringPaperExecutionPolicy,
+    allocation: AllocationProjection,
+    market: BinanceAggregateTradeObservationRecord,
+    expected_generation_identity: str,
+    prior: _ExternalPaperFillPrior | _OwnedPaperMarketTransition,
+    processing_position: int,
+) -> PostingBatch:
+    prior_snapshot = prior.snapshot
+    prior_snapshot_identity = (
+        prior.identity if isinstance(prior, _ExternalPaperFillPrior) else prior.snapshot_identity
+    )
     if command.schema_version != "runtime-command-intent/v2" or command.online_order_intent is None:
         raise ValueError("Paper fill requires a persisted v2 canonical command")
     intent = command.online_order_intent
@@ -90,13 +157,14 @@ def paper_fill_batch(
         raise ValueError("Paper fill requires the exact persisted prior simulator snapshot")
     if prior_snapshot.schema_version != "paper-simulation-snapshot/v2":
         raise ValueError("Paper fill requires a versioned Engineering Paper snapshot")
-    try:
-        snapshot_payload = encode_snapshot(prior_snapshot)
-        snapshot_identity = json.loads(snapshot_payload)["identity"]
-    except (TypeError, ValueError, KeyError) as exc:
-        raise ValueError("prior Paper simulator snapshot is not canonical") from exc
-    if not prior_snapshot_identity or snapshot_identity != prior_snapshot_identity:
-        raise ValueError("prior Paper snapshot identity differs from persisted evidence")
+    if isinstance(prior, _ExternalPaperFillPrior):
+        try:
+            snapshot_payload = encode_snapshot(prior_snapshot)
+            snapshot_identity = json.loads(snapshot_payload)["identity"]
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ValueError("prior Paper simulator snapshot is not canonical") from exc
+        if not prior_snapshot_identity or snapshot_identity != prior_snapshot_identity:
+            raise ValueError("prior Paper snapshot identity differs from persisted evidence")
     if (
         prior_snapshot.execution_profile != "ENGINEERING_PAPER"
         or prior_snapshot.fee_rate != policy.fee_rate
@@ -236,10 +304,7 @@ def paper_fill_batch(
         if obligation is None or obligation.paired_order_id != accepted.venue_order_id:
             raise ValueError("accepted venue order is not bound to its paired rung obligation")
 
-    # Re-run the exact observed event from the transactionally persisted state.
-    # This proves the full-fill quantity is attainable after participation and
-    # queue assumptions, and that this event is next in the simulator's source
-    # order. A caller-created fill record alone is not economic evidence.
+    # External fills must be replayed; the owned path binds the actual transition.
     prior_order = next(
         (item for item in prior_snapshot.state.orders if item.order_id == command.managed_order_id),
         None,
@@ -257,18 +322,21 @@ def paper_fill_batch(
         or prior_order.state is not PaperExecutionState.ACKNOWLEDGED
     ):
         raise ValueError("prior Paper snapshot does not contain this exact accepted open order")
-    try:
-        replay_engine = PaperSimulationEngine.restore(
-            prior_snapshot,
-            max_open_orders=policy.max_open_orders,
-        )
-        replayed_fills = replay_engine.process_market_event(market)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "prior Paper snapshot cannot deterministically process this market event"
-        ) from exc
-    if replayed_fills != (fill,):
-        raise ValueError("Paper fill differs from deterministic prior-snapshot replay")
+    if isinstance(prior, _ExternalPaperFillPrior):
+        try:
+            replay_engine = PaperSimulationEngine.restore(
+                prior_snapshot,
+                max_open_orders=policy.max_open_orders,
+            )
+            replayed_fills = replay_engine.process_market_event(market)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "prior Paper snapshot cannot deterministically process this market event"
+            ) from exc
+        if replayed_fills != (fill,):
+            raise ValueError("Paper fill differs from deterministic prior-snapshot replay")
+    else:
+        prior.assert_bound(fill, market)
 
     quantity = fill.quantity
     quote = quantity * fill.price

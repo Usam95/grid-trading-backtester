@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 import shutil
 import sqlite3
+import time
+import uuid
 from typing import Any, Callable, NoReturn, Protocol, cast
 
 from gridlab.accounting.allocation import (
@@ -80,13 +82,14 @@ from gridlab.runtime.paper_safety_inputs import (
 from gridlab.runtime.paper_current_safety import (
     PaperCurrentSafetyBundleV1,
 )
-from gridlab.runtime.paper_capital import (
-    build_paper_capital_commitment_facts,
-    current_paper_capital_source_identity,
-)
 from gridlab.runtime.paper_store import (
     EngineeringPaperSnapshotStore,
     PaperSnapshotStoreError,
+)
+from gridlab.runtime.paper import (
+    PaperSimulationEngine,
+    PaperSimulationIntegrity,
+    PaperSimulationSnapshot,
 )
 from gridlab.runtime.paper_epoch_codec import (
     decode_grid_plan_epoch,
@@ -2616,6 +2619,66 @@ def apply_ingress_item(
     )
 
 
+@dataclass(slots=True)
+class _PaperSimulatorVersion:
+    store: EngineeringPaperSnapshotStore
+    simulator: PaperSimulationEngine
+    snapshot: PaperSimulationSnapshot
+    integrity: PaperSimulationIntegrity
+    row: tuple[Any, ...]
+    payload: str
+
+
+@dataclass(slots=True)
+class _PaperSafetyBatchHistory:
+    """Bounded reuse inside one writer transaction; never retained after it."""
+
+    connection: sqlite3.Connection
+    active: bool = True
+    baseline_validation: tuple[Any, ...] | None = None
+    written_safety_projection: tuple[str, tuple[str, str]] | None = None
+    written_projection: tuple[str, RuntimeProjection] | None = None
+    initial_operating: bool | None = None
+    final_operating: bool | None = None
+    simulator_version: _PaperSimulatorVersion | None = None
+    simulator_candidate: EngineeringPaperSnapshotStore | None = None
+
+
+def _paper_current_evidence_category(item: RuntimeIngressItem) -> str | None:
+    if item.kind is IngressItemKind.MARKET_EVENT:
+        if isinstance(item.market_event, MarketAggregateTrade):
+            return "aggregate" if item.aggregate_trade_observation is not None else None
+        if isinstance(item.market_event, DepthDerivedBBOObservation):
+            return "depth"
+    if item.kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE:
+        if isinstance(item.safety_source_evidence, BinanceServerTimeEvidenceV1):
+            return "server"
+        if isinstance(item.safety_source_evidence, BinanceExchangeInfoEvidenceV1):
+            return "exchange"
+    return None
+
+
+def _operating_enabled(projection: RuntimeProjection) -> bool:
+    return (
+        projection.runtime_phase is RuntimePhase.OPERATING
+        and not projection.dispatch_interlock_active
+        and projection.safety_posture
+        not in {SafetyPosture.FROZEN, SafetyPosture.TERMINAL_LIQUIDATION, SafetyPosture.CLOSED}
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeOperatingBoundary:
+    sequence: int
+    enabled: bool
+    observed_at: DomainTime | None
+    monotonic_seconds: float | None
+    clock_domain: str | None = None
+
+
+_OPERATING_CLOCK_DOMAIN = uuid.uuid4().hex
+
+
 class SQLiteModeIsolatedRuntime:
     def __init__(
         self,
@@ -2819,6 +2882,107 @@ class SQLiteModeIsolatedRuntime:
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
+    def _commit_operating_transition(
+        self, connection: sqlite3.Connection, *, before: bool, after: bool
+    ) -> None:
+        if self._seed.environment != "ENGINEERING_PAPER" or before == after:
+            connection.commit()
+            return
+        observed_at = DomainTime(datetime.now(timezone.utc)) if not after else None
+        monotonic_seconds = time.monotonic() if not after else None
+        connection.execute(
+            "INSERT INTO runtime_operating_boundary "
+            "(enabled, observed_at, monotonic_seconds, clock_domain) VALUES (?, ?, ?, ?)",
+            (
+                int(after),
+                observed_at.identity_payload() if observed_at is not None else None,
+                monotonic_seconds,
+                _OPERATING_CLOCK_DOMAIN if not after else None,
+            ),
+        )
+        connection.commit()
+
+    def operating_boundaries(self, *, after_sequence: int) -> tuple[RuntimeOperatingBoundary, ...]:
+        if type(after_sequence) is not int or after_sequence < 0:
+            raise ValueError("operating-boundary cursor must be non-negative")
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT sequence, enabled, observed_at, monotonic_seconds, clock_domain "
+                "FROM runtime_operating_boundary WHERE sequence > ? "
+                "ORDER BY sequence LIMIT 64",
+                (after_sequence,),
+            ).fetchall()
+        return tuple(
+            RuntimeOperatingBoundary(
+                sequence=int(sequence),
+                enabled=bool(enabled),
+                observed_at=_parse_domain_time(str(observed_at)) if observed_at else None,
+                monotonic_seconds=float(monotonic_seconds)
+                if monotonic_seconds is not None
+                else None,
+                clock_domain=str(clock_domain) if clock_domain is not None else None,
+            )
+            for sequence, enabled, observed_at, monotonic_seconds, clock_domain in rows
+        )
+
+    def operating_start_certificate(self) -> RuntimeOperatingBoundary:
+        if self._seed.environment != "ENGINEERING_PAPER":
+            raise ValueError("operating-time certification requires Engineering Paper")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            projection = self._projection(connection)
+            row = connection.execute(
+                "SELECT sequence, enabled FROM runtime_operating_boundary "
+                "ORDER BY sequence DESC LIMIT 1"
+            ).fetchone()
+            if not _operating_enabled(projection) or row is None or not row[1]:
+                raise RuntimeError("operating runtime has no durable enabled START boundary")
+            observed_at = DomainTime(datetime.now(timezone.utc))
+            monotonic_seconds = time.monotonic()
+            connection.commit()
+        return RuntimeOperatingBoundary(
+            sequence=int(row[0]),
+            enabled=True,
+            observed_at=observed_at,
+            monotonic_seconds=monotonic_seconds,
+            clock_domain=_OPERATING_CLOCK_DOMAIN,
+        )
+
+    def freeze_operation(self, *, stopped_at: DomainTime) -> bool:
+        if self._seed.environment != "ENGINEERING_PAPER":
+            raise ValueError("operating-time freeze requires Engineering Paper")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._projection(connection)
+            if not _operating_enabled(current):
+                connection.commit()
+                return False
+            frozen = replace(
+                current,
+                runtime_phase=RuntimePhase.FROZEN_READY,
+                decision_readiness=_readiness_for(
+                    RuntimePhase.FROZEN_READY,
+                    current.safety_posture,
+                    current.command_states,
+                    dispatch_interlock_active=True,
+                ),
+                dispatch_interlock_active=True,
+                replay_fingerprint=content_identity(
+                    "mode-isolated-runtime-recovery-boundary/v1",
+                    {"prior_fingerprint": current.fingerprint, "recovered_at": stopped_at},
+                ),
+            )
+            self._write_projection(connection, frozen)
+            self._commit_operating_transition(connection, before=True, after=False)
+            return True
+
+    def operating_boundary_cursor(self) -> int:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT COALESCE(MAX(sequence), 0) FROM runtime_operating_boundary"
+            ).fetchone()
+        return int(row[0])
+
     def _initialize(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
@@ -2886,6 +3050,61 @@ class SQLiteModeIsolatedRuntime:
                     projection_json TEXT NOT NULL,
                     projection_fingerprint TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS paper_current_evidence (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                    run_id TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    generation TEXT NOT NULL,
+                    processing_watermark INTEGER NOT NULL,
+                    aggregate_ingress INTEGER,
+                    depth_ingress INTEGER,
+                    server_ingress INTEGER,
+                    exchange_ingress INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS paper_fill_reactions (
+                    run_id TEXT NOT NULL,
+                    fill_id TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('PENDING', 'RESOLVED')),
+                    follow_on_order_ids_json TEXT NOT NULL,
+                    origin_epoch_id TEXT NOT NULL,
+                    source_event_id TEXT NOT NULL,
+                    source_system TEXT NOT NULL,
+                    source_stream TEXT NOT NULL,
+                    source_sequence INTEGER NOT NULL,
+                    source_generation_identity TEXT NOT NULL,
+                    fill_ingress_sequence INTEGER NOT NULL,
+                    fill_processing_sequence INTEGER NOT NULL,
+                    resolved_processing_sequence INTEGER,
+                    disposition TEXT,
+                    PRIMARY KEY (run_id, fill_id)
+                );
+                CREATE INDEX IF NOT EXISTS paper_fill_reactions_pending_idx
+                ON paper_fill_reactions (status, fill_processing_sequence);
+                CREATE TABLE IF NOT EXISTS paper_bootstrap_candles (
+                    run_id TEXT NOT NULL,
+                    source_sequence INTEGER NOT NULL,
+                    history_identity TEXT NOT NULL,
+                    endpoint TEXT NOT NULL,
+                    response_payload_sha256 TEXT NOT NULL,
+                    row_payload TEXT NOT NULL,
+                    row_payload_sha256 TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    event_time TEXT NOT NULL,
+                    received_time TEXT NOT NULL,
+                    open TEXT NOT NULL,
+                    high TEXT NOT NULL,
+                    low TEXT NOT NULL,
+                    close TEXT NOT NULL,
+                    volume TEXT NOT NULL,
+                    PRIMARY KEY (run_id, source_sequence)
+                );
+                CREATE TABLE IF NOT EXISTS runtime_operating_boundary (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    enabled INTEGER NOT NULL,
+                    observed_at TEXT,
+                    monotonic_seconds REAL,
+                    clock_domain TEXT
+                );
                 CREATE TABLE IF NOT EXISTS runtime_operator_commands (
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                     command_id TEXT NOT NULL,
@@ -2914,6 +3133,14 @@ class SQLiteModeIsolatedRuntime:
                 """
             )
             connection.execute("BEGIN IMMEDIATE")
+            boundary_columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(runtime_operating_boundary)")
+            }
+            if "clock_domain" not in boundary_columns:
+                connection.execute(
+                    "ALTER TABLE runtime_operating_boundary ADD COLUMN clock_domain TEXT"
+                )
             ingress_columns = {
                 str(row[1]) for row in connection.execute("PRAGMA table_info(runtime_ingress)")
             }
@@ -3174,6 +3401,182 @@ class SQLiteModeIsolatedRuntime:
                 """,
                 (_json(_encode_projection(initial)), initial.fingerprint),
             )
+            if (
+                self._engineering_run_context is not None
+                and self._engineering_run_identity is not None
+            ):
+                self._rebuild_paper_current_evidence(connection)
+
+    def _rebuild_paper_current_evidence(self, connection: sqlite3.Connection) -> None:
+        """Audit processed ingress against its journal and rebuild current references."""
+        context = self._engineering_run_context
+        run_identity = self._engineering_run_identity
+        if context is None or run_identity is None:
+            return
+        references: dict[str, int] = {}
+        watermark = 0
+        rows = connection.execute(
+            """SELECT i.ingress_sequence, i.item_id, i.item_json, i.backpressure_json, i.admitted_at,
+                      i.processing_sequence, j.processing_sequence, j.item_json, j.committed_at,
+                      j.projection_json, j.projection_fingerprint
+               FROM runtime_ingress i LEFT JOIN runtime_journal j
+                 ON j.ingress_sequence = i.ingress_sequence
+               WHERE i.processed = 1
+               ORDER BY j.processing_sequence"""
+        )
+        for (
+            sequence,
+            item_id,
+            item_json,
+            backpressure,
+            admitted_at,
+            processing,
+            journal_processing,
+            journal_item,
+            committed_at,
+            projection_json,
+            projection_fingerprint,
+        ) in rows:
+            if (
+                processing is None
+                or journal_processing != processing
+                or journal_item != item_json
+                or committed_at is None
+                or not isinstance(backpressure, str)
+                or int(processing) != watermark + 1
+            ):
+                raise ValueError("processed Paper ingress differs from its journal")
+            item = _decode_ingress_item(json.loads(item_json))
+            if item.item_id != item_id:
+                raise ValueError("processed Paper ingress identity mismatch")
+            journal_projection = _decode_projection(json.loads(projection_json))
+            if (
+                journal_projection.processing_sequence != processing
+                or journal_projection.fingerprint != projection_fingerprint
+            ):
+                raise ValueError("processed Paper journal projection identity mismatch")
+            _decode_backpressure_snapshot(json.loads(backpressure))
+            _parse_domain_time(str(admitted_at))
+            _parse_domain_time(str(committed_at))
+            watermark = int(processing)
+            category = _paper_current_evidence_category(item)
+            if category is not None:
+                references[category] = int(sequence)
+        journal_count = connection.execute("SELECT COUNT(*) FROM runtime_journal").fetchone()[0]
+        ingress_count = connection.execute(
+            "SELECT COUNT(*) FROM runtime_ingress WHERE processed = 1"
+        ).fetchone()[0]
+        projection_row = connection.execute(
+            "SELECT projection_json FROM runtime_projection WHERE singleton = 1"
+        ).fetchone()
+        if (
+            journal_count != ingress_count
+            or projection_row is None
+            or json.loads(projection_row[0]).get("processing_sequence") != watermark
+        ):
+            raise ValueError("Paper evidence history does not match the runtime watermark")
+        connection.execute(
+            """INSERT OR REPLACE INTO paper_current_evidence
+               (singleton, run_id, symbol, generation, processing_watermark,
+                aggregate_ingress, depth_ingress, server_ingress, exchange_ingress)
+               VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                context.run_id,
+                context.symbol,
+                run_identity.market_data_generation_identity,
+                watermark,
+                references.get("aggregate"),
+                references.get("depth"),
+                references.get("server"),
+                references.get("exchange"),
+            ),
+        )
+
+    def _advance_paper_current_evidence(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        item: RuntimeIngressItem,
+        ingress_sequence: int,
+        prior_sequence: int,
+        processing_sequence: int,
+    ) -> None:
+        context = self._engineering_run_context
+        run_identity = self._engineering_run_identity
+        if context is None or run_identity is None:
+            return
+        if processing_sequence != prior_sequence + 1:
+            raise ValueError("Paper current evidence processing position is invalid")
+        category = _paper_current_evidence_category(item)
+        column = {
+            "aggregate": "aggregate_ingress",
+            "depth": "depth_ingress",
+            "server": "server_ingress",
+            "exchange": "exchange_ingress",
+        }.get(category)
+        assignments = "processing_watermark = ?"
+        values: list[Any] = [processing_sequence]
+        if column is not None:
+            assignments += f", {column} = ?"
+            values.append(ingress_sequence)
+        cursor = connection.execute(
+            f"""UPDATE paper_current_evidence SET {assignments}
+                WHERE singleton = 1 AND run_id = ? AND symbol = ? AND generation = ?
+                  AND processing_watermark = ?""",
+            (
+                *values,
+                context.run_id,
+                context.symbol,
+                run_identity.market_data_generation_identity,
+                prior_sequence,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("Paper current evidence watermark or binding mismatch")
+
+    def _paper_simulator_version(
+        self,
+        connection: sqlite3.Connection,
+        batch_history: _PaperSafetyBatchHistory | None,
+    ) -> _PaperSimulatorVersion | None:
+        profile = self._engineering_profile
+        context = self._engineering_run_context
+        run_identity = self._engineering_run_identity
+        policy = self._engineering_execution_policy
+        if profile is None or context is None or run_identity is None or policy is None:
+            raise ValueError("Paper simulator requires the complete run binding")
+        if batch_history is not None and (
+            batch_history.connection is not connection or not batch_history.active
+        ):
+            raise ValueError("Paper simulator version belongs to another transaction")
+        cached = batch_history.simulator_version if batch_history is not None else None
+        if cached is not None:
+            row = connection.execute(
+                "SELECT binding_fingerprint, snapshot_identity, payload "
+                "FROM engineering_paper_snapshots WHERE run_id = ?",
+                (context.run_id,),
+            ).fetchone()
+            if row == cached.row:
+                return cached
+        if batch_history is not None:
+            batch_history.simulator_version = None
+        store = EngineeringPaperSnapshotStore(
+            connection,
+            profile=profile,
+            run_context=context,
+            run_identity=run_identity,
+            market_data_generation_identity=run_identity.market_data_generation_identity,
+            execution_policy=policy,
+        )
+        owner = batch_history if batch_history is not None else _PaperSafetyBatchHistory(connection)
+        prepared = store._load_owned_engine(owner)
+        if prepared is None:
+            return None
+        simulator, snapshot, integrity, row, payload = prepared
+        version = _PaperSimulatorVersion(store, simulator, snapshot, integrity, row, payload)
+        if batch_history is not None:
+            batch_history.simulator_version = version
+        return version
 
     def _build_current_paper_safety_in_transaction(
         self,
@@ -3184,6 +3587,8 @@ class SQLiteModeIsolatedRuntime:
         current_processing_sequence: int,
         candidate_projection: RuntimeProjection | None = None,
         candidate_epoch: GridPlanEpoch | None = None,
+        validated_prior_projection: RuntimeProjection | None = None,
+        batch_history: _PaperSafetyBatchHistory | None = None,
     ) -> PaperCurrentSafetyBuildV1:
         """Build Paper safety solely from one active transaction's bound facts."""
         if not isinstance(connection, sqlite3.Connection) or not connection.in_transaction:
@@ -3197,10 +3602,9 @@ class SQLiteModeIsolatedRuntime:
 
         from gridlab.accounting.allocation import Account, ManagedOrderState
         from gridlab.runtime.binance_public import BinanceAggregateTradeReconciliationPolicy
-        from gridlab.runtime.paper_clock_venue import current_venue_rule_evidence_from_exchange_info
         from gridlab.runtime.paper_current_safety import (
             PaperCurrentSafetyInputsV2,
-            build_paper_current_safety_bundle,
+            _PaperCurrentSafetyConstruction,
         )
         from gridlab.runtime.paper_strategy_freshness import derive_strategy_input_freshness
 
@@ -3273,7 +3677,13 @@ class SQLiteModeIsolatedRuntime:
                 "valuation_maximum_age_seconds",
             )
 
-        persisted_projection = self._projection(connection)
+        # The supplied prior was validated by process_next in this transaction;
+        # no runtime projection write occurs before its canonical decision.
+        persisted_projection = (
+            self._projection(connection)
+            if validated_prior_projection is None
+            else validated_prior_projection
+        )
         projection = persisted_projection if candidate_projection is None else candidate_projection
         persisted_active_epoch = projection.engineering_paper_active_epoch
         if (
@@ -3372,25 +3782,55 @@ class SQLiteModeIsolatedRuntime:
                 "source_bound_initial_baseline",
             )
 
+        if batch_history is not None and batch_history.connection is not connection:
+            raise ValueError("Paper safety batch history belongs to another transaction")
+        evidence_row = connection.execute(
+            """SELECT run_id, symbol, generation, processing_watermark,
+                      aggregate_ingress, depth_ingress, server_ingress, exchange_ingress
+               FROM paper_current_evidence WHERE singleton = 1"""
+        ).fetchone()
+        if evidence_row is None or evidence_row[:4] != (
+            context.run_id,
+            context.symbol,
+            run_identity.market_data_generation_identity,
+            persisted_projection.processing_sequence,
+        ):
+            refuse(
+                "engineering_paper_current_safety_evidence_watermark_invalid", "current_evidence"
+            )
+        categories = ("aggregate", "depth", "server", "exchange")
+        references = dict(zip(categories, evidence_row[4:]))
+        sequences = {
+            current_ingress_sequence,
+            *(int(value) for value in references.values() if value is not None),
+        }
+        placeholders = ",".join("?" for _ in sequences)
         rows = connection.execute(
-            """SELECT i.ingress_sequence, i.item_id, i.admitted_at, i.item_json,
-                      i.backpressure_json, i.processed, j.committed_at
-               FROM runtime_ingress AS i
-               LEFT JOIN runtime_journal AS j ON j.ingress_sequence = i.ingress_sequence
-               WHERE i.processed = 1 OR i.ingress_sequence = ?
-               ORDER BY i.ingress_sequence""",
-            (current_ingress_sequence,),
+            f"""SELECT i.ingress_sequence, i.item_id, i.admitted_at, i.item_json,
+                       i.backpressure_json, i.processed, j.committed_at,
+                       i.processing_sequence, j.processing_sequence, j.item_json
+                FROM runtime_ingress AS i
+                LEFT JOIN runtime_journal AS j ON j.ingress_sequence = i.ingress_sequence
+                WHERE i.ingress_sequence IN ({placeholders})""",
+            tuple(sequences),
         ).fetchall()
-        persisted: list[tuple[int, RuntimeIngressItem, IngressAdmissionReceipt, DomainTime]] = []
-        for (
-            sequence,
-            item_id,
-            admitted_at,
-            item_json,
-            backpressure_json,
-            processed,
-            journal_committed_at,
-        ) in rows:
+        rows_by_sequence = {int(row[0]): row for row in rows}
+
+        def decode_row(
+            row: tuple[Any, ...],
+        ) -> tuple[int, RuntimeIngressItem, IngressAdmissionReceipt, DomainTime] | None:
+            (
+                sequence,
+                item_id,
+                admitted_at,
+                item_json,
+                backpressure_json,
+                processed,
+                journal_committed_at,
+                processing_sequence,
+                journal_processing_sequence,
+                journal_item_json,
+            ) = row
             if not isinstance(backpressure_json, str):
                 refuse(
                     "engineering_paper_current_safety_ingress_receipt_missing",
@@ -3403,15 +3843,27 @@ class SQLiteModeIsolatedRuntime:
                     "persisted_ingress_item_identity",
                 )
             if int(sequence) == current_ingress_sequence:
-                if int(processed) != 0 or journal_committed_at is not None:
+                if (
+                    int(processed) != 0
+                    or journal_committed_at is not None
+                    or processing_sequence is not None
+                    or journal_processing_sequence is not None
+                ):
                     refuse(
                         "engineering_paper_current_safety_current_ingress_already_processed",
                         "current_ingress_position",
                     )
                 processing_time = decision_time
             else:
-                if int(processed) != 1 or journal_committed_at is None:
-                    continue
+                if (
+                    int(processed) != 1
+                    or journal_committed_at is None
+                    or processing_sequence is None
+                    or processing_sequence != journal_processing_sequence
+                    or int(processing_sequence) > persisted_projection.processing_sequence
+                    or journal_item_json != item_json
+                ):
+                    return None
                 processing_time = _parse_domain_time(str(journal_committed_at))
             receipt = IngressAdmissionReceipt(
                 schema_version="runtime-ingress-admission-receipt/v1",
@@ -3422,57 +3874,63 @@ class SQLiteModeIsolatedRuntime:
                 committed_at=_parse_domain_time(str(admitted_at)),
                 backpressure=_decode_backpressure_snapshot(json.loads(backpressure_json)),
             )
-            persisted.append((int(sequence), item, receipt, processing_time))
-        current = next((row for row in persisted if row[0] == current_ingress_sequence), None)
+            return (int(sequence), item, receipt, processing_time)
+
+        current_row = rows_by_sequence.get(current_ingress_sequence)
+        current = decode_row(current_row) if current_row is not None else None
         if current is None:
             refuse(
                 "engineering_paper_current_safety_current_ingress_missing",
                 "current_ingress_position",
             )
-
-        aggregate_rows = [
-            row
-            for row in persisted
-            if row[1].kind is IngressItemKind.MARKET_EVENT
-            and isinstance(row[1].market_event, MarketAggregateTrade)
-            and row[1].aggregate_trade_observation is not None
-        ]
-        depth_rows = [
-            row
-            for row in persisted
-            if row[1].kind is IngressItemKind.MARKET_EVENT
-            and isinstance(row[1].market_event, DepthDerivedBBOObservation)
-        ]
-        server_rows = [
-            row
-            for row in persisted
-            if row[1].kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE
-            and isinstance(row[1].safety_source_evidence, BinanceServerTimeEvidenceV1)
-        ]
-        exchange_rows = [
-            row
-            for row in persisted
-            if row[1].kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE
-            and isinstance(row[1].safety_source_evidence, BinanceExchangeInfoEvidenceV1)
-        ]
-        if not aggregate_rows or not depth_rows or not server_rows or not exchange_rows:
+        selected_values: dict[
+            str, tuple[int, RuntimeIngressItem, IngressAdmissionReceipt, DomainTime]
+        ] = {}
+        current_category = _paper_current_evidence_category(current[1])
+        for category, sequence in references.items():
+            if category == current_category:
+                selected_values[category] = current
+                continue
+            if sequence is None:
+                continue
+            row = rows_by_sequence.get(int(sequence))
+            value = decode_row(row) if row is not None else None
+            if value is None or _paper_current_evidence_category(value[1]) != category:
+                refuse("engineering_paper_current_safety_evidence_reference_invalid", category)
+            selected_values[category] = value
+        if any(
+            value[1].market_data_generation is None
+            or value[1].market_data_generation.source_identity
+            != run_identity.market_data_generation_identity
+            for value in selected_values.values()
+        ):
+            refuse(
+                "engineering_paper_current_safety_evidence_generation_invalid", "current_evidence"
+            )
+        if len(selected_values) != 4:
             refuse(
                 "engineering_paper_current_safety_market_or_venue_evidence_missing",
                 *tuple(
                     label
-                    for present, label in (
-                        (bool(aggregate_rows), "rest_reconciled_aggregate_trade"),
-                        (bool(depth_rows), "depth_derived_bbo"),
-                        (bool(server_rows), "server_time_evidence"),
-                        (bool(exchange_rows), "exchange_info_evidence"),
+                    for category, label in (
+                        ("aggregate", "rest_reconciled_aggregate_trade"),
+                        ("depth", "depth_derived_bbo"),
+                        ("server", "server_time_evidence"),
+                        ("exchange", "exchange_info_evidence"),
                     )
-                    if not present
+                    if category not in selected_values
                 ),
             )
-        aggregate = max(aggregate_rows, key=lambda row: row[0])
-        depth = max(depth_rows, key=lambda row: row[0])
-        server = max(server_rows, key=lambda row: row[0])
-        exchange = max(exchange_rows, key=lambda row: row[0])
+
+        def selected(
+            category: str,
+        ) -> tuple[int, RuntimeIngressItem, IngressAdmissionReceipt, DomainTime]:
+            return selected_values[category]
+
+        aggregate = selected("aggregate")
+        depth = selected("depth")
+        server = selected("server")
+        exchange = selected("exchange")
         if current_processing_sequence != persisted_projection.processing_sequence + 1:
             refuse(
                 "engineering_paper_current_safety_processing_position_invalid",
@@ -3511,22 +3969,11 @@ class SQLiteModeIsolatedRuntime:
             str(scheduler_delay.total_seconds()), kind="duration_seconds"
         )
 
-        snapshot_store = EngineeringPaperSnapshotStore(
-            connection,
-            profile=profile,
-            run_context=context,
-            run_identity=run_identity,
-            market_data_generation_identity=run_identity.market_data_generation_identity,
-            execution_policy=execution_policy,
-        )
-        snapshot = snapshot_store.load()
-        if snapshot is None:
+        simulator_version = self._paper_simulator_version(connection, batch_history)
+        if simulator_version is None:
             refuse("engineering_paper_current_safety_snapshot_missing", "persisted_paper_snapshot")
-        from gridlab.runtime.paper_snapshot_codec import encode_snapshot
-
-        simulator = snapshot_store.restore_engine(snapshot)
-        integrity = simulator.check_integrity()
-        snapshot_fingerprint = str(json.loads(encode_snapshot(snapshot))["identity"])
+        integrity = simulator_version.integrity
+        snapshot_fingerprint = simulator_version.row[1]
         if integrity.snapshot_identity != snapshot_fingerprint:
             refuse(
                 "engineering_paper_current_safety_snapshot_integrity_failed",
@@ -3534,7 +3981,8 @@ class SQLiteModeIsolatedRuntime:
             )
 
         capital_policy = cast(PaperCapitalSafetyPolicy, capital_policy)
-        if capital_policy.epoch_id != active_epoch.epoch_id:
+        active_epoch_id = active_epoch.epoch_id
+        if capital_policy.epoch_id != active_epoch_id:
             post_activation_rebind = (
                 candidate_epoch is None
                 and active_epoch.predecessor_epoch_id is not None
@@ -3546,7 +3994,7 @@ class SQLiteModeIsolatedRuntime:
                 refuse(
                     "engineering_paper_current_safety_capital_epoch_unbound", "capital_policy_epoch"
                 )
-            capital_policy = replace(capital_policy, epoch_id=active_epoch.epoch_id)
+            capital_policy = replace(capital_policy, epoch_id=active_epoch_id)
         active_commands = tuple(
             command
             for command in projection.command_states
@@ -3683,42 +4131,19 @@ class SQLiteModeIsolatedRuntime:
         current_quote_commitment_exact = ExactDecimal.parse(
             format(current_quote_commitment, "f"), kind="quote_quantity"
         )
-        current_capital_source_identity = current_paper_capital_source_identity(
-            initial_source_identity=capital_policy.source_commitment_identity,
-            initial_source_value=capital_policy.source_commitment_value,
-            allocation_fingerprint=allocation.fingerprint,
-            current_quote_commitment=current_quote_commitment_exact,
-        )
-        capital_evidence = build_paper_capital_commitment_facts(
+        safety_construction = _PaperCurrentSafetyConstruction(
             allocation=allocation,
-            expected_run_id=context.run_id,
-            expected_allocation_id=context.allocation_id,
-            epoch_id=active_epoch.epoch_id,
-            base_asset=context.base_asset,
-            quote_asset=context.quote_asset,
-            capital_envelope=capital_policy.capital_envelope,
-            still_effective_quote_commitment=current_quote_commitment_exact,
-            still_effective_quote_commitment_source_identity=current_capital_source_identity,
-            fee_reserve=capital_policy.fee_reserve,
-            projected_obligation_fees=capital_policy.projected_obligation_fees,
-            projected_terminal_fees=capital_policy.projected_terminal_fees,
-            authenticated_order_limit=execution_policy.max_open_orders,
-            # The Engineering Paper profile is credential-free and routes only
-            # to its local simulator, so this projection has no venue orders.
-            foreign_open_orders=0,
-            transition_active=False,
-            bootstrap_active=False,
-            transition_bootstrap_inventory=ExactDecimal.parse("0", kind="base_quantity"),
-            proposed_maximum_inventory=capital_policy.proposed_maximum_inventory,
-            maximum_planned_inventory=capital_policy.maximum_planned_inventory,
-            pending_buy_decisions=tuple(pending_buys),
-            fee_asset=execution_policy.fee_asset,
-            fee_rate=ExactDecimal.parse(format(execution_policy.fee_rate, "f"), kind="rate"),
+            epoch=active_epoch,
+            context=context,
+            policy=capital_policy,
+            quote_commitment=current_quote_commitment_exact,
+            pending_buys=tuple(pending_buys),
+            execution_policy=execution_policy,
         )
         capital_policy.assert_matches_run(
             run_id=context.run_id,
             allocation_id=context.allocation_id,
-            epoch_id=active_epoch.epoch_id,
+            epoch_id=active_epoch_id,
             base_asset=context.base_asset,
             quote_asset=context.quote_asset,
             simulator_policy_identity=profile.simulator_identity,
@@ -3887,7 +4312,7 @@ class SQLiteModeIsolatedRuntime:
             run_context=context,
             profile=profile,
             capital_policy=capital_policy,
-            capital_evidence=capital_evidence,
+            capital_evidence=safety_construction.capital_evidence,
             market_binding=market_binding,
             market_data_policy=market_policy,
             depth_observation=depth_observation,
@@ -3929,13 +4354,7 @@ class SQLiteModeIsolatedRuntime:
             execution_policy=execution_policy,
             prior_global_stop_latched=old_baselines.global_stop_latched,
         )
-        bundle = build_paper_current_safety_bundle(inputs)
-        current_venue_rules = current_venue_rule_evidence_from_exchange_info(
-            exchange_info=safety_exchange,
-            policy=clock_policy,
-            decision_time=decision_time,
-            epoch=active_epoch,
-        )
+        bundle, current_venue_rules = safety_construction.build_with_venue_rules(inputs)
         current_equity = bundle.valuation_evidence.conservative_equity.amount
         if current_equity is None or current_equity <= 0:
             refuse("engineering_paper_current_safety_equity_unavailable", "conservative_equity")
@@ -4059,6 +4478,7 @@ class SQLiteModeIsolatedRuntime:
         item: RuntimeIngressItem,
         ingress_sequence: int,
         committed_at: DomainTime,
+        batch_history: _PaperSafetyBatchHistory | None = None,
     ) -> RuntimeJournalEntry:
         """Refresh transaction-bound Paper safety and consume the canonical producer.
 
@@ -4087,6 +4507,7 @@ class SQLiteModeIsolatedRuntime:
             or self._allocation_journal is None
         ):
             raise ValueError("Paper canonical decisions require the complete immutable run binding")
+        self._register_paper_fill_reaction(connection, entry=entry, item=item)
         if entry.projection.runtime_phase is not RuntimePhase.OPERATING:
             return entry
         if entry.projection.dispatch_interlock_active:
@@ -4108,6 +4529,8 @@ class SQLiteModeIsolatedRuntime:
                 current_ingress_sequence=ingress_sequence,
                 current_processing_sequence=entry.processing_sequence,
                 candidate_projection=entry.projection,
+                validated_prior_projection=prior,
+                batch_history=batch_history,
             )
         except EngineeringPaperCurrentSafetyRefusal as refusal:
             reason_facts = {
@@ -4148,7 +4571,6 @@ class SQLiteModeIsolatedRuntime:
             entry, safety_build, prior_fingerprint=prior.fingerprint
         )
 
-        allocation = self._allocation_journal._projection(connection)
         fill_ids = tuple(
             str(value)
             for value in (
@@ -4162,14 +4584,15 @@ class SQLiteModeIsolatedRuntime:
         exact_commands_exist = any(
             command.intent.exact_order_intent is not None
             and active_epoch is not None
-            and command.intent.active_epoch_id == active_epoch.epoch_id
+            and command.intent.active_epoch_id == entry.projection.active_epoch_id
             for command in entry.projection.command_states
         )
         if len(fill_ids) > 1:
             raise ValueError("multiple_canonical_fills_per_aggregate_event_are_not_supported")
-        elif fill_ids:
+        pending_reaction = self._oldest_pending_paper_fill_reaction(connection)
+        if pending_reaction is not None:
             decision_kind = DecisionKind.FILL
-            fill_id = fill_ids[0]
+            fill_id = pending_reaction["fill_id"]
         elif not exact_commands_exist:
             decision_kind = DecisionKind.INITIAL
             fill_id = None
@@ -4189,7 +4612,26 @@ class SQLiteModeIsolatedRuntime:
             # Keep the new grid dormant until the canonical transition handler
             # atomically commits activation and its first INITIAL decision.
             return entry
-        if item.market_data_generation is None or item.event.source_sequence is None:
+        allocation = self._allocation_journal._projection(connection)
+        if pending_reaction is not None:
+            cause_source = (
+                pending_reaction["source_event_id"],
+                pending_reaction["source_system"],
+                pending_reaction["source_stream"],
+                pending_reaction["source_sequence"],
+                pending_reaction["source_generation_identity"],
+            )
+        elif item.market_data_generation is None or item.event.source_sequence is None:
+            cause_source = None
+        else:
+            cause_source = (
+                item.event.event_id,
+                item.event.source.system,
+                item.event.source.stream,
+                item.event.source_sequence,
+                item.market_data_generation.source_identity,
+            )
+        if cause_source is None:
             refusal_reason = "paper_decision_source_identity_missing"
             decision = None
             result = None
@@ -4205,11 +4647,11 @@ class SQLiteModeIsolatedRuntime:
                 cause = DecisionCause(
                     schema_version="decision-cause/v1",
                     kind=decision_kind,
-                    event_id=item.event.event_id,
-                    source_system=item.event.source.system,
-                    source_stream=item.event.source.stream,
-                    source_sequence=item.event.source_sequence,
-                    generation_id=item.market_data_generation.source_identity,
+                    event_id=cause_source[0],
+                    source_system=cause_source[1],
+                    source_stream=cause_source[2],
+                    source_sequence=cause_source[3],
+                    generation_id=cause_source[4],
                     fill_id=fill_id,
                 )
                 transition_evaluation = None
@@ -4247,7 +4689,7 @@ class SQLiteModeIsolatedRuntime:
                         "engineering-paper-online-decision-correlation/v1",
                         {
                             "run_context_identity": self._engineering_run_context.identity,
-                            "source_event_id": item.event.event_id,
+                            "source_event_id": cause.event_id,
                             "decision_kind": decision_kind.value,
                             "fill_id": fill_id,
                         },
@@ -4268,14 +4710,8 @@ class SQLiteModeIsolatedRuntime:
         new_intents = ()
         if result is not None and result.refusal_reason is None:
             new_intents = to_managed_command_intents(result)
-        follow_on_order_ids = tuple(
-            str(value)
-            for value in (
-                entry.transition_payload.get("follow_on_order_ids", ())
-                if entry.transition_payload is not None
-                and entry.transition_payload.get("kind") == "paper-fill-transaction/v1"
-                else ()
-            )
+        follow_on_order_ids = (
+            tuple(pending_reaction["follow_on_order_ids"]) if pending_reaction is not None else ()
         )
         if decision_kind is DecisionKind.FILL and refusal_reason is None:
             ledger_orders = {order.order_id: order for order in allocation.managed_orders}
@@ -4380,6 +4816,30 @@ class SQLiteModeIsolatedRuntime:
         }
         if entry.transition_payload is not None:
             transition_payload["paper_market_effects"] = entry.transition_payload
+        if (
+            pending_reaction is not None
+            and pending_reaction["fill_processing_sequence"] != entry.processing_sequence
+        ):
+            transition_payload["deferred_fill_reaction"] = {
+                "fill_id": pending_reaction["fill_id"],
+                "original_source_event_id": pending_reaction["source_event_id"],
+                "original_fill_processing_sequence": pending_reaction["fill_processing_sequence"],
+            }
+        if pending_reaction is not None and (
+            refusal_reason is None or expected_transition_suppression
+        ):
+            self._resolve_paper_fill_reaction(
+                connection,
+                fill_id=pending_reaction["fill_id"],
+                processing_sequence=entry.processing_sequence,
+                disposition=(
+                    "TRANSITION_SUPPRESSED"
+                    if expected_transition_suppression
+                    else "COMMANDS_COMMITTED"
+                    if command_states
+                    else "NO_INTENTS"
+                ),
+            )
         return self._finalize_paper_order_decision_entry(
             entry,
             prior_fingerprint=prior.fingerprint,
@@ -4395,6 +4855,245 @@ class SQLiteModeIsolatedRuntime:
             ),
             paper_safety_runtime_state=safety_build.runtime_state,
         )
+
+    def _register_paper_fill_reaction(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        entry: RuntimeJournalEntry,
+        item: RuntimeIngressItem,
+    ) -> None:
+        """Track a committed fill's canonical reaction in the fill's own transaction.
+
+        The row is keyed by run and fill, so replays and repeated recovery cannot
+        create a second obligation. It stays PENDING until a canonical decision (or
+        a supported disposition) is committed with its commands.
+        """
+        payload = entry.transition_payload
+        if payload is None or payload.get("kind") != "paper-fill-transaction/v1":
+            return
+        fill_ids = [str(value) for value in payload.get("allocation_fill_ids", ())]
+        if len(fill_ids) != 1:
+            return
+        context = self._engineering_run_context
+        assert context is not None
+        generation = item.market_data_generation
+        binding = (
+            _json([str(value) for value in payload.get("follow_on_order_ids", ())]),
+            entry.projection.active_epoch_id,
+            item.event.event_id,
+            item.event.source.system,
+            item.event.source.stream,
+            item.event.source_sequence if item.event.source_sequence is not None else -1,
+            generation.source_identity if generation is not None else "",
+        )
+        inserted = connection.execute(
+            """
+            INSERT INTO paper_fill_reactions (
+                run_id, fill_id, status, follow_on_order_ids_json, origin_epoch_id,
+                source_event_id, source_system, source_stream, source_sequence,
+                source_generation_identity, fill_ingress_sequence, fill_processing_sequence
+            ) VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (run_id, fill_id) DO NOTHING
+            """,
+            (
+                context.run_id,
+                fill_ids[0],
+                *binding,
+                entry.ingress_sequence,
+                entry.processing_sequence,
+            ),
+        ).rowcount
+        if inserted:
+            return
+        existing = connection.execute(
+            """
+            SELECT follow_on_order_ids_json, origin_epoch_id, source_event_id,
+                   source_system, source_stream, source_sequence,
+                   source_generation_identity
+            FROM paper_fill_reactions WHERE run_id = ? AND fill_id = ?
+            """,
+            (context.run_id, fill_ids[0]),
+        ).fetchone()
+        if existing is None or tuple(existing) != binding:
+            raise RuntimeError("engineering_paper_fill_reaction_binding_conflict")
+
+    def _oldest_pending_paper_fill_reaction(
+        self, connection: sqlite3.Connection
+    ) -> dict[str, Any] | None:
+        context = self._engineering_run_context
+        assert context is not None
+        row = connection.execute(
+            """
+            SELECT fill_id, follow_on_order_ids_json, source_event_id, source_system,
+                   source_stream, source_sequence, source_generation_identity,
+                   fill_processing_sequence
+            FROM paper_fill_reactions
+            WHERE run_id = ? AND status = 'PENDING'
+            ORDER BY fill_processing_sequence LIMIT 1
+            """,
+            (context.run_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "fill_id": str(row[0]),
+            "follow_on_order_ids": tuple(str(value) for value in json.loads(row[1])),
+            "source_event_id": str(row[2]),
+            "source_system": str(row[3]),
+            "source_stream": str(row[4]),
+            "source_sequence": int(row[5]),
+            "source_generation_identity": str(row[6]),
+            "fill_processing_sequence": int(row[7]),
+        }
+
+    def _resolve_paper_fill_reaction(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        fill_id: str,
+        processing_sequence: int,
+        disposition: str,
+    ) -> None:
+        context = self._engineering_run_context
+        assert context is not None
+        updated = connection.execute(
+            """
+            UPDATE paper_fill_reactions
+            SET status = 'RESOLVED', resolved_processing_sequence = ?, disposition = ?
+            WHERE run_id = ? AND fill_id = ? AND status = 'PENDING'
+            """,
+            (processing_sequence, disposition, context.run_id, fill_id),
+        ).rowcount
+        if updated != 1:
+            raise ValueError("paper fill reaction is not pending")
+
+    def paper_fill_reactions(self) -> tuple[dict[str, Any], ...]:
+        """Return the durable fill-reaction ledger for diagnostics and verification."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT fill_id, status, follow_on_order_ids_json, origin_epoch_id,
+                       fill_processing_sequence, resolved_processing_sequence, disposition
+                FROM paper_fill_reactions ORDER BY fill_processing_sequence
+                """
+            ).fetchall()
+        return tuple(
+            {
+                "fill_id": row[0],
+                "status": row[1],
+                "follow_on_order_ids": tuple(json.loads(row[2])),
+                "origin_epoch_id": row[3],
+                "fill_processing_sequence": row[4],
+                "resolved_processing_sequence": row[5],
+                "disposition": row[6],
+            }
+            for row in rows
+        )
+
+    def admit_paper_bootstrap_candles(
+        self,
+        *,
+        history_identity: str,
+        endpoint: str,
+        response_payload_sha256: str,
+        candles: tuple[MarketKline, ...],
+        row_payloads: tuple[str, ...],
+        row_payload_sha256: tuple[str, ...],
+    ) -> None:
+        """Durably retain the REST closed candles that seed the rolling window.
+
+        Rows keep their REST provenance and original timestamps; they are not
+        ingress observations and are never relabelled as live Kline events.
+        Re-admission is idempotent and a conflicting candle is refused.
+        """
+        context = self._engineering_run_context
+        if self._engineering_profile is None or context is None:
+            raise ValueError("bootstrap candles require an Engineering Paper run")
+        if (
+            not candles
+            or not (len(candles) == len(row_payloads) == len(row_payload_sha256))
+            or any(type(candle) is not MarketKline for candle in candles)
+            or any(candle.symbol != context.symbol for candle in candles)
+        ):
+            raise ValueError("bootstrap candles are malformed or bound to another symbol")
+        sequences = tuple(candle.source_sequence for candle in candles)
+        if any(right - left != 60_000 for left, right in zip(sequences, sequences[1:])):
+            raise ValueError("bootstrap candles are not contiguous")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for candle, payload, digest in zip(candles, row_payloads, row_payload_sha256):
+                values = (
+                    context.run_id,
+                    candle.source_sequence,
+                    history_identity,
+                    endpoint,
+                    response_payload_sha256,
+                    payload,
+                    digest,
+                    candle.symbol,
+                    candle.event_time.value.isoformat(),
+                    candle.received_time.value.isoformat(),
+                    candle.open,
+                    candle.high,
+                    candle.low,
+                    candle.close,
+                    candle.volume,
+                )
+                inserted = connection.execute(
+                    """
+                    INSERT INTO paper_bootstrap_candles VALUES
+                        (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (run_id, source_sequence) DO NOTHING
+                    """,
+                    values,
+                ).rowcount
+                if not inserted:
+                    existing = connection.execute(
+                        "SELECT * FROM paper_bootstrap_candles "
+                        "WHERE run_id = ? AND source_sequence = ?",
+                        (context.run_id, candle.source_sequence),
+                    ).fetchone()
+                    if tuple(existing) != values:
+                        raise ValueError("engineering_paper_bootstrap_candle_conflict")
+            connection.commit()
+
+    def _paper_bootstrap_candles_before(
+        self, connection: sqlite3.Connection, *, before_sequence: int, limit: int
+    ) -> tuple[tuple[MarketKline, ...], str | None]:
+        context = self._engineering_run_context
+        if context is None or limit <= 0:
+            return (), None
+        rows = connection.execute(
+            """
+            SELECT source_sequence, history_identity, symbol, event_time, received_time,
+                   open, high, low, close, volume
+            FROM paper_bootstrap_candles
+            WHERE run_id = ? AND source_sequence < ?
+            ORDER BY source_sequence DESC LIMIT ?
+            """,
+            (context.run_id, before_sequence, limit),
+        ).fetchall()
+        candles = tuple(
+            MarketKline(
+                schema_version="market-kline/v1",
+                source_event_key=f"binance-spot:{row[2]}:kline:1m:{row[0]}",
+                source_sequence=row[0],
+                symbol=row[2],
+                interval="1m",
+                open_time_ms=row[0],
+                close_time_ms=row[0] + 59_999,
+                event_time=_parse_domain_time(row[3]),
+                received_time=_parse_domain_time(row[4]),
+                open=row[5],
+                high=row[6],
+                low=row[7],
+                close=row[8],
+                volume=row[9],
+            )
+            for row in reversed(rows)
+        )
+        return candles, (rows[0][1] if rows else None)
 
     def _latest_paper_adaptation_observation(
         self, connection: sqlite3.Connection
@@ -4901,8 +5600,18 @@ class SQLiteModeIsolatedRuntime:
             prior_klines.append(prior_item.market_event)
 
         candles = tuple((*prior_klines, market_event))
+        bootstrap_identity: str | None = None
         if len(candles) < expected_count:
-            return None
+            # Warm-up: continue the window from the durable REST candles; the
+            # builder still rejects any gap or duplicate at the handoff.
+            bootstrap, bootstrap_identity = self._paper_bootstrap_candles_before(
+                connection,
+                before_sequence=candles[0].source_sequence,
+                limit=expected_count - len(candles),
+            )
+            candles = (*bootstrap, *candles)
+            if len(candles) < expected_count:
+                return None
 
         prior_decision = None
         decision_rows = connection.execute(
@@ -4921,6 +5630,8 @@ class SQLiteModeIsolatedRuntime:
             transition_raw = decision_rows[0][0]
             try:
                 transition = json.loads(transition_raw)
+                # Journal payloads nest the evaluation under this key.
+                transition = transition.get("transition_evaluation", transition)
                 evidence = transition["evidence"]
                 if transition.get("schema_version") != "epoch-transition-evaluation/v1":
                     return "paper_adaptation_prior_decision_schema_unsupported"
@@ -4943,6 +5654,7 @@ class SQLiteModeIsolatedRuntime:
                 decision_time=committed_at,
                 causation_event_id=item.event.event_id,
                 prior_decision=prior_decision,
+                bootstrap_history_identity=bootstrap_identity,
             )
         except (TypeError, ValueError) as exc:
             return f"paper_adaptation_window_invalid:{type(exc).__name__}"
@@ -6075,13 +6787,76 @@ class SQLiteModeIsolatedRuntime:
             or quote_holdings != context.initial_quote_holdings.decimal
             or snapshot.state.orders
             or snapshot.state.fills
-            or snapshot.engineering_sequences_by_generation
-            or snapshot.engineering_seen_aggregate_ids
             or snapshot.last_source_sequence != 0
         ):
             raise PaperInitialRiskBaselineRefusal(
                 "opening_snapshot_changed",
                 "Paper baseline requires the unchanged opening allocation snapshot",
+            )
+
+        simulator = snapshot_store.create_engine()
+        rows = connection.execute(
+            """SELECT j.processing_sequence, j.item_json, j.transition_json,
+                      j.transition_fingerprint, j.projection_json, j.projection_fingerprint
+               FROM runtime_journal AS j
+               JOIN runtime_ingress AS i ON i.ingress_sequence = j.ingress_sequence
+               WHERE i.source_stream = 'aggTrades-rest' AND j.processing_sequence < ?
+               ORDER BY j.processing_sequence""",
+            (processing_sequence,),
+        ).fetchall()
+        for (
+            market_processing_sequence,
+            item_json,
+            transition_json,
+            transition_fingerprint,
+            projection_json,
+            projection_fingerprint,
+        ) in rows:
+            market_item = _decode_ingress_item(json.loads(item_json))
+            market_record = market_item.aggregate_trade_observation
+            if (
+                market_record is None
+                or market_item.market_data_generation != market_record.generation
+                or market_item.market_event != market_record.observation.aggregate_trade
+                or market_record.policy_identity != profile.market_data_policy_identity
+                or market_record.generation.source_identity
+                != run_identity.market_data_generation_identity
+                or market_item.event != binance_aggregate_trade_event(market_record)
+                or not isinstance(transition_json, str)
+                or not isinstance(transition_fingerprint, str)
+            ):
+                raise ValueError("Paper baseline aggregate journal binding is invalid")
+            _validate_aggregate_trade_rest_observation(market_record.observation)
+            transition = json.loads(transition_json)
+            trade = market_record.observation.aggregate_trade
+            if (
+                transition.get("kind") != "paper-market-observation/v1"
+                or transition.get("source_event_id") != market_item.event.event_id
+                or transition.get("aggregate_trade_identity") != trade.normalized_content_identity
+                or transition.get("market_data_generation_identity")
+                != market_record.generation.source_identity
+                or transition.get("market_data_policy_identity") != market_record.policy_identity
+                or content_identity("paper-fill-transaction-transition/v1", transition)
+                != transition_fingerprint
+            ):
+                raise ValueError("Paper baseline aggregate journal transition is invalid")
+            historical_projection = _decode_projection(json.loads(projection_json))
+            if (
+                historical_projection.processing_sequence != market_processing_sequence
+                or historical_projection.last_transition_fingerprint != transition_fingerprint
+                or historical_projection.fingerprint != projection_fingerprint
+            ):
+                raise ValueError("Paper baseline aggregate journal projection is invalid")
+            if simulator.process_market_event(
+                market_record
+            ) or simulator.check_integrity().snapshot_identity != transition.get(
+                "snapshot_identity"
+            ):
+                raise ValueError("Paper baseline aggregate journal snapshot is invalid")
+        if simulator.check_integrity().snapshot_identity != snapshot_identity:
+            raise PaperInitialRiskBaselineRefusal(
+                "opening_snapshot_changed",
+                "Paper baseline simulator source state differs from its aggregate journal",
             )
 
         market_binding = PaperMarketBindingV1(
@@ -6272,13 +7047,28 @@ class SQLiteModeIsolatedRuntime:
             source_fingerprint=source_fingerprint,
         )
 
-    def _projection(self, connection: sqlite3.Connection) -> RuntimeProjection:
+    def _projection(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        batch_history: _PaperSafetyBatchHistory | None = None,
+    ) -> RuntimeProjection:
         row = connection.execute(
             "SELECT projection_json FROM runtime_projection WHERE singleton = 1"
         ).fetchone()
         if row is None:
             raise RuntimeError("runtime projection is not initialized")
-        projection = _decode_projection(json.loads(row[0]))
+        if batch_history is not None and batch_history.connection is not connection:
+            raise ValueError("Paper safety batch history belongs to another transaction")
+        cached = batch_history.written_projection if batch_history is not None else None
+        if (
+            cached is not None
+            and row[0] == cached[0]
+            and _json(_encode_projection(cached[1])) == cached[0]
+        ):
+            projection = cached[1]
+        else:
+            projection = _decode_projection(json.loads(row[0]))
         if (
             self._seed.environment == "ENGINEERING_PAPER"
             and projection.engineering_paper_active_epoch is None
@@ -6286,11 +7076,11 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Engineering Paper projection has no persisted active epoch")
         if projection.paper_initial_risk_baseline is not None:
             self._validate_paper_baseline_journal(
-                connection, projection.paper_initial_risk_baseline
+                connection, projection.paper_initial_risk_baseline, batch_history=batch_history
             )
         if projection.paper_safety_runtime_state is not None:
             self._validate_paper_safety_runtime_state_journal(
-                connection, projection.paper_safety_runtime_state
+                connection, projection.paper_safety_runtime_state, batch_history=batch_history
             )
         return _effective_runtime_projection(self._seed, projection)
 
@@ -6298,6 +7088,8 @@ class SQLiteModeIsolatedRuntime:
         self,
         connection: sqlite3.Connection,
         state: PaperSafetyRuntimeStateV2,
+        *,
+        batch_history: _PaperSafetyBatchHistory | None = None,
     ) -> None:
         row = connection.execute(
             """SELECT projection_json, projection_fingerprint
@@ -6306,6 +7098,13 @@ class SQLiteModeIsolatedRuntime:
         ).fetchone()
         if row is None:
             raise ValueError("Paper current safety state has no committed journal entry")
+        if batch_history is not None and batch_history.connection is not connection:
+            raise ValueError("Paper safety batch history belongs to another transaction")
+        if batch_history is not None and batch_history.written_safety_projection == (
+            state.identity,
+            row,
+        ):
+            return
         historical_projection = _decode_projection(json.loads(str(row[0])))
         if (
             historical_projection.paper_safety_runtime_state is None
@@ -6318,6 +7117,8 @@ class SQLiteModeIsolatedRuntime:
         self,
         connection: sqlite3.Connection,
         baseline: PaperInitialRiskBaselineV1,
+        *,
+        batch_history: _PaperSafetyBatchHistory | None = None,
     ) -> None:
         row = connection.execute(
             """SELECT ingress_sequence, item_json, transition_json, transition_fingerprint,
@@ -6327,6 +7128,16 @@ class SQLiteModeIsolatedRuntime:
         ).fetchone()
         if row is None:
             raise ValueError("Paper initial risk baseline has no committed journal entry")
+        previous_row = connection.execute(
+            "SELECT projection_json FROM runtime_journal WHERE processing_sequence < ? "
+            "ORDER BY processing_sequence DESC LIMIT 1",
+            (baseline.processing_sequence,),
+        ).fetchone()
+        if batch_history is not None and batch_history.connection is not connection:
+            raise ValueError("Paper safety batch history belongs to another transaction")
+        validation = (baseline.identity, row, previous_row)
+        if batch_history is not None and batch_history.baseline_validation == validation:
+            return
         (
             ingress_sequence,
             item_json,
@@ -6369,11 +7180,6 @@ class SQLiteModeIsolatedRuntime:
             or historical_projection.last_transition_fingerprint != transition_fingerprint
         ):
             raise ValueError("Paper initial risk baseline journal projection is invalid")
-        previous_row = connection.execute(
-            "SELECT projection_json FROM runtime_journal WHERE processing_sequence < ? "
-            "ORDER BY processing_sequence DESC LIMIT 1",
-            (baseline.processing_sequence,),
-        ).fetchone()
         prior = (
             RuntimeProjection.initial(self._seed)
             if previous_row is None
@@ -6394,20 +7200,25 @@ class SQLiteModeIsolatedRuntime:
         )
         if expected_journal_fingerprint != journal_fingerprint:
             raise ValueError("Paper initial risk baseline journal fingerprint is invalid")
+        if batch_history is not None:
+            batch_history.baseline_validation = validation
 
     @staticmethod
     def _write_projection(
         connection: sqlite3.Connection,
         projection: RuntimeProjection,
-    ) -> None:
+    ) -> tuple[str, str]:
+        payload = _json(_encode_projection(projection))
+        fingerprint = projection.fingerprint
         connection.execute(
             """
             UPDATE runtime_projection
             SET projection_json = ?, projection_fingerprint = ?
             WHERE singleton = 1
             """,
-            (_json(_encode_projection(projection)), projection.fingerprint),
+            (payload, fingerprint),
         )
+        return payload, fingerprint
 
     def command_states(self) -> tuple[ManagedCommandState, ...]:
         return self.projection().command_states
@@ -6476,7 +7287,6 @@ class SQLiteModeIsolatedRuntime:
             resume_plan_valid=True,
             resume_authority_ok=True,
             operator_stop_disposition=operator_stop_disposition,
-            paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
             late_fill_ids=tuple(
                 sorted(posting.fill_id for posting in self._seed.late_fill_postings)
             ),
@@ -6596,14 +7406,27 @@ class SQLiteModeIsolatedRuntime:
             )
         ):
             return "engineering_paper_start_safety_baseline_binding_mismatch"
-        if at.value < baseline.captured_at.value or (
-            at.value - baseline.captured_at.value > maximum_age
+        # A frozen-ready run that was previously operating continues from recorded
+        # state; its initial baseline is an immutable record, not a freshness
+        # requirement. Other phases keep the original staleness result.
+        with self._connect() as connection:
+            continuing = (
+                projection.runtime_phase is RuntimePhase.FROZEN_READY
+                and connection.execute(
+                    "SELECT 1 FROM runtime_operating_boundary WHERE enabled = 1 LIMIT 1"
+                ).fetchone()
+                is not None
+            )
+        if not continuing and (
+            at.value < baseline.captured_at.value
+            or at.value - baseline.captured_at.value > maximum_age
         ):
             return "engineering_paper_start_safety_baseline_stale"
 
         try:
             allocation = allocation_journal.projection()
-            if allocation.fingerprint != baseline.allocation_fingerprint:
+            allocation_changed = allocation.fingerprint != baseline.allocation_fingerprint
+            if allocation_changed and not continuing:
                 return "engineering_paper_start_allocation_changed_after_baseline"
             with self._connect() as connection:
                 snapshot_store = EngineeringPaperSnapshotStore(
@@ -6622,6 +7445,14 @@ class SQLiteModeIsolatedRuntime:
                 snapshot_identity = json.loads(encode_snapshot(snapshot))["identity"]
                 simulator = snapshot_store.restore_engine(snapshot)
                 integrity_identity = simulator.check_integrity().snapshot_identity
+                if continuing and (
+                    allocation_changed or snapshot_identity != baseline.snapshot_identity
+                ):
+                    if integrity_identity != snapshot_identity:
+                        return "engineering_paper_continuation_snapshot_invalid"
+                    return self._paper_continuation_refusal(
+                        connection, allocation=allocation, simulator=simulator
+                    )
             if (
                 snapshot_identity != baseline.snapshot_identity
                 or integrity_identity != baseline.snapshot_identity
@@ -6629,6 +7460,61 @@ class SQLiteModeIsolatedRuntime:
                 return "engineering_paper_start_snapshot_changed_after_baseline"
         except (PaperSnapshotStoreError, sqlite3.Error, TypeError, ValueError):
             return "engineering_paper_start_safety_baseline_invalid"
+        return None
+
+    def _paper_continuation_refusal(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        allocation: AllocationProjection,
+        simulator: Any,
+    ) -> str | None:
+        """Admit continuation only when recorded fills and orders are explained.
+
+        The initial baseline is never rewritten. Every allocation fill must have
+        its durable reaction record, and the allocation orders must agree with
+        the validated simulator; an unplaced follow-on order is explained only
+        by its reaction record.
+        """
+        from gridlab.accounting.allocation import ManagedOrderState
+        from gridlab.runtime.paper import PaperExecutionState
+
+        if not allocation.last_invariants.passed:
+            return "engineering_paper_continuation_allocation_invariants_failed"
+        reaction_fill_ids: set[str] = set()
+        follow_on_ids: set[str] = set()
+        for fill_id, follow_on_json in connection.execute(
+            "SELECT fill_id, follow_on_order_ids_json FROM paper_fill_reactions WHERE run_id = ?",
+            (allocation.run_id,),
+        ):
+            reaction_fill_ids.add(str(fill_id))
+            follow_on_ids.update(str(value) for value in json.loads(follow_on_json))
+        if any(fill.fill_id not in reaction_fill_ids for fill in allocation.fills):
+            return "engineering_paper_continuation_unexplained_allocation_fill"
+        simulator_orders = {
+            order.accepted_order_id: order
+            for order in simulator.snapshot().state.orders
+            if order.accepted_order_id is not None
+        }
+        allocation_orders = {order.order_id: order for order in allocation.managed_orders}
+        open_states = {PaperExecutionState.ACKNOWLEDGED, PaperExecutionState.PARTIALLY_FILLED}
+        for order_id, order in allocation_orders.items():
+            paper_order = simulator_orders.get(order_id)
+            if order.state is ManagedOrderState.FILLED:
+                if paper_order is None or paper_order.state is not PaperExecutionState.FILLED:
+                    return "engineering_paper_continuation_order_fill_mismatch"
+            elif order.state is ManagedOrderState.ACTIVE:
+                if paper_order is None:
+                    if order_id not in follow_on_ids:
+                        return "engineering_paper_continuation_unexplained_active_order"
+                elif paper_order.state not in open_states:
+                    return "engineering_paper_continuation_order_state_mismatch"
+        for order_id, paper_order in simulator_orders.items():
+            if paper_order.state in open_states and (
+                order_id not in allocation_orders
+                or allocation_orders[order_id].state is not ManagedOrderState.ACTIVE
+            ):
+                return "engineering_paper_continuation_unexplained_simulator_order"
         return None
 
     def _preview_for(
@@ -6645,7 +7531,6 @@ class SQLiteModeIsolatedRuntime:
             projection,
             at=at,
             operator_stop_disposition=disposition,
-            paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
             emergency_stop_requested=kind is OperatorCommandKind.EMERGENCY_STOP,
         )
         evaluation = evaluate_operator_controls(facts)
@@ -6927,7 +7812,14 @@ class SQLiteModeIsolatedRuntime:
                     outcome_reason="preview_issued_awaiting_explicit_confirmation",
                     admitted_at=admitted_at,
                 )
-            connection.commit()
+            if request.kind in IMMEDIATE_OPERATOR_COMMAND_KINDS:
+                self._commit_operating_transition(
+                    connection,
+                    before=_operating_enabled(projection),
+                    after=_operating_enabled(updated_projection),
+                )
+            else:
+                connection.commit()
             return OperatorCommandAdmissionReceipt(
                 schema_version="operator-command-admission-receipt/v1",
                 admitted=True,
@@ -7077,7 +7969,11 @@ class SQLiteModeIsolatedRuntime:
                     OperatorCommandLifecycle.PREVIEW_ISSUED.value,
                 ),
             )
-            connection.commit()
+            self._commit_operating_transition(
+                connection,
+                before=_operating_enabled(projection),
+                after=_operating_enabled(updated_projection),
+            )
             return OperatorCommandAdmissionReceipt(
                 schema_version="operator-command-admission-receipt/v1",
                 admitted=True,
@@ -7537,15 +8433,17 @@ class SQLiteModeIsolatedRuntime:
         runtime_phase: RuntimePhase | None = None,
         dispatch_interlock_active: bool | None = None,
         _connection: sqlite3.Connection | None = None,
+        _paper_safety_batch_history: _PaperSafetyBatchHistory | None = None,
     ) -> RuntimeJournalEntry | None:
         owns_connection = _connection is None
         connection = _connection if _connection is not None else self._connect()
         try:
             if owns_connection:
                 connection.execute("BEGIN IMMEDIATE")
+                _paper_safety_batch_history = _PaperSafetyBatchHistory(connection)
             row = connection.execute(
                 """
-                SELECT ingress_sequence, item_json
+                SELECT ingress_sequence, item_json, item_id
                 FROM runtime_ingress
                 WHERE processed = 0
                 ORDER BY ingress_sequence
@@ -7558,6 +8456,13 @@ class SQLiteModeIsolatedRuntime:
                 return None
             ingress_sequence = int(row[0])
             item = _decode_ingress_item(json.loads(row[1]))
+            if item.item_id != row[2]:
+                raise ValueError("runtime ingress item identity mismatch")
+            if _paper_safety_batch_history is not None and item.kind not in {
+                IngressItemKind.MARKET_EVENT,
+                IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE,
+            }:
+                _paper_safety_batch_history.simulator_version = None
             if item.kind is IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE:
                 evidence = item.safety_source_evidence
                 generation = item.market_data_generation
@@ -7674,7 +8579,12 @@ class SQLiteModeIsolatedRuntime:
                         inventory_assets=frozenset({context.base_asset}),
                     )
                     journal.append_in_transaction(connection, batch)
-            prior = self._projection(connection)
+            prior = self._projection(connection, batch_history=_paper_safety_batch_history)
+            if (
+                _paper_safety_batch_history is not None
+                and _paper_safety_batch_history.initial_operating is None
+            ):
+                _paper_safety_batch_history.initial_operating = _operating_enabled(prior)
             entry = apply_ingress_item(
                 seed=self._seed,
                 prior_projection=prior,
@@ -7801,6 +8711,7 @@ class SQLiteModeIsolatedRuntime:
                         entry=entry,
                         item=item,
                         ingress_sequence=ingress_sequence,
+                        batch_history=_paper_safety_batch_history,
                     )
                     connection.execute("RELEASE paper_fill_effects")
                 except ValueError as exc:
@@ -7809,6 +8720,11 @@ class SQLiteModeIsolatedRuntime:
                     # effect of this event and freeze durably instead.
                     connection.execute("ROLLBACK TO paper_fill_effects")
                     connection.execute("RELEASE paper_fill_effects")
+                    if _paper_safety_batch_history is not None:
+                        if _paper_safety_batch_history.simulator_candidate is not None:
+                            _paper_safety_batch_history.simulator_candidate._invalidate_owned_engine()
+                            _paper_safety_batch_history.simulator_candidate = None
+                        _paper_safety_batch_history.simulator_version = None
                     fill_refusal = str(exc) or type(exc).__name__
                     refusal_facts = {
                         "reason_code": fill_refusal,
@@ -7854,6 +8770,7 @@ class SQLiteModeIsolatedRuntime:
                     item=item,
                     ingress_sequence=ingress_sequence,
                     committed_at=committed_at,
+                    batch_history=_paper_safety_batch_history,
                 )
             adaptation_refusal = self._admit_paper_adaptation_for_kline(
                 connection,
@@ -7891,6 +8808,8 @@ class SQLiteModeIsolatedRuntime:
             if self._seed.environment == "ENGINEERING_PAPER" and (
                 item.kind is IngressItemKind.ADAPTATION_OBSERVATION or transition_market_recheck
             ):
+                if _paper_safety_batch_history is not None:
+                    _paper_safety_batch_history.simulator_version = None
                 entry = self._process_paper_epoch_transition(
                     connection,
                     prior=prior,
@@ -7910,8 +8829,9 @@ class SQLiteModeIsolatedRuntime:
             )
             if crash_after is RuntimeCrashBoundary.CONSEQUENCE_COMPUTED:
                 raise RuntimeError(f"injected crash after {crash_after.value}")
-            projection_json = _json(_encode_projection(entry.projection))
-            self._write_projection(connection, entry.projection)
+            projection_json, projection_fingerprint = self._write_projection(
+                connection, entry.projection
+            )
             if crash_after is RuntimeCrashBoundary.PROJECTION_UPDATED:
                 raise RuntimeError(f"injected crash after {crash_after.value}")
             for command in entry.changed_commands:
@@ -7959,11 +8879,21 @@ class SQLiteModeIsolatedRuntime:
                         {"command_ids": [command.command_id for command in entry.changed_commands]}
                     ),
                     projection_json,
-                    entry.projection.fingerprint,
+                    projection_fingerprint,
                     committed_at.identity_payload(),
                     entry.fingerprint,
                 ),
             )
+            state = entry.projection.paper_safety_runtime_state
+            if (
+                _paper_safety_batch_history is not None
+                and state is not None
+                and state.processing_sequence == entry.processing_sequence
+            ):
+                _paper_safety_batch_history.written_safety_projection = (
+                    state.identity,
+                    (projection_json, entry.projection.fingerprint),
+                )
             connection.execute(
                 """
                 UPDATE runtime_ingress
@@ -7972,8 +8902,22 @@ class SQLiteModeIsolatedRuntime:
                 """,
                 (entry.processing_sequence, ingress_sequence),
             )
+            self._advance_paper_current_evidence(
+                connection,
+                item=item,
+                ingress_sequence=ingress_sequence,
+                prior_sequence=prior.processing_sequence,
+                processing_sequence=entry.processing_sequence,
+            )
+            if _paper_safety_batch_history is not None:
+                _paper_safety_batch_history.written_projection = (projection_json, entry.projection)
+                _paper_safety_batch_history.final_operating = _operating_enabled(entry.projection)
             if owns_connection:
-                connection.commit()
+                self._commit_operating_transition(
+                    connection,
+                    before=_operating_enabled(prior),
+                    after=_operating_enabled(entry.projection),
+                )
             return entry
         except Exception:
             if owns_connection:
@@ -7981,6 +8925,8 @@ class SQLiteModeIsolatedRuntime:
             raise
         finally:
             if owns_connection:
+                if _paper_safety_batch_history is not None:
+                    _paper_safety_batch_history.active = False
                 connection.close()
 
     def process_next_batch(
@@ -8004,23 +8950,36 @@ class SQLiteModeIsolatedRuntime:
             raise TypeError("runtime processing batch requires a per-item clock")
 
         connection = self._connect()
+        batch_history: _PaperSafetyBatchHistory | None = None
         try:
             connection.execute("BEGIN IMMEDIATE")
             entries: list[RuntimeJournalEntry] = []
+            batch_history = _PaperSafetyBatchHistory(connection)
             for _ in range(max_items):
                 entry = self.process_next(
                     committed_at=clock(),
                     _connection=connection,
+                    _paper_safety_batch_history=batch_history,
                 )
                 if entry is None:
                     break
                 entries.append(entry)
-            connection.commit()
+            if batch_history.initial_operating is not None:
+                assert batch_history.final_operating is not None
+                self._commit_operating_transition(
+                    connection,
+                    before=batch_history.initial_operating,
+                    after=batch_history.final_operating,
+                )
+            else:
+                connection.commit()
             return tuple(entries)
         except Exception:
             connection.rollback()
             raise
         finally:
+            if batch_history is not None:
+                batch_history.active = False
             connection.close()
 
     def dispatch_next(
@@ -8489,13 +9448,13 @@ class SQLiteModeIsolatedRuntime:
         entry: RuntimeJournalEntry,
         item: RuntimeIngressItem,
         ingress_sequence: int,
+        batch_history: _PaperSafetyBatchHistory | None = None,
     ) -> RuntimeJournalEntry:
         """Apply one REST-observed Paper market event and its full fill atomically."""
-        from gridlab.runtime.paper import PaperEvidenceKind, PaperExecutionState
+        from gridlab.runtime.paper import PaperExecutionState
         from gridlab.runtime.paper_acceptance import accept_exact_paper_order
-        from gridlab.runtime.paper_fill_economics import paper_fill_batch
+        from gridlab.runtime.paper_fill_economics import _paper_fill_batch_from_owned_transition
         from gridlab.runtime.paper_reservations import build_paper_order_reservation_batch
-        from gridlab.runtime.paper_snapshot_codec import encode_snapshot
         from gridlab.accounting.allocation import ManagedOrderState, apply_posting_batch
 
         profile = self._engineering_profile
@@ -8529,76 +9488,24 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Paper aggregate-trade ingress differs from its bound source identity")
         _validate_aggregate_trade_rest_observation(market.observation)
 
-        snapshot_store = EngineeringPaperSnapshotStore(
-            connection,
-            profile=profile,
-            run_context=context,
-            run_identity=run_identity,
-            market_data_generation_identity=run_identity.market_data_generation_identity,
-            execution_policy=policy,
-        )
-        prior_snapshot = snapshot_store.load()
-        if prior_snapshot is None:
+        version = self._paper_simulator_version(connection, batch_history)
+        if version is None:
             raise PaperSnapshotStoreError("Paper market event requires a durable prior snapshot")
-        prior_snapshot_identity = json.loads(encode_snapshot(prior_snapshot))["identity"]
-
-        # The current codec decodes str-backed enums as their string value.
-        # Reconstitute only known enum values before identity-based simulator
-        # invariants run; codec identity is unchanged because these enums
-        # serialize to their exact underlying strings.
-        def restore_reference(reference):
-            return replace(
-                reference,
-                kind=(
-                    reference.kind
-                    if isinstance(reference.kind, PaperEvidenceKind)
-                    else PaperEvidenceKind(reference.kind)
-                ),
-            )
-
-        typed_state = replace(
-            prior_snapshot.state,
-            orders=tuple(
-                replace(
-                    order,
-                    state=(
-                        order.state
-                        if isinstance(order.state, PaperExecutionState)
-                        else PaperExecutionState(order.state)
-                    ),
-                    acknowledgements=tuple(
-                        restore_reference(ref) for ref in order.acknowledgements
-                    ),
-                    fills=tuple(restore_reference(ref) for ref in order.fills),
-                )
-                for order in prior_snapshot.state.orders
-            ),
-            fills=tuple(
-                replace(
-                    fill,
-                    state=(
-                        fill.state
-                        if isinstance(fill.state, PaperExecutionState)
-                        else PaperExecutionState(fill.state)
-                    ),
-                    evidence=tuple(restore_reference(ref) for ref in fill.evidence),
-                )
-                for fill in prior_snapshot.state.fills
-            ),
-        )
-        typed_snapshot = replace(prior_snapshot, state=typed_state)
-        if json.loads(encode_snapshot(typed_snapshot))["identity"] != prior_snapshot_identity:
-            raise PaperSnapshotStoreError("typed Paper snapshot differs from its stored identity")
-        simulator = snapshot_store.restore_engine(typed_snapshot)
-        if simulator.check_integrity().snapshot_identity != prior_snapshot_identity:
-            raise PaperSnapshotStoreError(
-                "prior Paper simulator integrity differs from its snapshot"
-            )
+        snapshot_store = version.store
+        typed_snapshot = version.snapshot
+        prior_snapshot_identity = version.integrity.snapshot_identity
+        simulator = version.simulator
+        if batch_history is not None:
+            batch_history.simulator_version = None
+            batch_history.simulator_candidate = snapshot_store
 
         # A partial or multi-order event is rejected before the snapshot or
         # allocation writer is touched. Ticket 117 currently supports only one
         # full fill reaction at a time; no partial economic effect is admitted.
-        fills = simulator.process_market_event(market)
+        owned_transition = snapshot_store._process_owned_market_event(
+            simulator, typed_snapshot, prior_snapshot_identity, market
+        )
+        fills = owned_transition.fills
         if len(fills) > 1:
             raise ValueError("multiple_paper_fills_per_aggregate_event_are_not_supported")
 
@@ -8698,7 +9605,7 @@ class SQLiteModeIsolatedRuntime:
                     "Paper fill cannot find its durable accepted-order acknowledgement"
                 )
 
-            batch = paper_fill_batch(
+            batch = _paper_fill_batch_from_owned_transition(
                 fill=fill,
                 accepted=accepted,
                 command=command_state.intent,
@@ -8707,8 +9614,7 @@ class SQLiteModeIsolatedRuntime:
                 allocation=allocation,
                 market=market,
                 expected_generation_identity=run_identity.market_data_generation_identity,
-                prior_snapshot=typed_snapshot,
-                prior_snapshot_identity=prior_snapshot_identity,
+                transition=owned_transition,
                 processing_position=allocation.processing_position + 1,
             )
             preview = apply_posting_batch(allocation, batch)
@@ -8778,10 +9684,10 @@ class SQLiteModeIsolatedRuntime:
                 )
             )
 
-        simulator_integrity = simulator.check_integrity()
-        snapshot_identity = snapshot_store.save(simulator.snapshot())
-        if snapshot_identity != simulator_integrity.snapshot_identity:
-            raise ValueError("persisted Paper snapshot differs from simulator integrity")
+        resulting_snapshot, simulator_integrity, snapshot_row = snapshot_store._save_owned_engine(
+            simulator
+        )
+        snapshot_identity = simulator_integrity.snapshot_identity
 
         transition_payload = {
             "kind": "paper-fill-transaction/v1" if fills else "paper-market-observation/v1",
@@ -8831,7 +9737,7 @@ class SQLiteModeIsolatedRuntime:
                 "committed_at": entry.committed_at,
             },
         )
-        return replace(
+        result = replace(
             entry,
             transition_payload=transition_payload,
             transition_fingerprint=transition_fingerprint,
@@ -8839,6 +9745,17 @@ class SQLiteModeIsolatedRuntime:
             projection=projection,
             fingerprint=journal_fingerprint,
         )
+        if batch_history is not None:
+            batch_history.simulator_version = _PaperSimulatorVersion(
+                snapshot_store,
+                simulator,
+                resulting_snapshot,
+                simulator_integrity,
+                snapshot_row,
+                snapshot_row[2],
+            )
+            batch_history.simulator_candidate = None
+        return result
 
     def _reject_unprovenanced_engineering_placements(
         self,
@@ -8872,6 +9789,7 @@ class SQLiteModeIsolatedRuntime:
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
+            self._rebuild_paper_current_evidence(connection)
             projection = self._projection(connection)
             replacements: dict[str, ManagedCommandState] = {}
             for command in projection.command_states:
@@ -8941,7 +9859,30 @@ class SQLiteModeIsolatedRuntime:
                         ),
                     ),
                 )
-            connection.commit()
+            current = self._projection(connection)
+            if self._seed.environment == "ENGINEERING_PAPER" and _operating_enabled(current):
+                frozen = replace(
+                    current,
+                    runtime_phase=RuntimePhase.FROZEN_READY,
+                    decision_readiness=_readiness_for(
+                        RuntimePhase.FROZEN_READY,
+                        current.safety_posture,
+                        current.command_states,
+                        dispatch_interlock_active=True,
+                    ),
+                    dispatch_interlock_active=True,
+                    replay_fingerprint=content_identity(
+                        "mode-isolated-runtime-recovery-boundary/v1",
+                        {
+                            "prior_fingerprint": current.fingerprint,
+                            "recovered_at": recovered_at,
+                        },
+                    ),
+                )
+                self._write_projection(connection, frozen)
+                self._commit_operating_transition(connection, before=True, after=False)
+            else:
+                connection.commit()
         finally:
             connection.close()
         while True:
@@ -8980,45 +9921,46 @@ class SQLiteModeIsolatedRuntime:
                     raise PaperSnapshotStoreError(
                         "committed Engineering Paper allocation has no stored snapshot"
                     )
-        projection = self.projection()
-        final = RuntimeProjection(
-            schema_version=projection.schema_version,
-            run_id=projection.run_id,
-            runtime_phase=RuntimePhase.FROZEN_READY,
-            grid_lifecycle=projection.grid_lifecycle,
-            safety_posture=projection.safety_posture,
-            decision_readiness=_readiness_for(
-                RuntimePhase.FROZEN_READY,
-                projection.safety_posture,
-                projection.command_states,
-                dispatch_interlock_active=True,
-            ),
-            dispatch_interlock_active=True,
-            processing_sequence=projection.processing_sequence,
-            active_epoch_id=projection.active_epoch_id,
-            proposed_epoch_id=projection.proposed_epoch_id,
-            last_input_id=projection.last_input_id,
-            last_transition_fingerprint=projection.last_transition_fingerprint,
-            command_states=projection.command_states,
-            operator_paused=projection.operator_paused,
-            operator_emergency_latched=projection.operator_emergency_latched,
-            operator_stop_disposition=projection.operator_stop_disposition,
-            paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
-            engineering_paper_active_epoch=projection.engineering_paper_active_epoch,
-            engineering_paper_proposed_epoch=projection.engineering_paper_proposed_epoch,
-            paper_safety_runtime_state=projection.paper_safety_runtime_state,
-            paper_epoch_transition_state=projection.paper_epoch_transition_state,
-            replay_fingerprint=content_identity(
-                "mode-isolated-runtime-history/v1",
-                {
-                    "prior_fingerprint": projection.fingerprint,
-                    "recovered_at": recovered_at,
-                    "runtime_phase": RuntimePhase.FROZEN_READY.value,
-                    "dispatch_interlock_active": True,
-                },
-            ),
-        )
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            projection = self._projection(connection)
+            final = RuntimeProjection(
+                schema_version=projection.schema_version,
+                run_id=projection.run_id,
+                runtime_phase=RuntimePhase.FROZEN_READY,
+                grid_lifecycle=projection.grid_lifecycle,
+                safety_posture=projection.safety_posture,
+                decision_readiness=_readiness_for(
+                    RuntimePhase.FROZEN_READY,
+                    projection.safety_posture,
+                    projection.command_states,
+                    dispatch_interlock_active=True,
+                ),
+                dispatch_interlock_active=True,
+                processing_sequence=projection.processing_sequence,
+                active_epoch_id=projection.active_epoch_id,
+                proposed_epoch_id=projection.proposed_epoch_id,
+                last_input_id=projection.last_input_id,
+                last_transition_fingerprint=projection.last_transition_fingerprint,
+                command_states=projection.command_states,
+                operator_paused=projection.operator_paused,
+                operator_emergency_latched=projection.operator_emergency_latched,
+                operator_stop_disposition=projection.operator_stop_disposition,
+                paper_initial_risk_baseline=projection.paper_initial_risk_baseline,
+                engineering_paper_active_epoch=projection.engineering_paper_active_epoch,
+                engineering_paper_proposed_epoch=projection.engineering_paper_proposed_epoch,
+                paper_safety_runtime_state=projection.paper_safety_runtime_state,
+                paper_epoch_transition_state=projection.paper_epoch_transition_state,
+                replay_fingerprint=content_identity(
+                    "mode-isolated-runtime-history/v1",
+                    {
+                        "prior_fingerprint": projection.fingerprint,
+                        "recovered_at": recovered_at,
+                        "runtime_phase": RuntimePhase.FROZEN_READY.value,
+                        "dispatch_interlock_active": True,
+                    },
+                ),
+            )
             connection.execute(
                 """
                 UPDATE runtime_projection
@@ -9027,7 +9969,11 @@ class SQLiteModeIsolatedRuntime:
                 """,
                 (_json(_encode_projection(final)), final.fingerprint),
             )
-            connection.commit()
+            self._commit_operating_transition(
+                connection,
+                before=_operating_enabled(projection),
+                after=_operating_enabled(final),
+            )
         if self._allocation_journal is not None:
             self._allocation_journal.rebuild_projection()
         return final

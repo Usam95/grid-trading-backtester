@@ -8,7 +8,7 @@ runtime start.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field as dataclass_field, fields
 from datetime import timedelta
 
 from gridlab.accounting.allocation import AllocationProjection
@@ -18,7 +18,7 @@ from gridlab.canonical._identity import (
 )
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.order_decisions import ExactOrderIntent
-from gridlab.canonical.plan import GridPlanEpoch
+from gridlab.canonical.plan import GridPlanEpoch, VenueRuleEvidence
 from gridlab.canonical.safety import (
     EngineeringPaperLocalExecutionEvidenceV1,
     EngineeringPaperSafetyEvaluationV1,
@@ -48,7 +48,10 @@ from gridlab.runtime.paper_capital import (
     current_paper_capital_source_identity,
 )
 from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
-from gridlab.runtime.paper_clock_venue import map_paper_clock_and_venue_evidence
+from gridlab.runtime.paper_clock_venue import (
+    _current_venue_rules_from_validated_exchange_info,
+    map_paper_clock_and_venue_evidence,
+)
 from gridlab.runtime.paper_safety_inputs import (
     PaperLiquidationCostPolicyV1,
     PaperLossBaselinesV1,
@@ -222,12 +225,112 @@ class PaperCurrentSafetyBundleV1:
             raise ValueError("Paper safety bundle execution evidence differs from evaluation")
 
 
+def _derive_current_capital(
+    *,
+    allocation: AllocationProjection,
+    epoch: GridPlanEpoch,
+    context: EngineeringPaperRunContext,
+    policy: PaperCapitalSafetyPolicy,
+    quote_commitment: ExactDecimal,
+    pending_buys: tuple[ExactOrderIntent, ...],
+    execution_policy: EngineeringPaperExecutionPolicy | None,
+) -> PaperCapitalCommitmentEvidenceV1:
+    source_identity = current_paper_capital_source_identity(
+        initial_source_identity=policy.source_commitment_identity,
+        initial_source_value=policy.source_commitment_value,
+        allocation_fingerprint=allocation.fingerprint,
+        current_quote_commitment=quote_commitment,
+    )
+    return build_paper_capital_commitment_facts(
+        allocation=allocation,
+        expected_run_id=context.run_id,
+        expected_allocation_id=context.allocation_id,
+        epoch_id=epoch.epoch_id,
+        base_asset=context.base_asset,
+        quote_asset=context.quote_asset,
+        capital_envelope=policy.capital_envelope,
+        still_effective_quote_commitment=quote_commitment,
+        still_effective_quote_commitment_source_identity=source_identity,
+        fee_reserve=policy.fee_reserve,
+        projected_obligation_fees=policy.projected_obligation_fees,
+        projected_terminal_fees=policy.projected_terminal_fees,
+        authenticated_order_limit=policy.local_simulator_max_order_count,
+        foreign_open_orders=0,
+        transition_active=False,
+        bootstrap_active=False,
+        transition_bootstrap_inventory=ExactDecimal.parse("0", kind="base_quantity"),
+        proposed_maximum_inventory=policy.proposed_maximum_inventory,
+        maximum_planned_inventory=policy.maximum_planned_inventory,
+        pending_buy_decisions=pending_buys,
+        fee_asset=execution_policy.fee_asset if execution_policy else None,
+        fee_rate=(
+            ExactDecimal.parse(format(execution_policy.fee_rate, "f"), kind="rate")
+            if execution_policy
+            else None
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _PaperCurrentSafetyConstruction:
+    allocation: AllocationProjection
+    epoch: GridPlanEpoch
+    context: EngineeringPaperRunContext
+    policy: PaperCapitalSafetyPolicy
+    quote_commitment: ExactDecimal
+    pending_buys: tuple[ExactOrderIntent, ...]
+    execution_policy: EngineeringPaperExecutionPolicy | None
+    capital_evidence: PaperCapitalCommitmentEvidenceV1 = dataclass_field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "capital_evidence",
+            _derive_current_capital(
+                allocation=self.allocation,
+                epoch=self.epoch,
+                context=self.context,
+                policy=self.policy,
+                quote_commitment=self.quote_commitment,
+                pending_buys=self.pending_buys,
+                execution_policy=self.execution_policy,
+            ),
+        )
+
+    def build(self, inputs: PaperCurrentSafetyInputsV2) -> PaperCurrentSafetyBundleV1:
+        return self.build_with_venue_rules(inputs)[0]
+
+    def build_with_venue_rules(
+        self, inputs: PaperCurrentSafetyInputsV2
+    ) -> tuple[PaperCurrentSafetyBundleV1, VenueRuleEvidence]:
+        return _build_paper_current_safety_bundle(inputs, self)
+
+    def assert_bound(self, inputs: PaperCurrentSafetyInputsV2) -> None:
+        if (
+            inputs.allocation is not self.allocation
+            or inputs.active_epoch is not self.epoch
+            or inputs.run_context is not self.context
+            or inputs.capital_policy is not self.policy
+            or inputs.execution_policy is not self.execution_policy
+            or inputs.pending_buy_decisions != self.pending_buys
+            or inputs.capital_evidence is not self.capital_evidence
+        ):
+            raise ValueError("current Paper safety inputs differ from their capital sources")
+
+
 def build_paper_current_safety_bundle(
     inputs: PaperCurrentSafetyInputsV2,
 ) -> PaperCurrentSafetyBundleV1:
     """Validate provenance, derive current facts, and evaluate Paper safety."""
     if type(inputs) is not PaperCurrentSafetyInputsV2:
         raise TypeError("current Paper safety requires typed persisted inputs")
+    return _build_paper_current_safety_bundle(inputs, None)[0]
+
+
+def _build_paper_current_safety_bundle(
+    inputs: PaperCurrentSafetyInputsV2,
+    construction: _PaperCurrentSafetyConstruction | None,
+) -> tuple[PaperCurrentSafetyBundleV1, VenueRuleEvidence]:
     allocation = inputs.allocation
     policy = inputs.capital_policy
     capital = inputs.capital_evidence
@@ -238,13 +341,15 @@ def build_paper_current_safety_bundle(
     epoch_id = epoch.epoch_id
     context = inputs.run_context
     profile = inputs.profile
+    profile_identity = profile.profile_identity
+    allocation_fingerprint = allocation.fingerprint
     if (context.run_id, context.allocation_id) != (allocation.run_id, allocation.allocation_id):
         raise ValueError("persisted run context does not match the current allocation")
-    if context.profile_identity != profile.profile_identity:
+    if context.profile_identity != profile_identity:
         raise ValueError("persisted run context does not bind the supplied Paper profile")
     if inputs.run_context_fingerprint != context.identity:
         raise ValueError("explicit run-context fingerprint does not match persisted context")
-    if inputs.profile_fingerprint != profile.profile_identity:
+    if inputs.profile_fingerprint != profile_identity:
         raise ValueError("explicit profile fingerprint does not match persisted profile")
     if context.strategy_configuration_identity != profile.strategy_configuration_identity:
         raise ValueError("persisted Paper profile configuration differs from the run context")
@@ -273,7 +378,7 @@ def build_paper_current_safety_bundle(
         epoch_id,
     ):
         raise ValueError("capital evidence does not match the current run, allocation, and epoch")
-    if capital.allocation_fingerprint != allocation.fingerprint:
+    if capital.allocation_fingerprint != allocation_fingerprint:
         raise ValueError("capital evidence is stale for the current allocation projection")
     if (policy.base_asset, policy.quote_asset) != (
         inputs.market_binding.base_asset,
@@ -283,7 +388,7 @@ def build_paper_current_safety_bundle(
     expected_capital_source_identity = current_paper_capital_source_identity(
         initial_source_identity=policy.source_commitment_identity,
         initial_source_value=policy.source_commitment_value,
-        allocation_fingerprint=allocation.fingerprint,
+        allocation_fingerprint=allocation_fingerprint,
         current_quote_commitment=capital.source_quote_commitment,
     )
     if capital.source_identity != expected_capital_source_identity:
@@ -301,38 +406,23 @@ def build_paper_current_safety_bundle(
         or facts.authenticated_order_limit != policy.local_simulator_max_order_count
     ):
         raise ValueError("current capital facts differ from persisted Paper policy bounds")
-    expected_capital = build_paper_capital_commitment_facts(
-        allocation=allocation,
-        expected_run_id=allocation.run_id,
-        expected_allocation_id=allocation.allocation_id,
-        epoch_id=epoch_id,
-        base_asset=context.base_asset,
-        quote_asset=context.quote_asset,
-        capital_envelope=policy.capital_envelope,
-        still_effective_quote_commitment=capital.source_quote_commitment,
-        still_effective_quote_commitment_source_identity=expected_capital_source_identity,
-        fee_reserve=policy.fee_reserve,
-        projected_obligation_fees=policy.projected_obligation_fees,
-        projected_terminal_fees=policy.projected_terminal_fees,
-        authenticated_order_limit=policy.local_simulator_max_order_count,
-        foreign_open_orders=0,
-        transition_active=False,
-        bootstrap_active=False,
-        transition_bootstrap_inventory=ExactDecimal.parse("0", kind="base_quantity"),
-        proposed_maximum_inventory=policy.proposed_maximum_inventory,
-        maximum_planned_inventory=policy.maximum_planned_inventory,
-        pending_buy_decisions=inputs.pending_buy_decisions,
-        fee_asset=(inputs.execution_policy.fee_asset if inputs.execution_policy else None),
-        fee_rate=(
-            ExactDecimal.parse(format(inputs.execution_policy.fee_rate, "f"), kind="rate")
-            if inputs.execution_policy
-            else None
-        ),
-    )
+    if construction is None:
+        expected_capital = _derive_current_capital(
+            allocation=allocation,
+            epoch=epoch,
+            context=context,
+            policy=policy,
+            quote_commitment=capital.source_quote_commitment,
+            pending_buys=inputs.pending_buy_decisions,
+            execution_policy=inputs.execution_policy,
+        )
+    else:
+        construction.assert_bound(inputs)
+        expected_capital = construction.capital_evidence
     if capital.capital_facts != expected_capital.capital_facts:
         raise ValueError("current capital facts do not match the canonical allocation projection")
     if (execution.allocation_fingerprint, execution.allocation_processing_position) != (
-        allocation.fingerprint,
+        allocation_fingerprint,
         allocation.processing_position,
     ):
         raise ValueError("local execution evidence is stale for the current allocation")
@@ -410,11 +500,14 @@ def build_paper_current_safety_bundle(
         execution_evidence=execution,
     )
     identity = content_identity("engineering-paper-current-safety-input-identity/v2", inputs)
-    return PaperCurrentSafetyBundleV1(
-        schema_version="engineering-paper-current-safety-bundle/v1",
-        input_identity=identity,
-        capital_evidence=capital,
-        valuation_evidence=valuation,
-        execution_evidence=execution,
-        safety=safety,
+    return (
+        PaperCurrentSafetyBundleV1(
+            schema_version="engineering-paper-current-safety-bundle/v1",
+            input_identity=identity,
+            capital_evidence=capital,
+            valuation_evidence=valuation,
+            execution_evidence=execution,
+            safety=safety,
+        ),
+        _current_venue_rules_from_validated_exchange_info(inputs.exchange_info_evidence, epoch),
     )

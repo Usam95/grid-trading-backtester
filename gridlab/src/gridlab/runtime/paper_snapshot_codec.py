@@ -59,19 +59,35 @@ def encode_snapshot(snapshot: PaperSimulationSnapshot) -> str:
             "only non-qualifying Engineering Paper snapshots are supported"
         )
     PaperSimulationEngine.restore(snapshot)
+    return _encode_snapshot_document(snapshot)[0]
+
+
+def _encode_snapshot_document(snapshot: PaperSimulationSnapshot) -> tuple[str, str]:
     body = {
         "codec_version": CODEC_VERSION,
         "authority": NON_QUALIFYING_AUTHORITY,
         "snapshot": _encode(snapshot),
     }
     identity = _identity(body)
-    return json.dumps(
-        {**body, "identity": identity}, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    return (
+        json.dumps(
+            {**body, "identity": identity}, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ),
+        identity,
     )
 
 
 def decode_snapshot(payload: str) -> PaperSimulationSnapshot:
     """Decode only complete, known schemas and verify the full-payload content identity."""
+    result, _identity_value = _decode_snapshot_document(payload)
+    try:
+        PaperSimulationEngine.restore(result)
+    except (TypeError, ValueError) as exc:
+        raise PaperSnapshotCodecError("Paper snapshot cannot be restored by the simulator") from exc
+    return result
+
+
+def _decode_snapshot_document(payload: str) -> tuple[PaperSimulationSnapshot, str]:
     try:
         document = json.loads(payload, object_pairs_hook=_unique_object)
     except (json.JSONDecodeError, TypeError) as exc:
@@ -94,11 +110,7 @@ def decode_snapshot(payload: str) -> PaperSimulationSnapshot:
         raise PaperSnapshotCodecError(
             "only non-qualifying Engineering Paper snapshots are supported"
         )
-    try:
-        PaperSimulationEngine.restore(result)
-    except (TypeError, ValueError) as exc:
-        raise PaperSnapshotCodecError("Paper snapshot cannot be restored by the simulator") from exc
-    return result
+    return result, document["identity"]
 
 
 def _identity(body: dict[str, Any]) -> str:

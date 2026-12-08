@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from gridlab.canonical._identity import content_identity
+from gridlab.canonical._identity import content_identity, identity_payload
 from gridlab.canonical.events import DomainTime
 from gridlab.runtime.binance_ingress import BinancePublicMarketDataRuntimeIngress
 from gridlab.runtime.binance_public import (
@@ -107,6 +107,17 @@ def _record() -> BinanceAggregateTradeObservationRecord:
         policy_identity="sha256:" + "b" * 64,
         observation=observation,
     )
+
+
+def test_aggregate_identity_preserves_existing_canonical_bytes() -> None:
+    class CustomString(str):
+        def identity_payload(self):
+            return {"custom": str(self)}
+
+    assert content_identity("ticket108-identity-equivalence/v1", _record()) == (
+        "sha256:91c71ae98c54f8f8b41ead2e594c7b0067e7095e8ba3ac01e273b91000746548"
+    )
+    assert identity_payload(CustomString("source")) == {"custom": "source"}
 
 
 def test_aggregate_trade_ingress_preserves_typed_rest_provenance_after_reopen(tmp_path) -> None:

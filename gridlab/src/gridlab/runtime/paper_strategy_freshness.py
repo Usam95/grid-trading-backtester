@@ -57,13 +57,15 @@ def derive_strategy_input_freshness(
         raise TypeError("strategy freshness requires the run's typed Binance policy")
     if not isinstance(decision_time, DomainTime):
         raise TypeError("strategy freshness decision time must be a domain time")
-    if profile.market_data_policy_identity != policy.identity:
+    policy_identity = policy.identity
+    profile_identity = profile.profile_identity
+    if profile.market_data_policy_identity != policy_identity:
         raise ValueError("Binance reconciliation policy does not match the run profile")
-    if run_identity.profile_identity != profile.profile_identity:
+    if run_identity.profile_identity != profile_identity:
         raise ValueError("Engineering Paper run identity does not match its profile")
 
-    aggregate = _require_receipt_bound_item(aggregate_item, aggregate_receipt)
-    depth = _require_receipt_bound_item(depth_item, depth_receipt)
+    aggregate, aggregate_item_id = _require_receipt_bound_item(aggregate_item, aggregate_receipt)
+    depth, depth_item_id = _require_receipt_bound_item(depth_item, depth_receipt)
     if aggregate.kind is not IngressItemKind.MARKET_EVENT or not isinstance(
         aggregate.market_event, MarketAggregateTrade
     ):
@@ -92,9 +94,9 @@ def derive_strategy_input_freshness(
     bbo = depth.market_event
     if (
         aggregate_record.generation != aggregate.market_data_generation
-        or aggregate_record.policy_identity != policy.identity
-        or depth.event.payload.get("market_data_policy_identity") != policy.identity
-        or aggregate.event.payload.get("market_data_policy_identity") != policy.identity
+        or aggregate_record.policy_identity != policy_identity
+        or depth.event.payload.get("market_data_policy_identity") != policy_identity
+        or aggregate.event.payload.get("market_data_policy_identity") != policy_identity
         or aggregate.event.event_time != trade.trade_time
         or aggregate.event.received_time != rest.response_received_at
         or trade.received_time != rest.response_received_at
@@ -136,14 +138,14 @@ def derive_strategy_input_freshness(
     evidence_id = content_identity(
         "paper-strategy-input-freshness/v1",
         {
-            "profile_identity": profile.profile_identity,
+            "profile_identity": profile_identity,
             "run_identity": run_identity.identity,
-            "policy_identity": policy.identity,
+            "policy_identity": policy_identity,
             "generation_identity": generation,
-            "aggregate_item_id": aggregate.item_id,
+            "aggregate_item_id": aggregate_item_id,
             "aggregate_receipt_item_id": aggregate_receipt.item_id,
             "aggregate_ingress_sequence": aggregate_receipt.ingress_sequence,
-            "depth_item_id": depth.item_id,
+            "depth_item_id": depth_item_id,
             "depth_receipt_item_id": depth_receipt.item_id,
             "depth_ingress_sequence": depth_receipt.ingress_sequence,
             "decision_time": decision_time,
@@ -162,14 +164,15 @@ def derive_strategy_input_freshness(
 def _require_receipt_bound_item(
     item: RuntimeIngressItem,
     receipt: IngressAdmissionReceipt,
-) -> RuntimeIngressItem:
+) -> tuple[RuntimeIngressItem, str]:
     if not isinstance(item, RuntimeIngressItem) or not isinstance(receipt, IngressAdmissionReceipt):
         raise TypeError("strategy freshness requires typed runtime ingress and admission receipt")
     if not receipt.admitted and not receipt.duplicate:
         raise ValueError("strategy freshness requires an admitted or duplicate ingress receipt")
-    if receipt.item_id != item.item_id or receipt.ingress_sequence is None:
+    item_id = item.item_id
+    if receipt.item_id != item_id or receipt.ingress_sequence is None:
         raise ValueError("ingress receipt does not identify the supplied market observation")
-    return item
+    return item, item_id
 
 
 def _has_gap(

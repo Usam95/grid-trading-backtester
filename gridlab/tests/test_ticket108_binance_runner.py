@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import threading
@@ -579,3 +579,222 @@ def test_prebound_session_waits_for_durable_start_baseline_before_paper_dispatch
         "operator_start_confirmed",
         "paper_dispatch",
     ]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "no_start",
+        "deadline",
+        "deadline_in_batch",
+        "stop",
+        "freeze",
+        "failure",
+        "expired_before_start",
+        "expired_during_start",
+        "async_stop",
+    ],
+)
+def test_operating_duration_tracks_durable_start_and_disabled_boundary(monkeypatch, outcome):
+    import gridlab.runtime.binance_runner as runner_module
+
+    class FakeClock:
+        def __init__(self):
+            self.seconds = 0.0
+            self.timers = []
+
+        def domain_time(self):
+            return DomainTime(NOW.value + timedelta(seconds=self.seconds))
+
+        def timer(self, seconds, callback):
+            clock = self
+
+            class Timer:
+                cancelled = False
+
+                def start(self):
+                    self.due = clock.seconds + seconds
+                    clock.timers.append(self)
+
+                def cancel(self):
+                    self.cancelled = True
+
+                def fire(self):
+                    self.cancelled = True
+                    callback()
+
+            return Timer()
+
+        def advance(self, seconds):
+            target = self.seconds + seconds
+            while True:
+                due = [
+                    timer for timer in self.timers if not timer.cancelled and timer.due <= target
+                ]
+                if not due:
+                    break
+                timer = min(due, key=lambda item: item.due)
+                self.seconds = timer.due
+                timer.fire()
+            self.seconds = target
+
+    clock = FakeClock()
+    fake_clock = clock
+    monkeypatch.setattr(runner_module.threading, "Timer", clock.timer)
+    interval = runner_module.BinanceOperatingInterval(
+        clock=clock.domain_time, monotonic=lambda: clock.seconds
+    )
+    current_generation = generation()
+
+    class Runtime(FakeRuntime):
+        def __init__(self):
+            super().__init__(RuntimePhase.FROZEN_READY)
+            self.baseline = False
+            self.interlocked = True
+            self.safety_posture = "NORMAL"
+            self.batches = 0
+            self.boundaries = []
+
+        def operating_boundary_cursor(self):
+            return len(self.boundaries)
+
+        def operating_boundaries(self, *, after_sequence):
+            return tuple(self.boundaries[after_sequence:])
+
+        def record_boundary(self, enabled):
+            self.boundaries.append(
+                runner_module.RuntimeOperatingBoundary(
+                    sequence=len(self.boundaries) + 1,
+                    enabled=enabled,
+                    observed_at=clock.domain_time(),
+                    monotonic_seconds=clock.seconds,
+                )
+            )
+
+        def projection(self):
+            return SimpleNamespace(
+                runtime_phase=self.phase,
+                dispatch_interlock_active=self.interlocked,
+                safety_posture=self.safety_posture,
+                paper_initial_risk_baseline=object() if self.baseline else None,
+            )
+
+        def process_next_batch(self, *, max_items, clock):
+            self.batches += 1
+            self.baseline = True
+            if self.batches == 1 and outcome == "expired_before_start":
+                fake_clock.advance(71)
+            if self.batches == 2 and outcome == "deadline_in_batch":
+                fake_clock.advance(8)
+            if self.batches == 2 and outcome in {"stop", "freeze"}:
+                self.interlocked = True
+                if outcome == "freeze":
+                    self.safety_posture = "FROZEN"
+                self.record_boundary(False)
+            return tuple(SimpleNamespace(projection=self.projection()) for _ in range(max_items))
+
+        def dispatch_next(self, adapter, *, dispatched_at):
+            return None
+
+        def recover(self, *, recovered_at):
+            if self.phase is RuntimePhase.OPERATING and not self.interlocked:
+                self.interlocked = True
+                self.record_boundary(False)
+            clock.advance(100)
+            return super().recover(recovered_at=recovered_at)
+
+    runtime = Runtime()
+
+    def confirm_start(_at):
+        if outcome == "expired_during_start":
+            clock.advance(71)
+        runtime.phase = RuntimePhase.OPERATING
+        runtime.interlocked = False
+        runtime.record_boundary(True)
+
+    def records():
+        if outcome == "no_start":
+            clock.advance(91)
+            return
+        clock.advance(20)
+        yield from [aggregate_record(current_generation)] * 8
+        if outcome in {"expired_before_start", "expired_during_start"}:
+            return
+        if outcome == "async_stop":
+
+            def disable():
+                runtime.interlocked = True
+                runtime.record_boundary(False)
+
+            clock.timer(3, disable).start()
+            clock.advance(10)
+            return
+        if outcome == "deadline":
+            clock.advance(10)
+            return
+        clock.advance(3)
+        if outcome == "failure":
+            raise RuntimeError("fixture failure")
+        yield from [aggregate_record(current_generation)] * 8
+
+    runner = BinancePublicRuntimeRunner(
+        connector=FakeConnector([]),
+        ingress=BatchFakeIngress(),
+        runtime=runtime,
+        clock=clock.domain_time,
+        paper_adapter=PaperModeAdapter(),
+    )
+    options = dict(
+        operator_start_confirmed=True,
+        stop_event=threading.Event(),
+        max_records=100,
+        max_seconds=10,
+        max_startup_seconds=90,
+        records=iter(records()),
+        initial_generation=current_generation,
+        start_after_initial_baseline=confirm_start,
+        operating_interval=interval,
+    )
+    if outcome == "failure":
+        with pytest.raises(RuntimeError, match="fixture failure"):
+            runner.run(**options)
+    else:
+        result = runner.run(**options)
+        if outcome == "async_stop":
+            assert interval.seconds == 3
+        assert (
+            result.stop_reason
+            == {
+                "no_start": "startup_time_budget",
+                "deadline": "time_budget",
+                "deadline_in_batch": "time_budget",
+                "stop": "runtime_disabled",
+                "freeze": "runtime_disabled",
+                "expired_before_start": "startup_time_budget",
+                "expired_during_start": "startup_time_budget",
+                "async_stop": "runtime_disabled",
+            }[outcome]
+        )
+    if outcome in {"no_start", "expired_before_start"}:
+        assert interval.started_at is None
+        assert interval.ended_at is None
+        assert interval.seconds == 0
+    elif outcome == "expired_during_start":
+        assert interval.started_at == DomainTime(NOW.value + timedelta(seconds=91))
+        assert interval.ended_at == interval.started_at
+        assert interval.seconds == 0
+    else:
+        assert interval.started_at == DomainTime(NOW.value + timedelta(seconds=20))
+        assert interval.seconds == (
+            10 if outcome == "deadline" else 11 if outcome == "deadline_in_batch" else 3
+        )
+        assert interval.ended_at == DomainTime(
+            NOW.value
+            + timedelta(
+                seconds=30
+                if outcome == "deadline"
+                else 31
+                if outcome == "deadline_in_batch"
+                else 23
+            )
+        )

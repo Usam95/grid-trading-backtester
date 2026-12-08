@@ -238,6 +238,10 @@ def test_run_context_serialization_is_versioned_and_identity_checked() -> None:
     assert payload["profile_kind"] == "ENGINEERING_PAPER"
     assert payload["evidence_authority"] == "NON_QUALIFYING"
     assert EngineeringPaperRunContext.from_payload(payload) == context
+    assert payload["identity"] == context.identity
+    assert payload["identity"] == content_identity(
+        context.schema_version, {k: v for k, v in payload.items() if k != "identity"}
+    )
 
     changed = dict(payload)
     changed["identity"] = "sha256:conflicting-context-identity"

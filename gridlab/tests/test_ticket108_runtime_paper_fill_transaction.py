@@ -15,7 +15,7 @@ from gridlab.runtime.binance_ingress import BinancePublicMarketDataRuntimeIngres
 from gridlab.runtime.binance_public import BinanceGenerationStarted
 from gridlab.runtime.isolated import RuntimeCrashBoundary, RuntimePhase, SQLiteModeIsolatedRuntime
 from gridlab.runtime.paper import PaperExecutionState, PaperModeAdapter
-from gridlab.runtime.paper_store import EngineeringPaperSnapshotStore
+from gridlab.runtime.paper_store import EngineeringPaperSnapshotStore, PaperSnapshotStoreError
 
 from test_ticket108_aggregate_trade_provenance_ingress import _record
 from test_ticket108_paper_accepted_order_atomic import AT, _setup
@@ -122,7 +122,11 @@ def _reopen(runtime, path, profile, context, policy):
     return reopened, projection
 
 
-def test_full_aggregate_trade_fill_is_atomic_and_survives_duplicate_and_restart(tmp_path) -> None:
+def test_full_aggregate_trade_fill_is_atomic_and_survives_duplicate_and_restart(
+    tmp_path, monkeypatch
+) -> None:
+    import gridlab.runtime.paper_fill_economics as economics
+
     path = tmp_path / "runtime-paper-fill.sqlite"
     runtime, profile, context, policy, _command = _setup(path)
     _accept_order(runtime, profile, policy)
@@ -132,9 +136,26 @@ def test_full_aggregate_trade_fill_is_atomic_and_survives_duplicate_and_restart(
     )
     ingress, receipt = _admit_market(runtime, profile, record)
 
+    original_build = economics._paper_fill_batch_from_owned_transition
+    transitions = []
+
+    def capture_owned_transition(**kwargs):
+        transition = kwargs["transition"]
+        transition.assert_bound(kwargs["fill"], kwargs["market"])
+        with pytest.raises(PaperSnapshotStoreError, match="not the owned market transition"):
+            transition.assert_bound(replace(kwargs["fill"], fee=Decimal("0")), kwargs["market"])
+        transitions.append((transition, kwargs["fill"], kwargs["market"]))
+        return original_build(**kwargs)
+
+    monkeypatch.setattr(
+        economics, "_paper_fill_batch_from_owned_transition", capture_owned_transition
+    )
     entry = runtime.process_next(committed_at=record.observation.response_received_at)
 
     assert entry is not None
+    assert len(transitions) == 1
+    with pytest.raises(PaperSnapshotStoreError, match="another transaction or store"):
+        transitions[0][0].assert_bound(transitions[0][1], transitions[0][2])
     assert entry.transition_payload is not None
     assert entry.transition_payload["kind"] == "paper-fill-transaction/v1"
     allocation = runtime.allocation_projection()

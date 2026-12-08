@@ -108,6 +108,7 @@ def build_paper_adaptation_ingress_item(
     decision_time: DomainTime,
     causation_event_id: str,
     prior_decision: PriorDecisionEvidence | None = None,
+    bootstrap_history_identity: str | None = None,
 ) -> RuntimeIngressItem:
     """Build a codec-ready adaptation ingress item from journaled closed candles.
 
@@ -132,6 +133,19 @@ def build_paper_adaptation_ingress_item(
         decision_time=decision_time,
         prior_decision=prior_decision,
     )
+    payload = {
+        "generation_identity": generation_identity,
+        "observation_id": observation.observation_id,
+        "sequence_end": observation.sequence_end,
+        "sequence_start": observation.sequence_start,
+        "symbol": symbol,
+        "window_end": observation.window_end.identity_payload(),
+        "window_start": observation.window_start.identity_payload(),
+    }
+    if bootstrap_history_identity is not None:
+        # Records that the window began in the REST history; the candles keep
+        # their REST provenance and are not relabelled as live observations.
+        payload["bootstrap_history_identity"] = bootstrap_history_identity
     event = CanonicalEvent.create(
         schema=observation.schema_version,
         source=observation.source,
@@ -141,15 +155,7 @@ def build_paper_adaptation_ingress_item(
         received_time=decision_time,
         correlation_id=observation.observation_id,
         causation_id=causation_event_id,
-        payload={
-            "generation_identity": generation_identity,
-            "observation_id": observation.observation_id,
-            "sequence_end": observation.sequence_end,
-            "sequence_start": observation.sequence_start,
-            "symbol": symbol,
-            "window_end": observation.window_end.identity_payload(),
-            "window_start": observation.window_start.identity_payload(),
-        },
+        payload=payload,
     )
 
     # Keep the runtime contract dependency local so the pure observation

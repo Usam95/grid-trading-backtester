@@ -254,6 +254,12 @@ def current_venue_rule_evidence_from_exchange_info(
     if epoch.venue_rules.symbol_status != exchange_info.symbol_status:
         raise ValueError("epoch symbol status differs from current exchangeInfo")
     _validate_exact_epoch_filters(exchange_info, epoch)
+    return _current_venue_rules_from_validated_exchange_info(exchange_info, epoch)
+
+
+def _current_venue_rules_from_validated_exchange_info(
+    exchange_info: BinanceExchangeInfoEvidenceV1, epoch: GridPlanEpoch
+) -> VenueRuleEvidence:
     return replace(
         epoch.venue_rules,
         source=EventSource(

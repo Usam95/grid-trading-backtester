@@ -40,14 +40,11 @@ class FakeTransport:
 
 
 class FakeClock:
-    def __init__(self, values: list[DomainTime]) -> None:
-        self.values = values
-        self.index = 0
+    def __init__(self, value: DomainTime) -> None:
+        self.value = value
 
     def __call__(self) -> DomainTime:
-        value = self.values[min(self.index, len(self.values) - 1)]
-        self.index += 1
-        return value
+        return self.value
 
 
 class Connector:
@@ -149,11 +146,17 @@ def test_refreshes_both_safety_evidence_types_at_generation_start_and_processes_
 def test_refreshes_only_at_or_after_required_interval(elapsed, expected_refreshes):
     transport = FakeTransport()
     later = DomainTime(NOW.value + timedelta(seconds=elapsed))
-    clock = FakeClock([NOW, NOW, NOW, NOW, NOW, NOW, NOW, later, later, later])
+    clock = FakeClock(NOW)
+
+    def records():
+        yield BinanceGenerationStarted(generation())
+        clock.value = later
+        yield object()
+
     instance, _ = runner(
         clock=clock,
         transport=transport,
-        records=[BinanceGenerationStarted(generation()), object()],
+        records=records(),
     )
 
     with pytest.raises(TypeError, match="unsupported record"):

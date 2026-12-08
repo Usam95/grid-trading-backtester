@@ -2,12 +2,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from typing import Protocol
 
 from gridlab.canonical.events import DomainTime
+from gridlab.canonical.safety import SafetyPosture
 from gridlab.runtime.binance_ingress import BinancePublicMarketDataRuntimeIngress
 from gridlab.runtime.binance_public import (
     BinanceAggregateTradeObservationRecord,
@@ -26,6 +29,7 @@ from gridlab.runtime.binance_safety_source import (
 )
 from gridlab.runtime.isolated import (
     MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE,
+    RuntimeOperatingBoundary,
     RuntimePhase,
     SQLiteModeIsolatedRuntime,
 )
@@ -93,6 +97,66 @@ class BinanceRunnerResult:
     generation: MarketDataGeneration | None = None
 
 
+class BinanceOperatingInterval:
+    """Monotonic operating interval, ended before connector shutdown and recovery."""
+
+    def __init__(
+        self, *, clock: Callable[[], DomainTime], monotonic: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._clock = clock
+        self._monotonic = monotonic
+        self._lock = threading.Lock()
+        self.started_at: DomainTime | None = None
+        self.ended_at: DomainTime | None = None
+        self.seconds = 0.0
+        self._started_monotonic: float | None = None
+        self.clock_domain: str | None = None
+        self._valid = True
+
+    def start(
+        self,
+        *,
+        at: DomainTime | None = None,
+        monotonic_seconds: float | None = None,
+        clock_domain: str | None = None,
+    ) -> None:
+        with self._lock:
+            if self.started_at is not None:
+                raise RuntimeError("operating interval has already started")
+            self.started_at = at if at is not None else self._clock()
+            self._started_monotonic = (
+                monotonic_seconds if monotonic_seconds is not None else self._monotonic()
+            )
+            self.clock_domain = clock_domain
+
+    @property
+    def certified(self) -> bool:
+        with self._lock:
+            return self._valid and self.clock_domain is not None and self.ended_at is not None
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._valid = False
+
+    def finish(
+        self, *, at: DomainTime | None = None, monotonic_seconds: float | None = None
+    ) -> None:
+        with self._lock:
+            if self._started_monotonic is None or self.ended_at is not None:
+                return
+            end = monotonic_seconds if monotonic_seconds is not None else self._monotonic()
+            if end < self._started_monotonic:
+                raise ValueError("operating boundary precedes START")
+            self.ended_at = at if at is not None else self._clock()
+            self.seconds = end - self._started_monotonic
+
+    def elapsed(self) -> float:
+        with self._lock:
+            if self._started_monotonic is None:
+                return 0.0
+            return max(0.0, self._monotonic() - self._started_monotonic)
+
+
 class BinancePublicRuntimeRunner:
     """Explicitly started, bounded, non-economic driver for public market data."""
 
@@ -144,6 +208,8 @@ class BinancePublicRuntimeRunner:
         records: Iterator[object] | None = None,
         initial_generation: MarketDataGeneration | None = None,
         start_after_initial_baseline: Callable[[DomainTime], None] | None = None,
+        max_startup_seconds: float = 90.0,
+        operating_interval: BinanceOperatingInterval | None = None,
     ) -> BinanceRunnerResult:
         if operator_start_confirmed is not True:
             raise ValueError("explicit operator start confirmation is required")
@@ -158,6 +224,13 @@ class BinancePublicRuntimeRunner:
             or max_seconds <= 0
         ):
             raise ValueError("max_seconds must be finite and positive")
+        if (
+            isinstance(max_startup_seconds, bool)
+            or not isinstance(max_startup_seconds, (int, float))
+            or not math.isfinite(max_startup_seconds)
+            or max_startup_seconds <= 0
+        ):
+            raise ValueError("max_startup_seconds must be finite and positive")
         if (records is None) != (initial_generation is None):
             raise ValueError("a pre-opened record iterator requires its exact bound generation")
         if initial_generation is not None and not isinstance(
@@ -168,7 +241,15 @@ class BinancePublicRuntimeRunner:
             raise TypeError("initial Paper START boundary must be callable")
         if start_after_initial_baseline is not None and self._paper_adapter is None:
             raise ValueError("baseline-gated Paper START requires the local Paper adapter")
-        phase = self._runtime.projection().runtime_phase
+        boundary_reader = getattr(self._runtime, "operating_boundaries", None)
+        boundary_cursor_reader = getattr(self._runtime, "operating_boundary_cursor", None)
+        start_certifier = getattr(self._runtime, "operating_start_certificate", None)
+        operation_freezer = getattr(self._runtime, "freeze_operation", None)
+        if callable(boundary_reader) != callable(boundary_cursor_reader):
+            raise TypeError("operating-boundary reader and cursor must be supplied together")
+        boundary_cursor = boundary_cursor_reader() if callable(boundary_reader) else None
+        initial_projection = self._runtime.projection()
+        phase = initial_projection.runtime_phase
         if phase is not RuntimePhase.OPERATING and not (
             phase is RuntimePhase.FROZEN_READY and start_after_initial_baseline is not None
         ):
@@ -182,12 +263,35 @@ class BinancePublicRuntimeRunner:
         paper_dispatches = 0
         stop_reason = "connector_exhausted"
         time_budget_expired = threading.Event()
+        startup_budget_expired = threading.Event()
+        runtime_disabled = threading.Event()
+        interval = operating_interval or BinanceOperatingInterval(clock=self._clock)
+        boundary_poll_lock = threading.RLock()
+        boundary_watcher_stop = threading.Event()
+        boundary_errors: list[Exception] = []
+        boundary_pending = False
 
         def stop_for_time_budget() -> None:
-            time_budget_expired.set()
+            try:
+                poll_boundaries()
+                if runtime_disabled.is_set():
+                    return
+                time_budget_expired.set()
+                if interval.clock_domain is not None and callable(operation_freezer):
+                    if not operation_freezer(stopped_at=self._clock()):
+                        time_budget_expired.clear()
+                    poll_boundaries()
+            except Exception as exc:
+                boundary_errors.append(exc)
+            finally:
+                stop_event.set()
+
+        def stop_for_startup_budget() -> None:
+            startup_budget_expired.set()
             stop_event.set()
 
-        timer = threading.Timer(float(max_seconds), stop_for_time_budget)
+        timer: threading.Timer | None = None
+        startup_timer: threading.Timer | None = None
         record_iterator = None
         generation_bound = False
         active_generation: MarketDataGeneration | None = None
@@ -197,16 +301,149 @@ class BinancePublicRuntimeRunner:
         pending_market_records: list[
             BinanceAggregateTradeObservationRecord | BinanceDepthDerivedBBOObservationRecord
         ] = []
-        timer.start()
+
+        def enabled(projection) -> bool:
+            return (
+                projection.runtime_phase is RuntimePhase.OPERATING
+                and not getattr(projection, "dispatch_interlock_active", False)
+                and getattr(projection, "safety_posture", None)
+                not in {
+                    SafetyPosture.FROZEN,
+                    SafetyPosture.TERMINAL_LIQUIDATION,
+                    SafetyPosture.CLOSED,
+                }
+            )
+
+        def begin_operating(boundary: RuntimeOperatingBoundary | None = None) -> None:
+            nonlocal timer, boundary_cursor
+            if startup_timer is not None:
+                startup_timer.cancel()
+            with boundary_poll_lock:
+                if callable(start_certifier) and (
+                    start_after_initial_baseline is not None or boundary_cursor
+                ):
+                    boundary = start_certifier()
+                    if (
+                        boundary.observed_at is None
+                        or boundary.monotonic_seconds is None
+                        or not boundary.clock_domain
+                    ):
+                        raise RuntimeError("operating START certificate is incomplete")
+                    boundary_cursor = boundary.sequence
+                interval.start(
+                    at=boundary.observed_at if boundary is not None else None,
+                    monotonic_seconds=boundary.monotonic_seconds if boundary is not None else None,
+                    clock_domain=boundary.clock_domain if boundary is not None else None,
+                )
+            if stop_event.is_set():
+                if boundary_cursor is None:
+                    interval.finish()
+                return
+            remaining = max(0.0, float(max_seconds) - interval.elapsed())
+            if remaining == 0:
+                stop_for_time_budget()
+                return
+            timer = threading.Timer(remaining, stop_for_time_budget)
+            timer.start()
+
+        def observe(projection) -> None:
+            if interval.started_at is not None and not enabled(projection):
+                if boundary_cursor is not None:
+                    poll_boundaries()
+                else:
+                    interval.finish()
+                    runtime_disabled.set()
+                    stop_event.set()
+
+        def poll_boundaries() -> None:
+            nonlocal boundary_cursor, boundary_pending
+            if boundary_cursor is None:
+                return
+            assert callable(boundary_reader)
+            with boundary_poll_lock:
+                while True:
+                    boundaries = boundary_reader(after_sequence=boundary_cursor)
+                    boundary_pending = False
+                    if not boundaries:
+                        return
+                    for boundary in boundaries:
+                        if boundary.enabled and callable(start_certifier):
+                            boundary_cursor = boundary.sequence
+                            continue
+                        if boundary.observed_at is None or boundary.monotonic_seconds is None:
+                            boundary_pending = True
+                            if not boundary.enabled:
+                                runtime_disabled.set()
+                                stop_event.set()
+                            return
+                        boundary_cursor = boundary.sequence
+                        if boundary.enabled:
+                            if interval.started_at is None:
+                                begin_operating(boundary)
+                        else:
+                            if stop_event.is_set() and interval.ended_at is None:
+                                interval.invalidate()
+                            if (
+                                interval.clock_domain is not None
+                                and boundary.clock_domain != interval.clock_domain
+                            ):
+                                raise RuntimeError("operating-boundary clock domain mismatch")
+                            interval.finish(
+                                at=boundary.observed_at,
+                                monotonic_seconds=boundary.monotonic_seconds,
+                            )
+                            runtime_disabled.set()
+                            stop_event.set()
+                    if len(boundaries) < 64:
+                        return
+
+        def watch_boundaries() -> None:
+            while not boundary_watcher_stop.wait(0.05):
+                try:
+                    poll_boundaries()
+                except Exception as exc:
+                    boundary_errors.append(exc)
+                    stop_event.set()
+                    return
+
+        def stopping_reason() -> str:
+            if time_budget_expired.is_set():
+                return "time_budget"
+            if runtime_disabled.is_set():
+                return "runtime_disabled"
+            if startup_budget_expired.is_set():
+                return "startup_time_budget"
+            return "operator_stop"
+
+        if phase is RuntimePhase.OPERATING:
+            if not enabled(initial_projection):
+                raise RuntimeError("runtime is interlocked and cannot begin operation")
+            initial_boundary = None
+            if boundary_cursor and not callable(start_certifier):
+                assert callable(boundary_reader)
+                previous = boundary_reader(after_sequence=boundary_cursor - 1)
+                if (
+                    not previous
+                    or previous[0].sequence != boundary_cursor
+                    or not previous[0].enabled
+                    or previous[0].observed_at is None
+                    or previous[0].monotonic_seconds is None
+                ):
+                    raise RuntimeError("operating runtime has no finalized START boundary")
+                initial_boundary = previous[0]
+            begin_operating(initial_boundary)
+        else:
+            startup_timer = threading.Timer(float(max_startup_seconds), stop_for_startup_budget)
+            startup_timer.start()
+        boundary_watcher = None
+        if boundary_cursor is not None:
+            boundary_watcher = threading.Thread(target=watch_boundaries, daemon=True)
+            boundary_watcher.start()
 
         def drain_paper_outbox() -> None:
             nonlocal ingress_items_processed, paper_dispatches
             adapter = self._paper_adapter
-            if (
-                adapter is None
-                or not generation_bound
-                or self._runtime.projection().runtime_phase is not RuntimePhase.OPERATING
-            ):
+            if adapter is None or not generation_bound or not enabled(self._runtime.projection()):
                 return
             while (
                 not stop_event.is_set()
@@ -225,25 +462,36 @@ class BinancePublicRuntimeRunner:
                     if entry is None:
                         break
                     ingress_items_processed += 1
+                    observe(getattr(entry, "projection", None) or self._runtime.projection())
 
         def maybe_start_after_baseline() -> None:
             nonlocal start_confirmed, started_from_frozen
             callback = start_after_initial_baseline
-            if callback is None or start_confirmed:
+            if callback is None or start_confirmed or stop_event.is_set():
                 return
             projection = self._runtime.projection()
             if projection.runtime_phase is RuntimePhase.OPERATING:
                 start_confirmed = True
+                if boundary_cursor is not None:
+                    poll_boundaries()
                 return
             if getattr(projection, "paper_initial_risk_baseline", None) is None:
                 return
             callback(self._clock())
-            if self._runtime.projection().runtime_phase is not RuntimePhase.OPERATING:
+            if not enabled(self._runtime.projection()):
                 raise RuntimeError(
-                    "Paper START callback returned without a durably OPERATING runtime"
+                    "Paper START callback returned without an enabled OPERATING runtime"
                 )
             start_confirmed = True
             started_from_frozen = True
+            if callable(start_certifier):
+                begin_operating()
+            elif boundary_cursor is not None:
+                poll_boundaries()
+                if interval.started_at is None:
+                    raise RuntimeError("Paper START has no finalized operating boundary")
+            else:
+                begin_operating()
 
         def flush_market_observations() -> None:
             nonlocal observations_admitted, ingress_items_processed
@@ -275,6 +523,7 @@ class BinancePublicRuntimeRunner:
             remaining_items = max_records - ingress_items_processed
             batch_limit = min(len(batch), remaining_items)
             if batch_limit > 0:
+                was_operating = interval.started_at is not None
                 process_batch = getattr(self._runtime, "process_next_batch", None)
                 if callable(process_batch):
                     entries = tuple(process_batch(max_items=batch_limit, clock=self._clock))
@@ -287,7 +536,14 @@ class BinancePublicRuntimeRunner:
                         processed_entries.append(entry)
                     entries = tuple(processed_entries)
                 ingress_items_processed += len(entries)
-                for _entry in entries:
+                if was_operating:
+                    for entry in entries:
+                        projection = getattr(entry, "projection", None)
+                        if projection is not None:
+                            observe(projection)
+                            if runtime_disabled.is_set():
+                                break
+                else:
                     maybe_start_after_baseline()
             if refusal is not None:
                 raise RuntimeError(
@@ -315,6 +571,8 @@ class BinancePublicRuntimeRunner:
                     if entry is None:
                         break
                     ingress_items_processed += 1
+                    if interval.started_at is not None:
+                        observe(getattr(entry, "projection", None) or self._runtime.projection())
                     maybe_start_after_baseline()
             last_safety_refresh = self._clock()
 
@@ -385,12 +643,14 @@ class BinancePublicRuntimeRunner:
                         if entry is None:
                             break
                         ingress_items_processed += 1
+                        if interval.started_at is not None:
+                            observe(
+                                getattr(entry, "projection", None) or self._runtime.projection()
+                            )
                         maybe_start_after_baseline()
                     drain_paper_outbox()
                     if stop_event.is_set():
-                        stop_reason = (
-                            "time_budget" if time_budget_expired.is_set() else "operator_stop"
-                        )
+                        stop_reason = stopping_reason()
                         break
                 elif isinstance(record, BinanceGenerationClosed):
                     stop_reason = "generation_closed"
@@ -420,23 +680,62 @@ class BinancePublicRuntimeRunner:
                     flush_market_observations()
                     break
             else:
-                stop_reason = "time_budget" if time_budget_expired.is_set() else "operator_stop"
+                stop_reason = stopping_reason()
             flush_market_observations()
+            poll_boundaries()
             if stop_event.is_set() and stop_reason == "connector_exhausted":
-                stop_reason = "time_budget" if time_budget_expired.is_set() else "operator_stop"
+                stop_reason = stopping_reason()
         finally:
-            stop_event.set()
-            timer.cancel()
+            if timer is not None:
+                timer.cancel()
+                join = getattr(timer, "join", None)
+                if callable(join) and timer is not threading.current_thread():
+                    join()
+            if startup_timer is not None:
+                startup_timer.cancel()
+            if boundary_cursor is None:
+                interval.finish()
             close = getattr(record_iterator, "close", None)
             try:
-                if close is not None:
-                    close()
+                if interval.clock_domain is not None:
+                    if sys.exc_info()[0] is not None:
+                        interval.invalidate()
+                    poll_boundaries()
+                    if not stop_event.is_set() and callable(operation_freezer):
+                        operation_freezer(stopped_at=self._clock())
+                        poll_boundaries()
+                    elif stop_event.is_set() and not (
+                        runtime_disabled.is_set() or time_budget_expired.is_set()
+                    ):
+                        interval.invalidate()
             finally:
-                if generation_bound:
-                    # Ending a public generation always returns the durable
-                    # runtime to its restart posture. A later run requires the
-                    # same explicit recover/resume path as process restart.
-                    self._runtime.recover(recovered_at=self._clock())
+                stop_event.set()
+                try:
+                    if generation_bound:
+                        self._runtime.recover(recovered_at=self._clock())
+                finally:
+                    boundary_watcher_stop.set()
+                    if boundary_watcher is not None:
+                        boundary_watcher.join()
+                    try:
+                        poll_boundaries()
+                        if boundary_errors:
+                            raise RuntimeError(
+                                "operating-boundary observation failed"
+                            ) from boundary_errors[0]
+                        if boundary_pending:
+                            raise RuntimeError("operating-boundary timing evidence is incomplete")
+                        if (
+                            boundary_cursor is not None
+                            and interval.started_at is not None
+                            and interval.ended_at is None
+                        ):
+                            raise RuntimeError(
+                                "operation ended without a durable disabled boundary"
+                            )
+                    finally:
+                        if close is not None:
+                            close()
 
         return BinanceRunnerResult(
             records_seen=records_seen,

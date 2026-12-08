@@ -217,6 +217,11 @@ The durable append-only record of market inputs, decisions, commands, acknowledg
 A trading event journal that retains every material input, output, no-action/refusal reason, and causal reference required to reconstruct what the system knew, decided, intended, and observed.
 _Avoid_: Activity log, state-change log
 
+## Historical verification boundary
+
+Accepted historical evidence is immutable under supported application writes. Complete reconstruction, old-row identity verification and historical corruption detection belong at startup, recovery and an explicit audit boundary; current inputs, economic transitions, evidence freshness and operator controls remain validated when used. A supported operator STOP is a current control change, not historical tampering.
+_Avoid_: Per-observation full-history scan, deferred current-state validation
+
 ## Content-addressed evidence reference
 
 An immutable reference that identifies archived evidence by its cryptographic content digest, schema, manifest, and exact record or byte range rather than by a mutable location alone.
