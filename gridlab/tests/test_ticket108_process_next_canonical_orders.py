@@ -185,10 +185,17 @@ def _capital_policy(seed, profile, context, execution_policy) -> PaperCapitalSaf
 
 
 def _later_aggregate_trade_record(
-    *, generation, policy, price: str, event_time: DomainTime, aggregate_id: int = 24
+    *,
+    generation,
+    policy,
+    price: str,
+    event_time: DomainTime,
+    aggregate_id: int = 24,
+    received_time: DomainTime | None = None,
 ):
     """Build distinct exact REST evidence for a later full Paper fill."""
     source = _record()
+    local = received_time or event_time
     trade = replace(
         source.observation.aggregate_trade,
         source_event_key=f"BTCEUR@aggTrade:{aggregate_id}",
@@ -197,7 +204,7 @@ def _later_aggregate_trade_record(
         first_trade_id=aggregate_id * 2 - 1,
         last_trade_id=aggregate_id * 2,
         trade_time=event_time,
-        received_time=event_time,
+        received_time=local,
         price=price,
         quantity="100",
     )
@@ -214,7 +221,7 @@ def _later_aggregate_trade_record(
     row_payload = json.dumps(source_row, separators=(",", ":"))
     page_payload = json.dumps([source_row], separators=(",", ":"))
     page_hash = hashlib.sha256(page_payload.encode("utf-8")).hexdigest()
-    request_started_at = DomainTime(event_time.value - timedelta(milliseconds=500))
+    request_started_at = DomainTime(local.value - timedelta(milliseconds=500))
     request_identity = content_identity(
         "binance-aggregate-trade-rest-request/v1",
         {
@@ -233,14 +240,14 @@ def _later_aggregate_trade_record(
             "binance-aggregate-trade-rest-page/v1",
             {
                 "request_identity": request_identity,
-                "response_received_at": event_time,
+                "response_received_at": local,
                 "request_duration_seconds": 0.5,
                 "source_payload_sha256": page_hash,
             },
         ),
         requested_from_id=trade.aggregate_id,
         request_started_at=request_started_at,
-        response_received_at=event_time,
+        response_received_at=local,
         request_duration_seconds=0.5,
         source_row_payload=row_payload,
         source_row_payload_sha256=hashlib.sha256(row_payload.encode("utf-8")).hexdigest(),
@@ -547,6 +554,27 @@ def _persisted_state(runtime):
             "SELECT COUNT(*) FROM runtime_ingress WHERE processed = 0"
         ).fetchone()[0]
     return allocation, outbox, unprocessed
+
+
+def test_paper_decision_accepts_exchange_stamp_ahead_of_local_commit_within_skew(
+    tmp_path,
+) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    ahead = DomainTime(at.value + timedelta(milliseconds=200))
+    record = _later_aggregate_trade_record(
+        generation=booted.generation,
+        policy=booted.market_policy,
+        price="100",
+        event_time=ahead,
+        received_time=at,
+    )
+    assert booted.ingress.admit(record, committed_at=at).admitted
+
+    entry = booted.runtime.process_next(committed_at=at)
+
+    assert entry is not None
+    assert entry.projection.paper_safety_runtime_state is not None
 
 
 def test_paper_decision_reuses_the_transaction_validated_projection(tmp_path, monkeypatch) -> None:

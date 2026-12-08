@@ -4279,6 +4279,14 @@ class SQLiteModeIsolatedRuntime:
             ),
             key=lambda value: value.value,
         )
+        if (
+            observed_at.value > decision_time.value
+            and (observed_at.value - decision_time.value).total_seconds()
+            <= market_policy.max_exchange_future_skew_seconds
+        ):
+            # Exchange stamps may lead the local clock by the market policy's
+            # future skew; local execution evidence cannot follow its commit.
+            observed_at = decision_time
         local_execution = EngineeringPaperLocalExecutionEvidenceV1(
             schema_version="engineering-paper-local-execution-evidence/v1",
             run_context_fingerprint=context.identity,
