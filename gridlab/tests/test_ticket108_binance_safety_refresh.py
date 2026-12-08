@@ -165,6 +165,39 @@ def test_refreshes_only_at_or_after_required_interval(elapsed, expected_refreshe
     assert len(transport.calls) == expected_refreshes * 2
 
 
+def test_initial_safety_collection_does_not_stop_the_connector_from_being_drained():
+    pulled = threading.Event()
+    seen_during_collection = []
+
+    class BlockingTransport(FakeTransport):
+        def get(self, **kwargs):
+            # A synchronous collector would deadlock here: the generator below
+            # can only advance while the collector is still waiting.
+            seen_during_collection.append(pulled.wait(timeout=5))
+            return super().get(**kwargs)
+
+    def records():
+        for _ in range(3):
+            yield object()
+        pulled.set()
+        yield object()
+
+    instance, runtime = runner(clock=lambda: NOW, transport=BlockingTransport(), records=records())
+
+    with pytest.raises(TypeError, match="unsupported record"):
+        instance.run(
+            operator_start_confirmed=True,
+            stop_event=threading.Event(),
+            max_records=10,
+            max_seconds=1.0,
+            records=records(),
+            initial_generation=generation(),
+        )
+
+    assert seen_during_collection[0] is True
+    assert len(runtime.evidence) == 2
+
+
 def test_collector_failure_stops_runner_and_fails_closed():
     class BrokenTransport(FakeTransport):
         def get(self, **kwargs):

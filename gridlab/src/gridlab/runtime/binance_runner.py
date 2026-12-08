@@ -95,6 +95,7 @@ class BinanceRunnerResult:
     paper_dispatches: int = 0
     start_confirmed: bool = False
     generation: MarketDataGeneration | None = None
+    pre_evidence_records_discarded: int = 0
 
 
 class BinanceOperatingInterval:
@@ -258,6 +259,8 @@ class BinancePublicRuntimeRunner:
             )
 
         records_seen = 0
+        pre_evidence_records_discarded = 0
+        deferred_records: list[object] = []
         observations_admitted = 0
         ingress_items_processed = 0
         paper_dispatches = 0
@@ -551,17 +554,9 @@ class BinancePublicRuntimeRunner:
                 )
             drain_paper_outbox()
 
-        def refresh_safety_source() -> None:
+        def admit_safety_evidence(evidence: tuple[object, ...]) -> None:
             nonlocal last_safety_refresh, ingress_items_processed
-            collector = self._safety_source_collector
-            if collector is None:
-                return
             assert active_generation is not None
-            symbol = _symbol_from_generation(active_generation)
-            evidence = (
-                collector.collect_server_time(),
-                collector.collect_exchange_info(symbol=symbol),
-            )
             for item in evidence:
                 self._runtime.admit_binance_safety_source_evidence(
                     item, generation=active_generation, committed_at=self._clock()
@@ -576,13 +571,77 @@ class BinancePublicRuntimeRunner:
                     maybe_start_after_baseline()
             last_safety_refresh = self._clock()
 
+        def refresh_safety_source() -> None:
+            collector = self._safety_source_collector
+            if collector is None:
+                return
+            assert active_generation is not None
+            symbol = _symbol_from_generation(active_generation)
+            admit_safety_evidence(
+                (
+                    collector.collect_server_time(),
+                    collector.collect_exchange_info(symbol=symbol),
+                )
+            )
+
+        def refresh_safety_source_while_draining() -> None:
+            # The first safety collection is blocking public REST. Collect it on a
+            # worker while this thread keeps draining the connector, so the
+            # bounded frame buffer cannot overflow. Market observations that
+            # arrive before any safety evidence exists cannot be admitted
+            # canonically and are counted as discarded pre-start records.
+            nonlocal pre_evidence_records_discarded
+            collector = self._safety_source_collector
+            if collector is None:
+                return
+            assert active_generation is not None
+            symbol = _symbol_from_generation(active_generation)
+            outcome: list[tuple[object, ...]] = []
+            failure: list[BaseException] = []
+
+            def collect() -> None:
+                try:
+                    outcome.append(
+                        (
+                            collector.collect_server_time(),
+                            collector.collect_exchange_info(symbol=symbol),
+                        )
+                    )
+                except BaseException as exc:
+                    failure.append(exc)
+
+            worker = threading.Thread(target=collect, name="binance-safety-source", daemon=True)
+            worker.start()
+            while worker.is_alive() and not stop_event.is_set():
+                try:
+                    record = next(record_iterator)
+                except StopIteration:
+                    break
+                if isinstance(
+                    record,
+                    (
+                        BinanceAggregateTradeObservationRecord,
+                        BinanceDepthDerivedBBOObservationRecord,
+                    ),
+                ):
+                    pre_evidence_records_discarded += 1
+                elif not (
+                    isinstance(record, BinancePublicMarketEvent) and record.closed_kline is None
+                ):
+                    deferred_records.append(record)
+            worker.join()
+            if failure:
+                raise failure[0]
+            if outcome:
+                admit_safety_evidence(outcome[0])
+
         try:
             if initial_generation is not None:
                 self._ingress.bind_generation(BinanceGenerationStarted(initial_generation))
                 active_generation = initial_generation
                 generation_bound = True
                 record_iterator = iter(records)
-                refresh_safety_source()
+                refresh_safety_source_while_draining()
                 maybe_start_after_baseline()
             else:
                 record_iterator = iter(
@@ -590,7 +649,7 @@ class BinancePublicRuntimeRunner:
                 )
             while not stop_event.is_set():
                 try:
-                    record = next(record_iterator)
+                    record = deferred_records.pop(0) if deferred_records else next(record_iterator)
                 except StopIteration:
                     flush_market_observations()
                     break
@@ -745,6 +804,7 @@ class BinancePublicRuntimeRunner:
             paper_dispatches=paper_dispatches,
             start_confirmed=started_from_frozen,
             generation=active_generation,
+            pre_evidence_records_discarded=pre_evidence_records_discarded,
         )
 
 
