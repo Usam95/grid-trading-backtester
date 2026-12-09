@@ -2411,6 +2411,8 @@ def spot_fill_batch(
     paired_lot_id: str | None = None,
     reservation_obligation_id: str | None = None,
     reservation_quantity: ExactDecimal | None = None,
+    reservation_terminal: bool = True,
+    bootstrap_requirement_release_quantity: ExactDecimal | None = None,
 ) -> PostingBatch:
     if side not in {"BUY", "SELL"}:
         raise ValueError("spot fill side must be BUY or SELL")
@@ -2440,6 +2442,18 @@ def spot_fill_batch(
                     raise ValueError("base-fee reservation must equal sold base plus fee")
             elif reservation_quantity.decimal != expected_reservation:
                 raise ValueError("quote-fee reservation must equal sold base")
+    if bootstrap_requirement_release_quantity is not None:
+        if (
+            side != "SELL"
+            or reservation_obligation_id is None
+            or reservation_quantity is None
+            or not isinstance(bootstrap_requirement_release_quantity, ExactDecimal)
+            or bootstrap_requirement_release_quantity.kind != "native_asset_quantity"
+            or bootstrap_requirement_release_quantity.decimal != reservation_quantity.decimal
+        ):
+            raise ValueError(
+                "bootstrap requirement release must match a reserved Spot SELL quantity"
+            )
     common: _PostingCommon = {
         "run_id": run_id,
         "allocation_id": allocation_id,
@@ -2463,11 +2477,15 @@ def spot_fill_batch(
                     amount=_negated(reservation_quantity),
                     cause=PostingCause.RESERVATION_RELEASE,
                     obligation_id=reservation_obligation_id,
-                    reservation_state=ReservationState.RECONCILED_TERMINAL,
+                    reservation_state=(
+                        ReservationState.RECONCILED_TERMINAL
+                        if reservation_terminal
+                        else ReservationState.ACTIVE
+                    ),
                 )
             )
             unused_reservation = reservation_quantity.decimal - quote_quantity.decimal
-            if unused_reservation > 0:
+            if reservation_terminal and unused_reservation > 0:
                 postings.append(
                     _posting(
                         **common,
@@ -2534,12 +2552,35 @@ def spot_fill_batch(
                     cause=PostingCause.RESERVATION_RELEASE,
                     cycle_id=cycle_id,
                     obligation_id=reservation_obligation_id,
-                    reservation_state=ReservationState.RECONCILED_TERMINAL,
+                    reservation_state=(
+                        ReservationState.RECONCILED_TERMINAL
+                        if reservation_terminal
+                        else ReservationState.ACTIVE
+                    ),
                     lot_id=lot_id,
                     origin_epoch_id=origin_epoch_id,
                     paired_lot_id=paired_lot_id,
                 )
             )
+            if bootstrap_requirement_release_quantity is not None:
+                postings.extend(
+                    (
+                        _posting(
+                            **common,
+                            native_asset=base_asset,
+                            account=Account.BOOTSTRAP_REQUIREMENT,
+                            amount=_negated(bootstrap_requirement_release_quantity),
+                            cause=PostingCause.BOOTSTRAP_REQUIREMENT,
+                        ),
+                        _posting(
+                            **common,
+                            native_asset=base_asset,
+                            account=Account.MEMO_OFFSET,
+                            amount=bootstrap_requirement_release_quantity,
+                            cause=PostingCause.BOOTSTRAP_REQUIREMENT,
+                        ),
+                    )
+                )
         else:
             postings.append(
                 _posting(
@@ -2645,9 +2686,16 @@ def cumulative_grid_fill_batch(
     source_bar_index: int | None = None,
     reservation_obligation_id: str | None = None,
     reservation_quantity: ExactDecimal | None = None,
+    reservation_terminal: bool = True,
+    bootstrap_requirement_release_quantity: ExactDecimal | None = None,
 ) -> PostingBatch:
-    if reservation_obligation_id is not None and order_state is not ManagedOrderState.FILLED:
-        raise ValueError("reserved Paper settlement requires a terminal full fill")
+    if reservation_obligation_id is not None and reservation_terminal and order_state is not ManagedOrderState.FILLED:
+        raise ValueError("terminal reserved settlement requires a filled order state")
+    if reservation_obligation_id is not None and not reservation_terminal and order_state not in {
+        ManagedOrderState.PARTIALLY_FILLED,
+        ManagedOrderState.FILLED,
+    }:
+        raise ValueError("partial reserved settlement requires a filled order state")
     cycle_id = (
         content_identity("completed-grid-cycle/v1", paired_obligation_id)
         if side == "SELL" and paired_obligation_id is not None
@@ -2675,6 +2723,8 @@ def cumulative_grid_fill_batch(
         paired_lot_id=lot_id if cycle_id is not None else None,
         reservation_obligation_id=reservation_obligation_id,
         reservation_quantity=reservation_quantity,
+        reservation_terminal=reservation_terminal,
+        bootstrap_requirement_release_quantity=bootstrap_requirement_release_quantity,
     )
     return PostingBatch(
         schema_version=posting_batch.schema_version,
@@ -2702,6 +2752,157 @@ def cumulative_grid_fill_batch(
         ),
         source_bar_index=source_bar_index,
     )
+
+
+def reservation_release_batch(
+    *,
+    allocation: AllocationProjection,
+    order_id: str,
+    source_event_id: str,
+    event_time: DomainTime,
+    terminal_order_state: ManagedOrderState = ManagedOrderState.CANCELLED,
+) -> PostingBatch:
+    """Release an order's remaining reservation after a confirmed terminal update.
+
+    The release is derived from the durable allocation projection and carries
+    managed-order state in the same posting batch. This supports partial-fill
+    cancellation without replaying or inventing a fill.
+    """
+    if type(allocation) is not AllocationProjection or not allocation.last_invariants.passed:
+        raise ValueError("reservation release requires a passing allocation projection")
+    if terminal_order_state not in {
+        ManagedOrderState.CANCELLED,
+        ManagedOrderState.FILLED,
+        ManagedOrderState.RECONCILED_TERMINAL,
+    }:
+        raise ValueError("reservation release requires a terminal managed-order state")
+    orders = [item for item in allocation.managed_orders if item.order_id == order_id]
+    reservations = [item for item in allocation.reservations if item.order_id == order_id]
+    if len(orders) != 1 or len(reservations) != 1:
+        raise ValueError("reservation release requires one managed order and reservation")
+    order = orders[0]
+    reservation = reservations[0]
+    if order.state not in _EFFECTIVE_ORDER_STATES or reservation.state not in {
+        ReservationState.ACTIVE,
+        ReservationState.CANCELLATION_PENDING,
+        ReservationState.OUTCOME_UNKNOWN,
+    }:
+        if (
+            order.state is terminal_order_state
+            and reservation.state is ReservationState.RECONCILED_TERMINAL
+        ):
+            return PostingBatch(
+                schema_version="posting-batch/v1",
+                run_id=allocation.run_id,
+                allocation_id=allocation.allocation_id,
+                grid_plan_epoch_id=order.grid_plan_epoch_id,
+                source_event_id=source_event_id,
+                event_time=event_time,
+                processing_position=allocation.processing_position + 1,
+                postings=(),
+            )
+        raise ValueError("reservation release requires an effective order and unsettled reserve")
+    if reservation.quantity < 0 or reservation.native_asset not in {
+        order.base_asset,
+        order.quote_asset,
+    }:
+        raise ValueError("reservation asset conflicts with the managed Spot order")
+
+    processing_position = allocation.processing_position + 1
+    quantity = ExactDecimal.parse(format(reservation.quantity, "f"), kind="native_asset_quantity")
+    common = {
+        "run_id": allocation.run_id,
+        "allocation_id": allocation.allocation_id,
+        "grid_plan_epoch_id": order.grid_plan_epoch_id,
+        "source_event_id": source_event_id,
+        "event_time": event_time,
+        "processing_position": processing_position,
+        "order_id": order.order_id,
+        "obligation_id": reservation.obligation_id,
+    }
+    postings = [
+        _posting(
+            **common,
+            native_asset=reservation.native_asset,
+            account=Account.RESERVED,
+            amount=_negated(quantity),
+            cause=PostingCause.RESERVATION_RELEASE,
+            reservation_state=ReservationState.RECONCILED_TERMINAL,
+            lot_id=order.lot_id if order.side == "SELL" else None,
+            origin_epoch_id=order.grid_plan_epoch_id if order.side == "SELL" else None,
+        )
+    ]
+    if order.side == "BUY":
+        postings.append(
+            _posting(
+                **common,
+                native_asset=order.quote_asset,
+                account=Account.AVAILABLE,
+                amount=quantity,
+                cause=PostingCause.RESERVATION_RELEASE,
+            )
+        )
+    else:
+        postings.extend(
+            (
+                _posting(
+                    **common,
+                    native_asset=order.base_asset,
+                    account=Account.INVENTORY,
+                    amount=quantity,
+                    cause=PostingCause.RESERVATION_RELEASE,
+                    lot_id=order.lot_id,
+                    origin_epoch_id=order.grid_plan_epoch_id,
+                ),
+                _posting(
+                    **common,
+                    native_asset=order.base_asset,
+                    account=Account.BOOTSTRAP_REQUIREMENT,
+                    amount=_negated(quantity),
+                    cause=PostingCause.BOOTSTRAP_REQUIREMENT,
+                ),
+                _posting(
+                    **common,
+                    native_asset=order.base_asset,
+                    account=Account.MEMO_OFFSET,
+                    amount=quantity,
+                    cause=PostingCause.BOOTSTRAP_REQUIREMENT,
+                ),
+            )
+        )
+    state_batch = managed_order_state_batch(
+        run_id=allocation.run_id,
+        allocation_id=allocation.allocation_id,
+        grid_plan_epoch_id=order.grid_plan_epoch_id,
+        source_event_id=source_event_id,
+        event_time=event_time,
+        processing_position=processing_position,
+        order_id=order.order_id,
+        rung_id=order.rung_id,
+        side=order.side,
+        state=terminal_order_state,
+        base_asset=order.base_asset,
+        quote_asset=order.quote_asset,
+        requested_base_quantity=ExactDecimal.parse(
+            format(order.requested_base_quantity, "f"), kind="native_asset_quantity"
+        ),
+        fixed_quote_principal=ExactDecimal.parse(
+            format(order.fixed_quote_principal, "f"), kind="native_asset_quantity"
+        ),
+        paired_rung_id=order.paired_rung_id,
+        paired_price=ExactDecimal.parse(
+            format(order.paired_price, "f"), kind="native_asset_quantity"
+        ),
+        venue_quantity_step=ExactDecimal.parse(
+            format(order.venue_quantity_step, "f"), kind="native_asset_quantity"
+        ),
+        venue_minimum_quantity=ExactDecimal.parse(
+            format(order.venue_minimum_quantity, "f"), kind="native_asset_quantity"
+        ),
+        lot_id=order.lot_id,
+        paired_obligation_id=order.paired_obligation_id,
+    )
+    return replace(state_batch, postings=tuple((*state_batch.postings, *postings)))
 
 
 @dataclass(frozen=True, slots=True)

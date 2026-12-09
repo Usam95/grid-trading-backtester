@@ -1,0 +1,330 @@
+# Binance Spot Testnet operations
+
+This runbook covers the bounded Binance Spot Testnet application. It describes
+venue integration only. Testnet results are diagnostic and do not qualify
+profitability or grant production trading authority.
+
+The application selects fixed Spot Testnet endpoints. It never accepts a
+production endpoint override or falls back to production market data. The
+official endpoints are listed in [Binance Spot Testnet General Info](https://developers.binance.com/en/docs/products/spot/testnet/general-info),
+the [Testnet REST API reference](https://developers.binance.com/en/docs/products/spot/testnet/rest-api),
+and the [Testnet WebSocket Streams reference](https://developers.binance.com/en/docs/products/spot/testnet/web-socket-streams).
+
+## Local configuration
+
+Defaults are `strategy` mode, `BTCUSDT`, base asset `BTC`, quote asset `USDT`,
+and the separate database `.studio/testnet/spot-runtime.sqlite3`. Set
+non-secret configuration in the local process when needed:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GRIDLAB_TESTNET_MODE` | `strategy` | Select `order-smoke` or `strategy`. |
+| `GRIDLAB_TESTNET_DATABASE` | `.studio/testnet/spot-runtime.sqlite3` | Dedicated Testnet runtime database. |
+| `GRIDLAB_TESTNET_SYMBOL` | `BTCUSDT` | Spot symbol; current Testnet filters remain authoritative. |
+| `GRIDLAB_TESTNET_BASE_ASSET` | `BTC` | Explicit base asset for the configured symbol. |
+| `GRIDLAB_TESTNET_QUOTE_ASSET` | `USDT` | Explicit quote asset for the configured symbol. |
+| `GRIDLAB_TESTNET_API_KEY` | unset | Local Testnet API key, consumed only by the local credential provider. |
+| `GRIDLAB_TESTNET_API_SECRET` | unset | Local Testnet API secret, consumed only by the local credential provider. |
+| `GRIDLAB_TESTNET_CREDENTIAL_VERSION` | `local-env-v1` | Non-secret local credential-version label. |
+
+Keep Testnet credentials in a trusted local secret source and pass them only to
+the process environment. Do not place values in command arguments, source
+files, reports, or chat. The provider wrapper redacts credential material from
+its representation. The runtime database and evidence report do not store API
+keys or secrets.
+
+Limits and explicit allocation inputs use `GRIDLAB_TESTNET_READINESS_SECONDS`,
+`GRIDLAB_TESTNET_ACTIVE_SECONDS`, `GRIDLAB_TESTNET_MAX_OPEN_ORDERS`,
+`GRIDLAB_TESTNET_MAX_PLACEMENT_INTENTS`, `GRIDLAB_TESTNET_MAX_ORDER_USDT`,
+`GRIDLAB_TESTNET_MAX_CUMULATIVE_SUBMITTED_USDT`,
+`GRIDLAB_TESTNET_MAX_MANAGED_CAPITAL_USDT`,
+`GRIDLAB_TESTNET_FEE_HEADROOM_USDT`,
+`GRIDLAB_TESTNET_FEE_RESERVES`,
+`GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT`,
+`GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT`,
+`GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION`, `GRIDLAB_TESTNET_ACCOUNT_SCOPE`,
+`GRIDLAB_TESTNET_ALLOCATION`, `GRIDLAB_TESTNET_RUN_LABEL`, and
+`GRIDLAB_TESTNET_MARKETABLE_DEVIATION_BPS`. The application rejects values
+above its fixed ticket bounds. Strategy mode does not define a cumulative
+submission cap; it uses the managed-capital limit.
+First-run initialization requires an explicit
+`GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT`; it never derives grid allocation
+from the account's free USDT balance. Any initial base holdings must also be
+explicitly configured with `GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION`.
+
+## Fixed limits
+
+| Mode | Readiness deadline | Active duration | Effective open orders | New placement intents | Per-order quote notional | Additional bound |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Order smoke | 300 s | Up to 300 s after explicit smoke START | 1 | 2 | 25 USDT | 50 USDT cumulative submitted notional; 55 USDT managed capital including 5 USDT fee headroom. |
+| Strategy | 300 s | 300 s after confirmed START | 4 | 8 | 25 USDT | 100 USDT managed capital including 5 USDT fee headroom. |
+
+Counters and limits are bound to the durable Testnet run and remain in force
+after restart. A restart does not reset submitted-notional, placement-intent,
+order-count, or managed-capital limits. Smoke's 300 second active window bounds
+the order-lifecycle operation and does not qualify as strategy operation. Current venue rules can impose stricter
+limits. If the symbol filters or the configured allocation cannot support a
+valid order, the runtime must refuse it rather than increasing a bound.
+
+Order-smoke uses the same saved `plan-preview` digest and explicitly confirmed
+`start` workflow as strategy mode, while selecting an independent diagnostic
+order path. The current diagnostic path can admit exactly one passive
+`LIMIT_MAKER` BUY. It is not a canonical strategy rung and does not create a
+strategy epoch, regime, adaptation, paired-rung follow-on, or second marketable
+order. It still uses the shared durable plan authorization, outbox, allocation
+reservation, order binding, authenticated execution accounting, STOP interlock,
+and reconciliation. The persisted smoke caps remain unchanged; the diagnostic
+path uses less than the two-intent cap by admitting only this one order.
+
+The optional second, marketable smoke order is intentionally unavailable until
+the runtime exposes a separate digest-bound preview and admission for it. The
+`smoke-second` command fails closed; the application does not construct an
+order intent for it.
+
+The managed-capital accounting definition is:
+
+> Quote available and reserved plus base inventory/backing inventory valued at
+> the conservative current Testnet best bid, plus only explicitly allocated
+> third-asset fee-reserve quantities valued at fresh Testnet best bids. Count
+> reservations and outcome-unknown submissions once; exclude unrelated
+> whole-account balances.
+
+Third-asset fees are reserved only when an exact native quantity is explicitly
+configured. For example, `GRIDLAB_TESTNET_FEE_RESERVES='BNB:0.01,FDUSD:2'`
+allocates at most those exact BNB and FDUSD quantities, after the corresponding
+`BNBUSDT` and `FDUSDUSDT` markets are verified tradable and their fresh best bids
+are observed on the same Testnet market-data generation. The app preserves any
+excess balances as unrelated account holdings. It does not sweep balances or
+infer a conversion market. If a configured quantity or fresh mark is missing,
+startup fails closed; an actual fee charged in an unallocated asset freezes new
+exposure for reconciliation.
+
+## Market inputs by mode
+
+### Order-smoke diagnostic path
+
+An order-smoke first run does not fetch Klines or open the public market
+WebSocket. It obtains current typed Spot Testnet trading rules, authenticated
+account/open-order/trade reconciliation, calibrated server-time evidence, and a
+bounded REST book-ticker snapshot for the configured symbol. It still opens the
+authenticated user-data stream for order and execution observations. The quote
+evidence retains request-start and response-received times, source endpoint,
+response identity/hash, and symbol. The application rejects a quote older than the
+existing five-second decision bound. This REST snapshot is point-in-time price
+evidence; it does not claim public WebSocket generation continuity.
+
+At both preview and START, the application refreshes diagnostic readiness.
+Readiness binds the Testnet/account scope, clean authenticated overlap, current
+tradable Spot filters and `LIMIT_MAKER` support, healthy clock calibration,
+fresh quote, explicit quote-only allocation, and configured exposure limits.
+The quote allocation must not exceed the fresh free quote-asset balance. This
+M2 scope currently requires zero initial base allocation and no third-asset fee
+reserves. The allocation, grid principal, and fee headroom must fit the
+configured managed-capital limit; current venue rules must also admit the exact
+quantized order. No value is inferred from unrelated account balances.
+
+A filled diagnostic BUY is recorded through the authenticated execution and
+shared allocation accounting path. It creates no strategy follow-on order.
+STOP latches the exposure interlock, durably queues cancellation only for
+registry-bound managed orders, then reconciles order, trade, and account facts.
+Clock-calibration failure or expiry blocks new placements but leaves
+cancellation and reconciliation available. Diagnostic runs do not support
+strategy restart/continuation; create a new isolated run and database for a new
+preview. The optional second, marketable smoke order remains unavailable.
+
+### Strategy path
+
+Strategy startup obtains 1m Klines and current venue time from Spot Testnet. It requests
+one extra candle so the still-forming current candle can be excluded, retains
+120 closed bars for warmup, and requires a continuous sequence. The stream then
+continues from the Testnet book/depth and closed-Kline channels. When a
+third-asset fee reserve is configured, its `ASSETUSDT@bookTicker` is subscribed
+on that same public generation. Market input
+must be bound to the current Testnet market-data generation; after a reconnect,
+the runtime must reconcile the gap before admitting new exposure.
+
+After bootstrap and private-stream setup, startup repeats the authenticated
+account/order/trade overlap and refreshes the required public BBO marks before
+publishing or refreshing a plan preview. The account snapshot and every required
+BBO must independently remain within the existing five-second safety window at
+the final decision boundary. There is no required ordering between their receipt
+times: safety binds the exact reconciled account snapshot and the active
+generation's bid, ask and observed time. If either observation expires or a
+current mark does not arrive before the account snapshot expires, startup fails
+closed; it does not relax either freshness limit.
+
+Public market records pass through a bounded startup handoff sized to the
+connector's existing `max_buffered_frames` bound. This lets the public reader
+continue draining during short synchronous account/reconciliation REST calls;
+records are not dropped or retimestamped. The connector's existing two-second
+event queue-age limit and the five-second account/BBO safety limits remain in
+force. A `STALE_MARKET_EVENT` diagnostic reports the observed local queue
+residence in milliseconds using the monotonic clock, configured limit, startup
+phase, a configured stream name when safely identifiable, and a payload hash.
+That queue-residence measure is distinct from the exchange event timestamp and
+does not identify the upstream cause of a delay by itself.
+
+Strategy startup also depends on DNS and WebSocket connectivity to the
+configured public market stream host, `stream.testnet.binance.vision`. If name
+resolution fails, read-only REST checks may still succeed, but strategy startup
+stops before saving a plan. The historical `STALE_MARKET_EVENT` and connector
+generation incidents belong to this stream-dependent M3 strategy path unless
+new evidence establishes a dependency in the REST-based M2 diagnostic path.
+Never reuse a stale market generation to bypass overlap reconciliation.
+
+## Testnet server-time compensation
+
+The Testnet application uses a process-local clock discipline implemented in
+`gridlab/runtime/testnet_clock.py`. It reads Binance Spot Testnet's public
+`GET /api/v3/time` endpoint and never changes Windows or operating-system time,
+so it does not require administrator rights. The corrected clock supplies event
+times and signed REST and WebSocket API timestamps for this Testnet composition.
+
+Startup takes three samples and requires at least two usable samples. A sample
+must have a round trip no longer than 1,000 ms, a host offset within 5,000 ms,
+and no more than 100 ms disagreement between wall-clock and monotonic elapsed
+time. The accepted offsets must span no more than 500 ms. The lowest-round-trip
+sample anchors effective UTC to the Binance server timestamp; monotonic elapsed
+time advances it between network reads. The estimated uncertainty includes
+half the selected round trip, half the sample spread, wall/monotonic disagreement,
+and a 1 ms timestamp-resolution allowance.
+
+Before new order placements, the application requires both a recent calibration
+and an independent server-time observation. The absolute corrected residual plus
+its uncertainty must remain within the existing 500 ms safety bound. Calibration
+refreshes every 60 seconds and expires after 90 seconds. A failed or stale
+refresh blocks new placements. The last corrected estimate remains available
+for reads, order cancellation, and reconciliation while the application recovers.
+If startup never obtains a usable calibration, the local clock is used only for
+signed read/cancel attempts; the placement guard remains closed. A separate
+server-time observation must validate the corrected clock after every successful
+calibration. The safety residual is computed from that independent observation,
+not from the samples used to estimate the offset. A detected wall-clock jump or
+server-time step invalidates placement readiness.
+
+Clock thresholds are fixed by the Testnet component; there are no environment
+overrides that can disable or widen the 500 ms placement bound. The read-only
+`plan-preview` and active-session evidence report includes a redacted
+`clock_sync` object. `raw_local_clock_deviation_ms` reports host-minus-server
+deviation (positive means the host clock is ahead), while
+`applied_correction_ms` reports the signed milliseconds added to host time.
+`calibration_quality` independently reports sample count, round-trip latency,
+sample spread, correction uncertainty, validation latency, freshness, and health.
+
+This component is composed only by the Binance Spot Testnet application through
+the `PlacementClock` port. To disable or replace it for another runtime, compose
+that runtime with its own `ClockSource`/`PlacementClock` implementation and do
+not import `testnet_clock.py`; the strategy engine does not change. Paper
+composition is unchanged, and a future live clock policy can use a separate
+implementation.
+
+The strategy receives real Testnet market observations. The application does
+not use the Paper simulator, production candles, synthetic regimes, or public
+aggregate trades as proof of authenticated execution.
+
+## Startup and operator commands
+
+Run the local CLI from the isolated Ticket 164 worktree root. Credential
+requiring actions lazily read `.env.testnet.local` from that checkout root;
+process environment values override the file. The file is ignored by Git and
+must remain local. The optional PowerShell block below loads it into the current
+process without printing its values or placing them in arguments or shell
+history:
+
+```powershell
+$testnetEnvFile = (Resolve-Path -LiteralPath '.env.testnet.local').Path
+Get-Content -LiteralPath $testnetEnvFile | ForEach-Object {
+    if ($_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$') {
+        [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
+    }
+}
+$env:PYTHONPATH = (Resolve-Path -LiteralPath '.\gridlab\src').Path
+$python = 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe'
+& $python -m gridlab.runtime.testnet_application config
+```
+
+The `config` command does not resolve credentials, read the database, or call
+the exchange. `status` and `plan-preview` on an existing database read the local
+journal and do not load credentials or call the exchange. A first-run
+`plan-preview` collects authenticated read-only startup evidence and initializes
+the separate Testnet journal; run it only after the controller has reviewed and
+passed M1's recorded lifecycle checks. It does not confirm START or submit an
+order. Use its saved digest for START:
+
+```powershell
+& $python -m gridlab.runtime.testnet_application status --evidence-file '.studio/testnet/status.json'
+& $python -m gridlab.runtime.testnet_application plan-preview --evidence-file '.studio/testnet/plan-preview.json'
+$planPreview = Get-Content -LiteralPath '.studio/testnet/plan-preview.json' -Raw | ConvertFrom-Json
+$planDigest = $planPreview.preview_digest
+& $python -m gridlab.runtime.testnet_application start --confirm-start --confirm-plan-digest $planDigest --operator-id 'local-testnet-operator'
+& $python -m gridlab.runtime.testnet_application stop --confirm-stop --operator-id 'local-testnet-operator'
+& $python -m gridlab.runtime.testnet_application restart --confirm-start --confirm-plan-digest $planDigest --operator-id 'local-testnet-operator'
+```
+
+`start`, `stop`, and `restart` load the local Testnet credential only after the
+command is selected and fetch authenticated account/order/trade overlap. START
+requires the exact unexpired saved plan digest. Restart requires that same
+saved digest, applies a new explicit START, and then asks the runtime to
+reauthorize only the persisted plan after fresh reconciliation; continuation
+cannot reset counters or extend the original 300 second active boundary. STOP
+requires its separate explicit confirmation and retains holdings. Restart
+reopens the original seed and persisted budget before continuation; it does not
+rebuild the seed from fresh candles. Evidence excludes credential values.
+`status` against an absent database reports `NOT_INITIALIZED` without loading
+credentials or contacting Binance.
+
+For an existing run, plain `plan-preview` reads the saved digest locally. If
+fresh market/account/rules/safety evidence changes the exact plan terms and
+START refuses the saved digest, request a fresh preview only when that plan has
+not already been admitted:
+
+```powershell
+& $python -m gridlab.runtime.testnet_application plan-preview --refresh --evidence-file '.studio/testnet/plan-preview.json'
+$planPreview = Get-Content -LiteralPath '.studio/testnet/plan-preview.json' -Raw | ConvertFrom-Json
+$planDigest = $planPreview.preview_digest
+```
+
+Refresh performs authenticated read-only reconciliation and replaces only an
+unadmitted preview. Once initial placements are admitted, the preview is
+immutable; changed terms require a new explicitly created run.
+
+For an order-lifecycle smoke, set `$env:GRIDLAB_TESTNET_MODE = 'order-smoke'`
+before first-run `plan-preview` and keep that mode for START and STOP. The saved
+run limits are immutable and cannot be changed by switching the process
+environment after initialization.
+
+A first run must be initialized only from the typed seed matching its selected
+mode. `order-smoke` uses
+`build_testnet_diagnostic_runtime_seed` with current typed Testnet rules,
+fresh authenticated account/order/trade overlap, a typed REST quote, calibrated
+clock evidence, and explicit quote-only allocation. It persists no market-data
+generation or strategy epoch. `strategy` uses `build_testnet_runtime_seed`
+with its Kline warmup, current same-generation BBO, authenticated account
+generation, and strategy safety evidence. Both paths persist to the separate
+Testnet database; initialization refuses to replace an existing database. Do
+not switch the mode of an existing database. No order command may run until
+M1's recorded lifecycle review has passed.
+
+The diagnostic order is created from the saved exact preview and freshly
+validated readiness. Its intent and reservation are persisted before network
+dispatch. A stale/expired preview, stale account or quote evidence, unavailable
+clock calibration, unsupported venue rule, or allocation/risk-limit mismatch
+blocks placement. Cancellation and reconciliation remain available so STOP can
+finish safely even when placement readiness has expired.
+
+The user has deferred rotation of the Testnet credentials previously pasted in
+chat for this bounded Testnet task. The current authorized run reads credentials
+only from the ignored local `.env.testnet.local` file; it must not print, copy,
+or commit their values. Rotate the key after this task and replace the local
+values then. This deferral does not change the Testnet-only endpoint policy or
+the fixed 25 USDT per-order, 50 USDT cumulative smoke, and 55 USDT managed-capital
+limits; the user's availability of up to 250 USDT does not increase them.
+
+## Evidence and redaction
+
+The local evidence report records the selected mode and symbol, opaque
+environment/account/run/generation identities, configured limits, durable
+counters, venue-rule identity, current market-data source, operator lifecycle,
+managed-order outcomes, execution and fee facts, reconciliation findings, and
+startup/active durations. It omits API keys and secrets. Testnet P&L is
+diagnostic and is not evidence of production fill realism or profitability.

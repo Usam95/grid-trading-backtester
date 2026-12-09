@@ -60,6 +60,41 @@ def signed_query(
     return f"{query_string}&signature={signature}"
 
 
+def user_data_stream_subscribe_params(
+    *,
+    api_key: str,
+    secret: str,
+    timestamp_ms: int,
+    recv_window_ms: int = 5000,
+) -> dict[str, str | int]:
+    """Build parameters for the HMAC-compatible Testnet WS user-stream method.
+
+    Binance's ``userDataStream.subscribe`` requires an Ed25519-authenticated
+    WebSocket session. The signature variant accepts any API key type and is
+    the supported method for the HMAC credentials represented by
+    ``BinanceTestnetCredential``.
+    """
+
+    if not api_key or not secret:
+        raise TestnetSigningError("user-data subscription requires an API key and secret")
+    if type(timestamp_ms) is not int or timestamp_ms < 0:
+        raise TestnetSigningError("user-data subscription timestamp must be non-negative ms")
+    if not 1 <= recv_window_ms <= 60000:
+        raise TestnetSigningError("recvWindow must be between 1 and 60000 milliseconds")
+    params: tuple[tuple[str, str], ...] = (
+        ("apiKey", api_key),
+        ("recvWindow", str(recv_window_ms)),
+        ("timestamp", str(timestamp_ms)),
+    )
+    payload = encode_query(tuple(sorted(params)))
+    return {
+        "apiKey": api_key,
+        "recvWindow": recv_window_ms,
+        "timestamp": timestamp_ms,
+        "signature": sign_query(payload, secret=secret),
+    }
+
+
 def order_request_params(
     intent: ManagedCommandIntent,
     *,
@@ -73,6 +108,7 @@ def order_request_params(
     if intent.command_kind not in {
         CommandIntentKind.BOOTSTRAP_BUY,
         CommandIntentKind.PLACE_RUNG_ORDER,
+        CommandIntentKind.DIAGNOSTIC_LIMIT_ORDER,
     }:
         raise TestnetSigningError("unsupported command intent kind for order submission")
     if intent.environment != "testnet" or rules.environment != "testnet":

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+import math
 import socket
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Iterator, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
+
+
+TESTNET_SPOT_WS_API_URL = "wss://ws-api.testnet.binance.vision/ws-api/v3"
 
 
 def _lowercase_headers(headers: Mapping[str, Any] | None) -> dict[str, str]:
@@ -70,10 +75,123 @@ class TestnetTransportError(Exception):
     __test__ = False
 
     def __init__(self, reason: str, *, cause: BaseException | None = None):
+        lowered = reason.casefold()
+        if "?" in reason or any(
+            marker in lowered for marker in ("signature=", "apikey=", "api_key=", "secret=")
+        ):
+            reason = "testnet transport failed"
         super().__init__(reason)
         self.reason = reason
         if cause is not None:
             self.__cause__ = cause
+
+
+class TestnetReadDeadlineExceeded(TestnetTransportError):
+    """A bounded idempotent read could not finish within its total deadline."""
+
+    def __init__(self, reason: str, *, last_response: TestnetHttpResponse | None = None):
+        super().__init__(reason)
+        self.last_response = last_response
+
+
+@dataclass(frozen=True, slots=True)
+class TestnetReadRetryPolicy:
+    max_attempts: int = 3
+    attempt_timeout_seconds: float = 2.0
+    total_deadline_seconds: float = 8.0
+    initial_backoff_seconds: float = 0.25
+    max_backoff_seconds: float = 1.0
+
+    def __post_init__(self) -> None:
+        if type(self.max_attempts) is not int or not 1 <= self.max_attempts <= 10:
+            raise ValueError("safe-read max_attempts must be between 1 and 10")
+        for field_name in (
+            "attempt_timeout_seconds",
+            "total_deadline_seconds",
+            "initial_backoff_seconds",
+            "max_backoff_seconds",
+        ):
+            value = getattr(self, field_name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{field_name} must be a finite positive number")
+        if self.initial_backoff_seconds > self.max_backoff_seconds:
+            raise ValueError("initial backoff cannot exceed maximum backoff")
+
+
+def request_safe_get(
+    transport: TestnetRestTransport,
+    path: str,
+    *,
+    query: str | Callable[[], str] = "",
+    api_key: str | None = None,
+    policy: TestnetReadRetryPolicy = TestnetReadRetryPolicy(),
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> TestnetHttpResponse:
+    """Perform a GET with bounded retry/backoff; writes cannot use this path.
+
+    ``query`` may be a supplier so a signed read can receive a fresh timestamp
+    on each retry. HTTP 408, 429, 418, and 5xx responses are retried; other
+    responses are returned to the caller for domain-specific classification.
+    A server-provided Retry-After value takes precedence over local backoff.
+    """
+
+    query_supplier = query if callable(query) else lambda: query
+    deadline = monotonic() + policy.total_deadline_seconds
+    last_response: TestnetHttpResponse | None = None
+    last_error: TestnetTransportError | None = None
+
+    for attempt in range(policy.max_attempts):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        try:
+            response = transport.request(
+                "GET",
+                path,
+                query=query_supplier(),
+                api_key=api_key,
+                timeout_seconds=min(policy.attempt_timeout_seconds, remaining),
+            )
+        except TestnetTransportError as exc:
+            last_error = exc
+            retryable = True
+        else:
+            last_response = response
+            retryable = response.status_code in {408, 418, 429} or response.status_code >= 500
+            if not retryable or attempt + 1 == policy.max_attempts:
+                return response
+
+        if attempt + 1 == policy.max_attempts:
+            break
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        retry_after = last_response.retry_after_seconds if last_response is not None else None
+        backoff = min(
+            policy.initial_backoff_seconds * (2**attempt),
+            policy.max_backoff_seconds,
+        )
+        delay = float(retry_after) if retry_after is not None else backoff
+        if delay >= remaining:
+            break
+        sleep(delay)
+
+    if last_response is not None:
+        return last_response
+    if last_error is not None:
+        raise TestnetReadDeadlineExceeded(
+            "safe Testnet GET exhausted its bounded retry deadline",
+            last_response=last_response,
+        ) from None
+    raise TestnetReadDeadlineExceeded(
+        "safe Testnet GET exhausted its bounded retry deadline"
+    ) from None
 
 
 class TestnetRestTransport(Protocol):
@@ -92,6 +210,122 @@ class TestnetRestTransport(Protocol):
 
 class TestnetStreamTransport(Protocol):
     def messages(self) -> Iterator[Mapping[str, Any]]: ...
+
+
+class TestnetWebSocketSession(Protocol):
+    def send(self, message: str) -> None: ...
+
+    def recv(self, timeout: float | None = None) -> str: ...
+
+    def close(self) -> None: ...
+
+
+class TestnetUserStreamTransport(Protocol):
+    def connect(
+        self,
+        url: str,
+        *,
+        open_timeout_seconds: float,
+        close_timeout_seconds: float,
+        max_message_bytes: int,
+    ) -> TestnetWebSocketSession: ...
+
+
+class TestnetStreamTransportError(TestnetTransportError):
+    """A private user-data WebSocket connection or frame failed."""
+
+
+class WebsocketsTestnetUserStreamTransport:
+    """Bounded JSON WebSocket transport for the Spot Testnet WS API."""
+
+    def connect(
+        self,
+        url: str = TESTNET_SPOT_WS_API_URL,
+        *,
+        open_timeout_seconds: float = 10.0,
+        close_timeout_seconds: float = 5.0,
+        max_message_bytes: int = 256 * 1024,
+    ) -> TestnetWebSocketSession:
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(url)
+        if parsed.scheme != "wss" or parsed.hostname != "ws-api.testnet.binance.vision":
+            raise ValueError("Testnet user stream requires the official Spot Testnet WS API host")
+        if not math.isfinite(open_timeout_seconds) or open_timeout_seconds <= 0:
+            raise ValueError("WebSocket open timeout must be finite and positive")
+        if not math.isfinite(close_timeout_seconds) or close_timeout_seconds <= 0:
+            raise ValueError("WebSocket close timeout must be finite and positive")
+        if type(max_message_bytes) is not int or max_message_bytes <= 0:
+            raise ValueError("WebSocket message limit must be a positive integer")
+        try:
+            from websockets.sync.client import connect
+        except ImportError as exc:
+            raise TestnetStreamTransportError(
+                "the websockets package is required for private Testnet user data"
+            ) from exc
+        try:
+            return connect(
+                url,
+                open_timeout=open_timeout_seconds,
+                close_timeout=close_timeout_seconds,
+                max_size=max_message_bytes,
+                max_queue=1,
+                ping_interval=20,
+                ping_timeout=60,
+                proxy=None,
+            )
+        except Exception as exc:
+            raise TestnetStreamTransportError(
+                "Testnet user-data WebSocket connection failed",
+                cause=exc,
+            ) from exc
+
+
+class RecordedTestnetWebSocketSession:
+    def __init__(self, frames: Sequence[str]):
+        self._frames = list(frames)
+        self.sent: list[str] = []
+        self.closed = False
+
+    def send(self, message: str) -> None:
+        if self.closed:
+            raise TestnetStreamTransportError("recorded WebSocket is closed")
+        self.sent.append(message)
+
+    def recv(self, timeout: float | None = None) -> str:
+        if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("WebSocket receive timeout must be finite and positive")
+        if self.closed or not self._frames:
+            raise TestnetStreamTransportError("recorded WebSocket frames exhausted")
+        return self._frames.pop(0)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class RecordedTestnetUserStreamTransport:
+    def __init__(
+        self,
+        sessions: Sequence[TestnetWebSocketSession | TestnetStreamTransportError],
+    ):
+        self._sessions = list(sessions)
+        self.calls: list[str] = []
+
+    def connect(
+        self,
+        url: str = TESTNET_SPOT_WS_API_URL,
+        *,
+        open_timeout_seconds: float = 10.0,
+        close_timeout_seconds: float = 5.0,
+        max_message_bytes: int = 256 * 1024,
+    ) -> TestnetWebSocketSession:
+        self.calls.append(url)
+        if not self._sessions:
+            raise AssertionError("unexpected Testnet WebSocket connect")
+        session = self._sessions.pop(0)
+        if isinstance(session, TestnetStreamTransportError):
+            raise session
+        return session
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,12 +352,13 @@ class RecordedTestnetTransport:
         api_key: str | None = None,
         timeout_seconds: float = 10.0,
     ) -> TestnetHttpResponse:
+        self.calls.append((method, path, query))
         if not self._exchanges:
-            raise AssertionError(f"unexpected transport call {method} {path} {query}")
+            raise AssertionError(f"unexpected transport call {method} {path}")
         exchange = self._exchanges.pop(0)
         if exchange.method.upper() != method.upper() or exchange.path != path:
             raise AssertionError(
-                f"unexpected transport call {method} {path} {query}; expected {exchange.method} {exchange.path}"
+                f"unexpected transport call {method} {path}; expected {exchange.method} {exchange.path}"
             )
         if exchange.error is not None:
             raise exchange.error
@@ -131,7 +366,6 @@ class RecordedTestnetTransport:
             raise AssertionError(
                 f"recorded exchange for {method} {path} has neither response nor error"
             )
-        self.calls.append((method, path, query))
         return exchange.response
 
 
@@ -189,5 +423,7 @@ class UrllibTestnetRestTransport:
                 getattr(exc, "headers", getattr(exc, "hdrs", {})),
                 payload,
             )
-        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as exc:
-            raise TestnetTransportError(f"testnet transport failed: {exc}") from exc
+        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError):
+            # Do not echo the request URL: signed query parameters must never
+            # enter exception text, diagnostics, or operator-facing outcomes.
+            raise TestnetTransportError("testnet REST transport failed") from None

@@ -306,7 +306,10 @@ def test_reserved_settlement_requires_both_metadata_fields() -> None:
 
 
 def test_reserved_settlement_rejects_partial_fill_before_releasing_reservation() -> None:
-    with pytest.raises(ValueError, match="requires a terminal full fill"):
+    with pytest.raises(
+        ValueError,
+        match="terminal reserved settlement requires a filled order state",
+    ):
         cumulative_grid_fill_batch(
             run_id=RUN,
             allocation_id=ALLOCATION,

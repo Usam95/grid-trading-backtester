@@ -1014,7 +1014,11 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
             )
         ):
             return _refuse(request, "paired_sell_order_terms_mismatch")
-        if paired_order.requested_base_quantity > fill.net_base_quantity:
+        # A terminally filled managed order may be composed of several
+        # authenticated trade executions. The final FillRecord is only the
+        # last trade, while the paired SELL is sized against all net base
+        # acquired for the order (including base-asset commissions).
+        if paired_order.requested_base_quantity > order.cumulative_net_base_quantity:
             return _refuse(request, "paired_sell_exceeds_net_acquired_base")
         origin_buy_price = _rung_price(request, order.rung_id, "BUY")
         if origin_buy_price <= 0:

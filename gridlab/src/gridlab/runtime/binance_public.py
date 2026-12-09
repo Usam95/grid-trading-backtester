@@ -39,6 +39,8 @@ from gridlab.runtime.market_data import (
 BINANCE_PUBLIC_WS_ENDPOINT = "wss://data-stream.binance.vision"
 BINANCE_PUBLIC_REST_ENDPOINT = "https://data-api.binance.vision"
 BINANCE_AGGREGATE_TRADES_REST_ENDPOINT = f"{BINANCE_PUBLIC_REST_ENDPOINT}/api/v3/aggTrades"
+BINANCE_TESTNET_PUBLIC_WS_ENDPOINT = "wss://stream.testnet.binance.vision"
+BINANCE_TESTNET_PUBLIC_REST_API_BASE_URL = "https://testnet.binance.vision/api"
 BINANCE_AGGREGATE_TRADES_MAX_PAGE_SIZE = 1000
 BINANCE_AGGREGATE_TRADES_REQUEST_WEIGHT = 4
 BINANCE_REST_WEIGHT_WINDOW_SECONDS = 60.0
@@ -46,6 +48,19 @@ BINANCE_DEPTH_MAX_SNAPSHOT_LEVELS = 1000
 # The tracked book includes post-snapshot price levels learned from sequence-valid diffs.
 BINANCE_DEPTH_MAX_TRACKED_LEVELS = 4096
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+class BinancePublicMarketDataEnvironment(str, Enum):
+    """Fixed public market-data endpoint sets; arbitrary hosts are not configurable."""
+
+    PRODUCTION_PUBLIC = "production_public"
+    TESTNET = "testnet"
+
+
+def _rest_api_base_url(environment: BinancePublicMarketDataEnvironment) -> str:
+    if environment is BinancePublicMarketDataEnvironment.TESTNET:
+        return BINANCE_TESTNET_PUBLIC_REST_API_BASE_URL
+    return f"{BINANCE_PUBLIC_REST_ENDPOINT}/api"
 
 
 class BinancePublicProtocolError(ValueError):
@@ -420,7 +435,15 @@ def normalize_binance_public_message(
         raise BinancePublicProtocolError("combined stream frame must contain stream and data")
     if stream_name not in config.stream_names:
         raise BinancePublicProtocolError("frame is outside the configured public subscriptions")
-    if data.get("s") != config.symbol:
+    data_symbol = data.get("s")
+    if stream_name.endswith("@bookTicker"):
+        subscribed_symbol = stream_name.split("@", 1)[0].upper()
+        allowed_bbo_symbols = {config.symbol, *config.additional_bbo_symbols}
+        if subscribed_symbol not in allowed_bbo_symbols or data_symbol != subscribed_symbol:
+            raise BinancePublicProtocolError(
+                "book-ticker frame symbol does not match a configured Spot subscription"
+            )
+    elif data_symbol != config.symbol:
         raise BinancePublicProtocolError("frame symbol does not match the configured Spot symbol")
     if stream_name.endswith("@aggTrade"):
         policy = config.aggregate_trade_reconciliation_policy
@@ -491,7 +514,7 @@ def normalize_binance_public_message(
         source_event_key = closed_kline.source_event_key
         canonical_event = CanonicalEvent.create(
             schema="market-kline/v1",
-            source=EventSource(system="binance-public", stream=stream_name),
+            source=EventSource(system=config.generation_source_name, stream=stream_name),
             source_event_key=source_event_key,
             source_sequence=open_time_ms,
             event_time=closed_kline.event_time,
@@ -556,7 +579,7 @@ def normalize_binance_public_message(
         if type(is_best_match) is not bool:
             raise BinancePublicProtocolError("M must be a JSON boolean")
         source_event_key = f"binance-spot:{config.symbol}:aggregate:{aggregate_id}"
-        source = EventSource(system="binance-public", stream=stream_name)
+        source = EventSource(system=config.generation_source_name, stream=stream_name)
         trade_time = _domain_time_from_millis(trade_time_ms, name="T")
         canonical_event = CanonicalEvent.create(
             schema="market-aggregate-trade/v1",
@@ -632,7 +655,7 @@ def normalize_binance_public_message(
             raise BinancePublicProtocolError("m must be a JSON boolean")
         source_event_key = f"{stream_name}:trade:{trade_id}"
         side = "SELL" if buyer_is_maker else "BUY"
-        source = EventSource(system="binance-public", stream=stream_name)
+        source = EventSource(system=config.generation_source_name, stream=stream_name)
         canonical_event = CanonicalEvent.create(
             schema="market-trade/v1",
             source=source,
@@ -699,7 +722,7 @@ def normalize_binance_public_message(
             source_event_key=source_event_key,
             source_sequence_scope=stream_name,
             source_sequence=update_id,
-            symbol=config.symbol,
+            symbol=subscribed_symbol,
             update_id=update_id,
             received_time=received_time,
             bid_price=bid_price,
@@ -710,7 +733,7 @@ def normalize_binance_public_message(
         return BinancePublicMarketEvent(
             schema_version="binance-public-market-event/v1",
             kind=MarketEventKind.BBO,
-            symbol=config.symbol,
+            symbol=subscribed_symbol,
             stream_name=stream_name,
             source_event_key=source_event_key,
             source_sequence_scope=stream_name,
@@ -739,7 +762,7 @@ def normalize_binance_public_message(
     bids = _depth_levels(data.get("b"), name="b")
     asks = _depth_levels(data.get("a"), name="a")
     source_event_key = f"{stream_name}:update:{final_update_id}"
-    source = EventSource(system="binance-public", stream=stream_name)
+    source = EventSource(system=config.generation_source_name, stream=stream_name)
     canonical_event = CanonicalEvent.create(
         schema="market-depth-diff/v1",
         source=source,
@@ -791,6 +814,155 @@ def normalize_binance_public_message(
         depth_diff=depth_diff,
         depth_update_range=(first_update_id, final_update_id),
     )
+
+
+def parse_binance_public_klines_rest_page(
+    response: BinanceHttpResponse,
+    *,
+    config: BinancePublicMarketDataConfig,
+    received_time: DomainTime,
+    venue_server_time_ms: int,
+    generation_identity: str,
+) -> tuple[BinancePublicMarketEvent, ...]:
+    """Normalize exact REST Kline rows into closed, source-tagged market events."""
+    if not isinstance(response, BinanceHttpResponse):
+        raise TypeError("Kline parser requires a typed Binance HTTP response")
+    if config.kline_1m_enabled is not True:
+        raise BinancePublicProtocolError("1m Kline parsing requires the configured Kline stream")
+    if not isinstance(received_time, DomainTime):
+        raise TypeError("Kline response requires a local received time")
+    if type(venue_server_time_ms) is not int or venue_server_time_ms <= 0:
+        raise ValueError("Kline response requires positive Testnet server time")
+    if not isinstance(generation_identity, str) or not generation_identity:
+        raise ValueError("Kline response requires its bound market-data generation identity")
+    if response.status_code != 200:
+        raise BinancePublicProtocolError(
+            f"Binance Kline REST endpoint returned HTTP {response.status_code}"
+        )
+    if not response.body:
+        raise BinancePublicProtocolError("Binance Kline REST response was empty")
+    if len(response.body) > config.max_kline_response_bytes:
+        raise BinancePublicProtocolError("Binance Kline REST response exceeded its byte limit")
+    try:
+        payload = response.body.decode("utf-8", errors="strict")
+        row_payloads = _json_array_item_payloads(payload)
+    except (UnicodeDecodeError, BinancePublicProtocolError) as exc:
+        raise BinancePublicProtocolError("malformed Binance Kline REST response") from exc
+
+    stream_name = "rest:/api/v3/klines"
+    events: list[BinancePublicMarketEvent] = []
+    previous_open_time_ms: int | None = None
+    for row_payload in row_payloads:
+        try:
+            row = json.loads(
+                row_payload,
+                parse_float=_JsonNumber,
+                parse_constant=_reject_json_constant,
+            )
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise BinancePublicProtocolError("malformed Binance Kline REST row") from exc
+        if not isinstance(row, list) or len(row) != 12:
+            raise BinancePublicProtocolError("Binance Kline REST rows must contain 12 fields")
+        open_time_ms = row[0]
+        close_time_ms = row[6]
+        if (
+            type(open_time_ms) is not int
+            or open_time_ms <= 0
+            or open_time_ms % 60_000 != 0
+            or type(close_time_ms) is not int
+            or close_time_ms != open_time_ms + 59_999
+        ):
+            raise BinancePublicProtocolError("Binance 1m Kline timestamps are inconsistent")
+        if previous_open_time_ms is not None and open_time_ms <= previous_open_time_ms:
+            raise BinancePublicProtocolError("Binance Kline rows are duplicated or out of order")
+        previous_open_time_ms = open_time_ms
+        open_price = _decimal_string(row[1], name="open", allow_zero=False)
+        high_price = _decimal_string(row[2], name="high", allow_zero=False)
+        low_price = _decimal_string(row[3], name="low", allow_zero=False)
+        close_price = _decimal_string(row[4], name="close", allow_zero=False)
+        volume = _decimal_string(row[5], name="volume", allow_zero=True)
+
+        # REST includes the still-forming current candle. It is not admitted as
+        # strategy evidence until the Testnet server clock has passed its close.
+        if close_time_ms >= venue_server_time_ms:
+            continue
+
+        row_bytes = row_payload.encode("utf-8")
+        payload_sha256 = hashlib.sha256(row_bytes).hexdigest()
+        fingerprint = _canonical_fingerprint(row)
+        source_event_key = (
+            f"binance-spot:{config.symbol}:kline:1m:{open_time_ms}"
+        )
+        try:
+            closed_kline = MarketKline(
+                schema_version="market-kline/v1",
+                source_event_key=source_event_key,
+                source_sequence=open_time_ms,
+                symbol=config.symbol,
+                interval="1m",
+                open_time_ms=open_time_ms,
+                close_time_ms=close_time_ms,
+                event_time=_domain_time_from_millis(close_time_ms, name="close time"),
+                received_time=received_time,
+                open=open_price,
+                high=high_price,
+                low=low_price,
+                close=close_price,
+                volume=volume,
+            )
+        except ValueError as exc:
+            raise BinancePublicProtocolError(str(exc)) from exc
+
+        canonical_event = CanonicalEvent.create(
+            schema="market-kline/v1",
+            source=EventSource(system=config.generation_source_name, stream=stream_name),
+            source_event_key=closed_kline.source_event_key,
+            source_sequence=open_time_ms,
+            event_time=closed_kline.event_time,
+            received_time=received_time,
+            correlation_id=generation_identity,
+            causation_id=None,
+            payload={
+                "market_data_environment": config.market_data_environment.value,
+                "source_endpoint": f"{config.rest_api_base_url}/v3/klines",
+                "interval": "1m",
+                "open_time_ms": open_time_ms,
+                "close_time_ms": close_time_ms,
+                "open": open_price,
+                "high": high_price,
+                "low": low_price,
+                "close": close_price,
+                "volume": volume,
+                "source_payload": row_payload,
+                "source_payload_sha256": payload_sha256,
+            },
+        )
+        events.append(
+            BinancePublicMarketEvent(
+                schema_version="binance-public-market-event/v1",
+                kind=MarketEventKind.KLINE,
+                symbol=config.symbol,
+                stream_name=stream_name,
+                source_event_key=closed_kline.source_event_key,
+                source_sequence_scope=stream_name,
+                source_sequence=open_time_ms,
+                exchange_event_time_ms=close_time_ms,
+                exchange_trade_time_ms=None,
+                received_time=received_time,
+                generation_identity=generation_identity,
+                source_payload=row_payload,
+                source_payload_sha256=payload_sha256,
+                content_fingerprint=fingerprint,
+                canonical_event=canonical_event,
+                trade=None,
+                book_ticker=None,
+                depth_diff=None,
+                depth_update_range=None,
+                closed_kline=closed_kline,
+            )
+        )
+
+    return tuple(events)
 
 
 def _depth_levels(value: Any, *, name: str) -> tuple[tuple[str, str], ...]:
@@ -910,6 +1082,7 @@ class BinancePublicMarketDataConfig:
     max_message_bytes: int = 256 * 1024
     max_snapshot_bytes: int = 2 * 1024 * 1024
     max_aggregate_trade_response_bytes: int = 2 * 1024 * 1024
+    max_kline_response_bytes: int = 1024 * 1024
     max_buffered_frames: int = 256
     max_buffered_bytes: int = 2 * 1024 * 1024
     max_dedupe_entries: int = 4096
@@ -930,10 +1103,37 @@ class BinancePublicMarketDataConfig:
     connection_lifetime_seconds: float = 23 * 60 * 60 + 50 * 60
     websocket_internal_queue_frames: int = 1
     kline_1m_enabled: bool = False
+    market_data_environment: BinancePublicMarketDataEnvironment = (
+        BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
+    )
+    additional_bbo_symbols: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if isinstance(self.market_data_environment, str):
+            try:
+                object.__setattr__(
+                    self,
+                    "market_data_environment",
+                    BinancePublicMarketDataEnvironment(self.market_data_environment),
+                )
+            except ValueError as exc:
+                raise ValueError("unsupported Binance public market-data environment") from exc
+        if not isinstance(self.market_data_environment, BinancePublicMarketDataEnvironment):
+            raise TypeError("market_data_environment must select a fixed Binance endpoint set")
         if not re.fullmatch(r"[A-Z0-9]{1,20}", self.symbol):
             raise ValueError("symbol must be one uppercase Binance Spot symbol")
+        if type(self.additional_bbo_symbols) is not tuple:
+            raise TypeError("additional_bbo_symbols must be an immutable tuple")
+        if (
+            any(
+                not isinstance(symbol, str)
+                or not re.fullmatch(r"[A-Z0-9]{1,20}", symbol)
+                or symbol == self.symbol
+                for symbol in self.additional_bbo_symbols
+            )
+            or len(set(self.additional_bbo_symbols)) != len(self.additional_bbo_symbols)
+        ):
+            raise ValueError("additional BBO symbols must be distinct uppercase Spot symbols")
         if type(self.aggregate_trade_stream_enabled) is not bool:
             raise ValueError("aggregate_trade_stream_enabled must be a boolean")
         if type(self.raw_trade_stream_enabled) is not bool:
@@ -957,6 +1157,7 @@ class BinancePublicMarketDataConfig:
             "max_message_bytes",
             "max_snapshot_bytes",
             "max_aggregate_trade_response_bytes",
+            "max_kline_response_bytes",
             "max_buffered_frames",
             "max_buffered_bytes",
             "max_dedupe_entries",
@@ -1013,12 +1214,29 @@ class BinancePublicMarketDataConfig:
         return f"{self.symbol.lower()}@depth@100ms"
 
     @property
+    def websocket_endpoint(self) -> str:
+        if self.market_data_environment is BinancePublicMarketDataEnvironment.TESTNET:
+            return BINANCE_TESTNET_PUBLIC_WS_ENDPOINT
+        return BINANCE_PUBLIC_WS_ENDPOINT
+
+    @property
+    def rest_api_base_url(self) -> str:
+        return _rest_api_base_url(self.market_data_environment)
+
+    @property
+    def generation_source_name(self) -> str:
+        if self.market_data_environment is BinancePublicMarketDataEnvironment.TESTNET:
+            return "binance-testnet-public"
+        return "binance-public"
+
+    @property
     def stream_names(self) -> tuple[str, ...]:
         symbol = self.symbol.lower()
         streams = ((f"{symbol}@trade",) if self.raw_trade_stream_enabled else ()) + (
             f"{symbol}@bookTicker",
             self.depth_stream_name,
         )
+        streams = (*streams, *(f"{item.lower()}@bookTicker" for item in self.additional_bbo_symbols))
         if self.aggregate_trade_stream_enabled:
             streams = (*streams, f"{symbol}@aggTrade")
         if self.kline_1m_enabled:
@@ -1029,7 +1247,7 @@ class BinancePublicMarketDataConfig:
     def websocket_url(self) -> str:
         streams = "/".join(self.stream_names)
         query = urlencode({"streams": streams}, safe="/@")
-        return f"{BINANCE_PUBLIC_WS_ENDPOINT}/stream?{query}"
+        return f"{self.websocket_endpoint}/stream?{query}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1316,7 +1534,7 @@ class BinanceAggregateTradeObservationRecord:
         if not isinstance(self.generation, MarketDataGeneration):
             raise TypeError("aggregate-trade observation requires its market-data generation")
         if (
-            self.generation.source_name != "binance-public"
+            self.generation.source_name not in {"binance-public", "binance-testnet-public"}
             or self.generation.continuity != "new"
             or self.generation.predecessor_identity is not None
             or self.generation.ended_at is not None
@@ -1341,7 +1559,7 @@ class BinanceDepthDerivedBBOObservationRecord:
         if not isinstance(self.generation, MarketDataGeneration):
             raise TypeError("depth-derived BBO record requires its market-data generation")
         if (
-            self.generation.source_name != "binance-public"
+            self.generation.source_name not in {"binance-public", "binance-testnet-public"}
             or self.generation.continuity != "new"
             or self.generation.predecessor_identity is not None
             or self.generation.ended_at is not None
@@ -2191,6 +2409,20 @@ class BinancePublicAggregateTradesRestTransport(Protocol):
     ) -> BinanceHttpResponse: ...
 
 
+class BinancePublicKlineRestTransport(Protocol):
+    market_data_environment: BinancePublicMarketDataEnvironment
+
+    def get_klines(
+        self,
+        *,
+        symbol: str,
+        interval: str,
+        limit: int,
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> BinanceHttpResponse: ...
+
+
 class _RejectBinancePublicRestRedirect(urllib.request.HTTPRedirectHandler):
     def __init__(self, endpoint_name: str) -> None:
         super().__init__()
@@ -2252,6 +2484,19 @@ class WebsocketsBinancePublicTransport:
 
 
 class UrllibBinancePublicDepthRestTransport:
+    def __init__(
+        self,
+        *,
+        market_data_environment: BinancePublicMarketDataEnvironment = (
+            BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
+        ),
+    ) -> None:
+        if not isinstance(market_data_environment, BinancePublicMarketDataEnvironment):
+            raise TypeError("public REST transport requires a fixed Binance endpoint set")
+        self.market_data_environment = market_data_environment
+        self._rest_api_base_url = _rest_api_base_url(market_data_environment)
+        self._rest_host = urlsplit(self._rest_api_base_url).netloc.lower()
+
     def get_depth_snapshot(
         self,
         *,
@@ -2267,7 +2512,7 @@ class UrllibBinancePublicDepthRestTransport:
         if timeout_seconds <= 0 or max_response_bytes <= 0:
             raise ValueError("timeout and response byte limit must be positive")
         query = urlencode({"symbol": symbol, "limit": limit})
-        url = f"{BINANCE_PUBLIC_REST_ENDPOINT}/api/v3/depth?{query}"
+        url = f"{self._rest_api_base_url}/v3/depth?{query}"
         request = urllib.request.Request(
             url,
             method="GET",
@@ -2281,7 +2526,7 @@ class UrllibBinancePublicDepthRestTransport:
                 parsed_url = urlsplit(response_url)
                 if (
                     parsed_url.scheme != "https"
-                    or parsed_url.netloc.lower() != "data-api.binance.vision"
+                    or parsed_url.netloc.lower() != self._rest_host
                     or parsed_url.path != "/api/v3/depth"
                 ):
                     raise BinancePublicTransportError(
@@ -2309,6 +2554,18 @@ class UrllibBinancePublicDepthRestTransport:
 
 
 class UrllibBinancePublicAggregateTradesRestTransport:
+    def __init__(
+        self,
+        *,
+        market_data_environment: BinancePublicMarketDataEnvironment = (
+            BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
+        ),
+    ) -> None:
+        if not isinstance(market_data_environment, BinancePublicMarketDataEnvironment):
+            raise TypeError("public REST transport requires a fixed Binance endpoint set")
+        self._rest_api_base_url = _rest_api_base_url(market_data_environment)
+        self._rest_host = urlsplit(self._rest_api_base_url).netloc.lower()
+
     def get_aggregate_trades(
         self,
         *,
@@ -2338,7 +2595,7 @@ class UrllibBinancePublicAggregateTradesRestTransport:
         if from_id is not None:
             query["fromId"] = from_id
         query["limit"] = limit
-        url = f"{BINANCE_AGGREGATE_TRADES_REST_ENDPOINT}?{urlencode(query)}"
+        url = f"{self._rest_api_base_url}/v3/aggTrades?{urlencode(query)}"
         request = urllib.request.Request(
             url,
             method="GET",
@@ -2354,7 +2611,7 @@ class UrllibBinancePublicAggregateTradesRestTransport:
                 parsed_url = urlsplit(response_url)
                 if (
                     parsed_url.scheme != "https"
-                    or parsed_url.netloc.lower() != "data-api.binance.vision"
+                    or parsed_url.netloc.lower() != self._rest_host
                     or parsed_url.path != "/api/v3/aggTrades"
                 ):
                     raise BinancePublicTransportError(
@@ -2382,6 +2639,87 @@ class UrllibBinancePublicAggregateTradesRestTransport:
             raise BinancePublicTransportError(
                 "public Binance aggregate-trade request failed"
             ) from exc
+
+
+class UrllibBinancePublicKlineRestTransport:
+    def __init__(
+        self,
+        *,
+        market_data_environment: BinancePublicMarketDataEnvironment = (
+            BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
+        ),
+    ) -> None:
+        if not isinstance(market_data_environment, BinancePublicMarketDataEnvironment):
+            raise TypeError("public REST transport requires a fixed Binance endpoint set")
+        self.market_data_environment = market_data_environment
+        self._rest_api_base_url = _rest_api_base_url(market_data_environment)
+        self._rest_host = urlsplit(self._rest_api_base_url).netloc.lower()
+
+    def get_klines(
+        self,
+        *,
+        symbol: str,
+        interval: str,
+        limit: int,
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> BinanceHttpResponse:
+        if not re.fullmatch(r"[A-Z0-9]{1,20}", symbol):
+            raise ValueError("symbol must be one uppercase Binance Spot symbol")
+        if interval != "1m":
+            raise ValueError("only Binance Spot 1m Klines are supported for runtime bootstrap")
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("Kline REST limit must be between 1 and 1000")
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("Kline REST timeout must be positive")
+        if type(max_response_bytes) is not int or max_response_bytes <= 0:
+            raise ValueError("Kline REST response byte limit must be positive")
+
+        query = urlencode({"symbol": symbol, "interval": interval, "limit": limit})
+        url = f"{self._rest_api_base_url}/v3/klines?{query}"
+        request = urllib.request.Request(
+            url,
+            method="GET",
+            headers={"Accept": "application/json"},
+        )
+        try:
+            opener = urllib.request.build_opener(_RejectBinancePublicRestRedirect("Klines"))
+            with opener.open(request, timeout=timeout_seconds) as response:
+                body = response.read(max_response_bytes + 1)
+                parsed_url = urlsplit(response.geturl())
+                expected_path = f"{urlsplit(self._rest_api_base_url).path}/v3/klines"
+                if (
+                    parsed_url.scheme != "https"
+                    or parsed_url.netloc.lower() != self._rest_host
+                    or parsed_url.path != expected_path
+                ):
+                    raise BinancePublicTransportError(
+                        "public Kline endpoint left the configured Binance market-data route"
+                    )
+                return BinanceHttpResponse(
+                    status_code=int(response.status),
+                    headers=dict(response.headers.items()),
+                    body=body,
+                )
+        except urllib.error.HTTPError as exc:
+            return BinanceHttpResponse(
+                status_code=int(exc.code),
+                headers=dict((exc.headers or {}).items()),
+                body=exc.read(max_response_bytes + 1),
+            )
+        except (
+            urllib.error.URLError,
+            socket.timeout,
+            TimeoutError,
+            ConnectionError,
+            OSError,
+        ) as exc:
+            raise BinancePublicTransportError("public Binance Kline request failed") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -2561,10 +2899,17 @@ class _FrameBuffer:
 
 
 class _DepthBootstrapError(RuntimeError):
-    def __init__(self, kind: str, detail: str) -> None:
+    def __init__(
+        self,
+        kind: str,
+        detail: str,
+        *,
+        event_identity: str | None = None,
+    ) -> None:
         super().__init__(detail)
         self.kind = kind
         self.detail = detail
+        self.event_identity = event_identity
 
 
 def _utc_now() -> DomainTime:
@@ -2651,6 +2996,42 @@ def _inspect_combined_message(
     if data.get("s") != config.symbol:
         raise BinancePublicProtocolError("frame symbol does not match the configured Spot symbol")
     return stream_name, data
+
+
+def _best_effort_configured_stream_name(
+    raw_message: str | bytes,
+    *,
+    config: BinancePublicMarketDataConfig,
+) -> str | None:
+    """Return only a configured stream name for safe pre-parse diagnostics."""
+    try:
+        _, _, wrapper = _decode_json(raw_message)
+    except (BinancePublicProtocolError, TypeError, UnicodeDecodeError, ValueError):
+        return None
+    stream_name = wrapper.get("stream")
+    if type(stream_name) is str and stream_name in config.stream_names:
+        return stream_name
+    return None
+
+
+def _stale_frame_diagnostic(
+    frame: _ReceivedFrame,
+    *,
+    age_seconds: float,
+    config: BinancePublicMarketDataConfig,
+    phase: str,
+    stream_name: str | None = None,
+) -> str:
+    safe_stream_name = stream_name or _best_effort_configured_stream_name(
+        frame.raw_message,
+        config=config,
+    )
+    return (
+        f"queue_age_ms={age_seconds * 1000:.3f}; "
+        f"limit_ms={config.max_event_age_seconds * 1000:.3f}; "
+        f"clock_domain=monotonic; phase={phase}; "
+        f"stream={safe_stream_name or 'unavailable'}"
+    )
 
 
 def _parse_depth_snapshot(
@@ -4235,16 +4616,29 @@ class BinancePublicMarketDataConnector:
     ) -> None:
         self.config = config
         self._websocket_transport = websocket_transport or WebsocketsBinancePublicTransport()
-        self._depth_rest_transport = depth_rest_transport or UrllibBinancePublicDepthRestTransport()
+        self._depth_rest_transport = depth_rest_transport or UrllibBinancePublicDepthRestTransport(
+            market_data_environment=config.market_data_environment
+        )
         self._aggregate_trade_rest_transport = (
-            aggregate_trade_rest_transport or UrllibBinancePublicAggregateTradesRestTransport()
+            aggregate_trade_rest_transport
+            or UrllibBinancePublicAggregateTradesRestTransport(
+                market_data_environment=config.market_data_environment
+            )
         )
         self._wall_clock = wall_clock or _utc_now
         self._monotonic = monotonic_clock or time.monotonic
         self._sleep = sleeper or time.sleep
-        self._generation_identity_factory = generation_identity_factory or (
-            lambda: f"binance-spot-public:{config.symbol}:{uuid.uuid4().hex}"
-        )
+        if generation_identity_factory is not None:
+            self._generation_identity_factory = generation_identity_factory
+        elif config.market_data_environment is BinancePublicMarketDataEnvironment.TESTNET:
+            self._generation_identity_factory = lambda: content_identity(
+                "binance-spot-testnet-market-generation/v1",
+                {"symbol": config.symbol, "nonce": uuid.uuid4().hex},
+            )
+        else:
+            self._generation_identity_factory = lambda: (
+                f"binance-spot-public:{config.symbol}:{uuid.uuid4().hex}"
+            )
         self._arrival_order_lock = threading.Lock()
         self._arrival_order = 0
 
@@ -5233,8 +5627,8 @@ class BinancePublicMarketDataConnector:
             raise ValueError("a reconnect must use a new generation identity")
         initial = MarketDataGeneration(
             schema_version="market-data-generation/v1",
-            source_name="binance-public",
-            endpoint=BINANCE_PUBLIC_WS_ENDPOINT,
+            source_name=config.generation_source_name,
+            endpoint=config.websocket_endpoint,
             subscriptions=config.stream_names,
             source_identity=source_identity,
             predecessor_identity=predecessor.source_identity if predecessor else None,
@@ -5346,6 +5740,7 @@ class BinancePublicMarketDataConnector:
                         incident(
                             "STALE_MARKET_EVENT" if exc.kind == "STALE_EVENT" else exc.kind,
                             exc.detail,
+                            exc.event_identity,
                         )
                 except (BinancePublicProtocolError, BinancePublicTransportError) as exc:
                     fatal = True
@@ -5466,7 +5861,12 @@ class BinancePublicMarketDataConnector:
                             closure_reason = "STALE_EVENT"
                             incident(
                                 "STALE_MARKET_EVENT",
-                                f"queued frame age {age_seconds:.3f}s exceeds policy",
+                                _stale_frame_diagnostic(
+                                    frame,
+                                    age_seconds=age_seconds,
+                                    config=config,
+                                    phase="market_stream_delivery",
+                                ),
                                 frame.payload_sha256,
                             )
                             while pending_records:
@@ -5810,7 +6210,14 @@ class BinancePublicMarketDataConnector:
                 if age_seconds > config.max_event_age_seconds:
                     raise _DepthBootstrapError(
                         "STALE_EVENT",
-                        f"queued frame age {age_seconds:.3f}s exceeds policy",
+                        _stale_frame_diagnostic(
+                            frame,
+                            age_seconds=age_seconds,
+                            config=config,
+                            phase="depth_bootstrap",
+                            stream_name=stream_name,
+                        ),
+                        event_identity=frame.payload_sha256,
                     )
                 try:
                     event = normalize_binance_public_message(
@@ -5901,7 +6308,14 @@ class BinancePublicMarketDataConnector:
                 if age_seconds > config.max_event_age_seconds:
                     raise _DepthBootstrapError(
                         "STALE_EVENT",
-                        f"queued depth frame age {age_seconds:.3f}s exceeds policy",
+                        _stale_frame_diagnostic(
+                            frame,
+                            age_seconds=age_seconds,
+                            config=config,
+                            phase="depth_snapshot_bridge",
+                            stream_name=stream_name,
+                        ),
+                        event_identity=frame.payload_sha256,
                     )
                 try:
                     _validate_exchange_timestamps(

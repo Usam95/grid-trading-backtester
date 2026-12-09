@@ -3198,7 +3198,19 @@ def test_stale_queued_source_frames_fail_closed() -> None:
 
     assert closed.generation.closure_reason == "STALE_EVENT"
     assert closed.metrics.maximum_queue_age_milliseconds >= 5
-    assert any(item.incident.kind == "STALE_MARKET_EVENT" and item.fatal for item in incidents)
+    stale = next(
+        item for item in incidents
+        if item.incident.kind == "STALE_MARKET_EVENT" and item.fatal
+    )
+    details = dict(part.split("=", 1) for part in stale.incident.detail.split("; "))
+    assert float(details["queue_age_ms"]) >= 5
+    assert details["limit_ms"] == "5.000"
+    assert details["clock_domain"] == "monotonic"
+    assert details["phase"] == "depth_snapshot_bridge"
+    assert details["stream"] == config.depth_stream_name
+    assert stale.incident.event_identity is not None
+    assert len(stale.incident.event_identity) == 64
+    assert all(character in "0123456789abcdef" for character in stale.incident.event_identity)
 
 
 def test_stale_snapshot_covered_depth_frame_fails_closed() -> None:

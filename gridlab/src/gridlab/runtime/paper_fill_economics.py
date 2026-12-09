@@ -371,6 +371,9 @@ def _build_paper_fill_batch(
         paired_obligation_id=order.paired_obligation_id,
         reservation_obligation_id=reservation.obligation_id,
         reservation_quantity=_quantity(reservation.quantity),
+        bootstrap_requirement_release_quantity=(
+            _quantity(reservation.quantity) if command.side == "SELL" else None
+        ),
     )
 
 

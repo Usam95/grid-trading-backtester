@@ -800,3 +800,9 @@ Numbering correction: 129, 130, and 131 supersede the erroneous provisional allo
 
 Implement 129 first; serialize overlapping app.py changes with 130. These are scheduling constraints, not domain dependencies. Main agent owns identity decisions and final validation; Luna workers receive bounded ownership.
 
+
+## Binance Spot Testnet strategy integration — Ticket 164
+
+Reserved 164 after a read-only inventory of both repositories' issue files, maps, refs and 71 linked worktrees; highest occupied or reserved number was 163. Ticket 164 starts from the explicitly authorized Ticket 108 feature revision `8f63c6aecdf29522578ea772313dffefae9b4edf`; it does not merge the inherited Paper work into `main` or accept Ticket 108.
+
+- [Ticket 164 — Binance Spot Testnet strategy execution, accounting, and recovery](issues/164-binance-spot-testnet-strategy-execution.md) — claimed; M0/M1 passed. Independent epoch-free M2 diagnostic startup and REST-quote preview path are implemented; affected application/runtime/transport regressions passed 76 tests with one M3 strategy-seed fixture deselected. The old ETHUSDT preview expired. No fresh external preview or order was made because the supplied Testnet credentials were exposed in chat and must be rotated first. The historical public-stream `STALE_MARKET_EVENT` remains an M3 incident with root cause unknown; M3 remains unrun. Full prompt: [implementation brief](briefs/ticket-164-binance-spot-testnet-implementation-brief.md). Evidence: [execution report](../../analysis-reports/testnet/ticket-164-execution-report.md).

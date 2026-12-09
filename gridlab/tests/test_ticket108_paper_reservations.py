@@ -14,6 +14,7 @@ from gridlab.accounting.allocation import (
     apply_posting_batch,
     cumulative_grid_fill_batch,
     managed_order_state_batch,
+    spot_fill_batch,
 )
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.values import ExactDecimal
@@ -165,6 +166,42 @@ def test_sell_cancellation_restores_base_to_its_lot_and_reverses_backing() -> No
     assert lot.native_asset == "BTC"
     assert lot.origin_epoch_id == "epoch:1"
     assert lot.inventory_quantity == Decimal("2")
+
+
+def test_sell_fill_consumes_its_reserved_base_and_releases_bootstrap_backing() -> None:
+    projection, order_id = open_order_projection(side="SELL", fee_asset="EUR", fee_rate="0.01")
+    reservation = projection.reservation("reservation:1")
+    fill = spot_fill_batch(
+        run_id="run:1",
+        allocation_id="allocation:1",
+        grid_plan_epoch_id="epoch:1",
+        source_event_id="event:sell-fill",
+        event_time=DomainTime(datetime(2026, 12, 6, 0, 1, tzinfo=timezone.utc)),
+        processing_position=projection.processing_position + 1,
+        side="SELL",
+        base_asset="BTC",
+        quote_asset="EUR",
+        base_quantity=exact("0.25"),
+        quote_quantity=exact("30"),
+        fee_asset="EUR",
+        fee_quantity=exact("0.3"),
+        order_id=order_id,
+        fill_id="fill:sell-order",
+        lot_id="lot:bootstrap",
+        origin_epoch_id="epoch:1",
+        reservation_obligation_id=reservation.obligation_id,
+        reservation_quantity=exact("0.25"),
+        bootstrap_requirement_release_quantity=exact("0.25"),
+    )
+
+    settled = apply_posting_batch(projection, fill)
+
+    assert settled.balance("BTC", Account.INVENTORY) == Decimal("1.75")
+    assert settled.balance("BTC", Account.RESERVED) == Decimal("0")
+    assert settled.balance("BTC", Account.BOOTSTRAP_REQUIREMENT) == Decimal("0")
+    assert settled.balance("BTC", Account.MEMO_OFFSET) == Decimal("0")
+    assert settled.balance("EUR", Account.AVAILABLE) == Decimal("1029.7")
+    assert settled.reservation(reservation.obligation_id).state is ReservationState.RECONCILED_TERMINAL
 
 
 def test_sell_cancellation_refuses_unverified_base_fee_reservation() -> None:

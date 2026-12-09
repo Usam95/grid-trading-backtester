@@ -1,0 +1,89 @@
+{
+  "schema_version": "ticket-164-readiness-incident/v1",
+  "observed_on": "2026-12-09",
+  "scope": {
+    "environment": "binance-spot-testnet",
+    "mode": "order-smoke",
+    "symbol": "ETHUSDT",
+    "database": ".studio/testnet/eth-smoke-clock-final-preview4-20261209.sqlite3",
+    "limits_usdt": {
+      "initial_quote_allocation": "25",
+      "grid_principal": "10",
+      "per_order": "25",
+      "cumulative_submitted_notional": "50",
+      "managed_capital": "55"
+    }
+  },
+  "instrumented_startup": {
+    "operation": "_open_existing_testnet_application_session",
+    "intent": "read-only startup diagnostic",
+    "invocation_count": 1,
+    "request_capture": "not recorded; any attempted network calls were limited to read-only startup operations",
+    "exact_exception_captured": false,
+    "reason_result_was_not_captured": "The wrapper attempted to write this artifact before printing the diagnostic result; that write failed in the execution path.",
+    "triggering_frame": null,
+    "triggering_stream": null,
+    "queue_age_ms": null
+  },
+  "read_only_preview_attempts_in_this_continuation": [
+    {
+      "attempt": 1,
+      "result": "failed_before_preview_creation",
+      "error": "sqlite3.OperationalError: attempt to write a readonly database",
+      "stage": "SQLiteModeIsolatedRuntime.reopen_testnet",
+      "start_or_order_called": false
+    },
+    {
+      "attempt": 2,
+      "result": "failed_closed_during_safety_evaluation",
+      "error": "current Testnet safety accounting or run high-water evidence is unavailable",
+      "stage": "final safety evaluation",
+      "observed_cause": "The prior generation ended at 2026-12-09T11:37:07.265500Z and its reconciled successor began at 2026-12-09T11:37:06.781500Z; a 484 ms socket overlap caused the HWM validator to reject the durable reconciled transition.",
+      "start_or_order_called": false
+    },
+    {
+      "attempt": 3,
+      "result": "failed_during_restart_market_readiness",
+      "error": "Testnet market connector reported a fatal restart incident",
+      "incident_kind": null,
+      "stream": null,
+      "queue_age_ms": null,
+      "details": "The restart caller did not preserve the incident fields. Redacted propagation was added afterward; no further external retry was run.",
+      "start_or_order_called": false
+    }
+  ],
+  "post_attempt_database_observation": {
+    "mtime_utc": "2026-12-09T11:51:04.715353Z",
+    "saved_plan_state_rows": 0,
+    "order_bindings": 0,
+    "market_generation_count": 3,
+    "active_market_generation_has_bbo": false,
+    "latest_bbo_generation_is_closed": true,
+    "latest_account_received_at": "2026-12-09T11:51:03.262000Z",
+    "interpretation": "The last preview attempt refreshed authenticated account evidence and began a reconciled replacement market generation, but the connector failed before a BBO for that generation was admitted. No plan or order binding exists."
+  },
+  "source_confirmed_policy": {
+    "stale_incident_kind": "STALE_MARKET_EVENT",
+    "maximum_queue_residence_ms": 2000,
+    "queue_clock_domain": "monotonic",
+    "exchange_event_time_is_separate": true,
+    "startup_phase_in_fatal_detail": "final_startup_market_mark_refresh",
+    "safe_configured_stream_name_and_payload_hash_are_recorded": true,
+    "application_handoff_capacity_matches_connector_bound": 256,
+    "application_handoff_drops_or_retimestamps_records": false,
+    "five_second_account_and_bbo_gates_changed": false
+  },
+  "actions": {
+    "start_called": false,
+    "placement_called": false,
+    "cancellation_called": false,
+    "orders_submitted": 0
+  },
+  "remaining_unknowns": [
+    "The exact outcome of the single instrumented startup invocation.",
+    "Whether that invocation encountered STALE_MARKET_EVENT and, if so, its age, phase, and stream.",
+    "The exact fatal incident kind, phase, stream, and queue age from the latest corrected preview attempt.",
+    "Whether the larger bounded handoff resolves the historical delay; the latest attempt failed before a BBO was persisted for its active generation.",
+    "The separate M2 diagnostic-order admission is not implemented; current order-smoke startup still depends on M3 strategy/Kline readiness."
+  ]
+}

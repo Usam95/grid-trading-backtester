@@ -1,0 +1,137 @@
+# Ticket 164 — Binance Spot Testnet strategy execution, accounting, and recovery
+
+**Type:** runtime / Binance Spot Testnet / execution accounting / reconciliation
+**Status:** claimed
+**Blocked by:** None
+**Related background:** [Ticket 27 — Testnet adapter](27-qualify-binance-testnet-adapter.md) (resolved); [Ticket 108 — isolated ENGINEERING_PAPER runtime](108-implement-isolated-engineering-paper-runtime.md) (claimed, unresolved; this ticket does not accept or close it).
+
+## User-visible outcome
+
+Run the existing GridLab grid strategy on Binance Spot Testnet through a mode-isolated runtime that reads Testnet market/account state, submits only bounded Testnet orders, records authenticated executions and fees exactly once, and recovers through reconciliation after ambiguity, STOP, reconnect, or restart. This is functional exchange integration only; it grants no production trading authority, profitability qualification, or Paper acceptance.
+
+## Source and handoff
+
+- Starting revision: `8f63c6aecdf29522578ea772313dffefae9b4edf` (`codex/ticket-108-local-paper-main`).
+- Authorized task-specific exception: this feature branch starts from that Ticket 108 feature revision instead of `main`; do not merge the 38 inherited Paper commits into `main` as a prerequisite.
+- Implementation branch/worktree: `codex/ticket-164-binance-spot-testnet`, `C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester`.
+- Read-only handoff: `C:\Users\W4TV5V8\PROJECTS\Codex\backtester\analysis-reports\copilot-findings\paper-to-testnet-handoff.md`; supplied task: [full implementation brief](../briefs/ticket-164-binance-spot-testnet-implementation-brief.md).
+- Consolidated evidence: `analysis-reports/testnet/ticket-164-execution-report.md`.
+
+## Scope and fixed bounds
+
+Binance Spot **Testnet only**, isolated credentials/account/run/database, current Testnet market data as the executable-price source, existing strategy and reusable runtime/accounting. Default symbol is BTCUSDT subject to current Testnet availability and filters. Keep the Paper simulator for offline use. Do not use production execution or credential fallback, production data as executable-price evidence, futures/margin/leverage/withdrawals/transfers, PaperSimulationEngine executions, fabricated strategy evidence, or a plugin-framework rewrite.
+
+Order-lifecycle smoke: at most one open bot-owned order; at most two new intents; at most 25 USDT per intent and 50 USDT cumulative submitted notional; reserve fee headroom within the allocation; derive quantity from current venue filters. First order is passive limit and may fill. Optional second marketable limit is allowed only after the first is fully reconciled and is bounded to at most 0.5% beyond the relevant current Testnet best quote. Never repeat orders to force a fill.
+
+Strategy run: 300 seconds active after confirmed START, separate startup/readiness deadline default 300 seconds, at most four open managed orders and eight new placement intents across restart, at most 25 USDT per order, and at most 100 USDT total strategy-managed capital/exposure with its accounting definition recorded. Persist limits/counters across restart, honor stricter risk policy, and do not raise limits or weaken admission to force a result.
+
+Credentials remain local and are never printed or requested in chat. The prompt authorizes the bounded Testnet validations when credentials and permissions are available. Production trading is not authorized.
+
+## Requirements R1–R12
+
+- **R1 — Durable intent and ownership:** persist intent, stable client-order binding, reservation/exposure, and run/account/environment scope before network I/O; prove ownership from the durable registry, not a client-ID prefix.
+- **R2 — Real executions:** authenticated typed executions reach durable runtime processing/accounting directly; never turn public aggregate trades into fill proof or discard an exchange execution because a new strategy decision is blocked.
+- **R3 — Separate identities:** deduplicate financial postings by stable exchange trade identity scoped to environment/account-generation/symbol; process order-state updates independently and idempotently; reject conflicting facts and prevent old status regression.
+- **R4 — Cumulative quantities:** account individual authenticated trades; use cumulative quantities to detect missing/inconsistent trades and retrieve missing evidence without inventing prices or fees.
+- **R5 — Partial fills and commissions:** settle each unique execution, preserve remaining commitment until terminal reconciliation, support base/quote/third-asset and zero fees, and represent partially filled/cancelled obligations correctly.
+- **R6 — Event/ack races:** correlate pre-ack executions, timeout discoveries, duplicate acknowledgements, and REST/stream overlap without duplicate orders, reservations, fills, or fees.
+- **R7 — Ambiguous submissions:** never automatically resubmit an ambiguous placement; use bounded authenticated reconciliation, keep OUTCOME_UNKNOWN/UNRESOLVED explicit, and prohibit a replacement while unresolved.
+- **R8 — STOP/cancel:** immediately block new exposure, keep reconciliation/accounting available, narrowly cancel only proven bot-owned orders without clearing the placement interlock, and reconcile cancellation/fill races.
+- **R9 — Recovery:** restore durable state; reconcile open/uncertain orders, missing trades, and account state; require explicit START/continuation before new exposure; close stream gaps with bounded REST overlap and never silently drop private events.
+- **R10 — Account scope:** separate whole-account balances, this grid allocation, unrelated holdings/orders, confirmed trades/fees, and external changes; never overwrite accounting to match an asynchronous snapshot.
+- **R11 — Current API and bounded I/O:** verify current official Binance Spot Testnet APIs; provide authenticated order/open-order/trade/account reads, public rules/time, correct key-compatible user-data subscription, finite deadlines, bounded safe-read retry/backoff, and no placement retry.
+- **R12 — Trust and routine work:** validate external facts at the boundary, re-evaluate dynamic authorization for new decisions, avoid Paper history reconstruction on Testnet, and measure before optimizing.
+
+## Milestones and definitions of done
+
+- **M0 — Working baseline and contract:** verified feature revision/worktree, preserved user work, correct import resolution, relevant existing adapter tests, and published normalized event contract/file ownership. Current evidence: `gridlab` import resolves to this worktree; five Ticket 27 modules pass (62 passed). Contract is still to be implemented/published.
+- **M1 — Deterministic application lifecycle:** through public runtime/application interfaces with recorded transport: durable intent → submit/ack → partial execution → duplicate → execution/cancel → reconcile → restart. Also cover pre-ack execution, ambiguous no-resubmit, late trade, fee asset, STOP/fill race, stream/REST overlap, and environment mismatch. Prove exact once accounting, reservations, STOP, restart, and no duplicate actions.
+- **M2 — Actual bounded Testnet order lifecycle:** through the application read state/rules, establish allocation, persist intent/binding, submit one actual limit order, observe identity/status, account executions, cancel remainder, and reconcile. Pass only with reconciled outcomes, no smoke-owned open order or unresolved outcome, accounting agreement, and reproducible evidence.
+- **M3 — Existing strategy on Testnet:** actual Testnet bootstrap/rolling inputs and real canonical strategy admission; demonstrate confirmed START, at least one accepted canonical strategy order, actual execution accounting if any, partial/full follow-on behavior in local tests, controlled restart/reconciliation, explicit continuation, then STOP with all strategy orders reconciled. Remain within persisted limits. Do not fabricate a regime or label a diagnostic order as strategy output.
+
+Zero-fill smoke can pass order submit/query/cancel; it does not prove fill behavior. Zero-fill strategy operation can prove integration only. If market conditions or credentials block M2/M3, finish independent local implementation and validation, report the exact blocker, and do not call the milestone a pass.
+
+## Work ownership
+
+- **Agent A — transport/exchange evidence:** `testnet.py`, `testnet_signing.py`, `testnet_transport.py`, `testnet_rules.py`, new authenticated read/stream/reconciliation transport modules and focused tests. Own protocol decoders; consume the published normalized contract. Do not edit `contracts.py`, `isolated.py`, or allocation accounting.
+- **Agent B — runtime/accounting/strategy:** sole owner of `contracts.py`, `isolated.py`, `accounting/allocation.py`, `persistence/allocation_journal.py`, shared canonical/safety changes and tests. Implement ingress, atomic partial-fill/fee accounting, Testnet-compatible canonical intents, STOP cancellation allowance, recovery, durable follow-on policy, and public-path recorded lifecycle coverage.
+- **Agent C — application/config/market bootstrap:** new Testnet config/launcher, public-data endpoint configuration as agreed, bootstrap/rolling input integration, operational reporting/instructions and focused tests. Do not edit shared runtime/canonical contracts.
+- **Controller:** settle/publish the shared contract and dependencies; integrate/review; own Git, ticket/report, focused validation and any live sequence; run an independent final review.
+
+## Test and live-run limits
+
+Use narrow tests for changed behavior and affected shared contracts; include Paper regressions when shared code changes. Do not run broad suites speculatively, parameter sweeps, Monte Carlo, throughput probes, or repeated live sequences without a concrete fix/question. M1 must pass and the controller must review execution/accounting/STOP before any order. Run at most one actual smoke sequence and one bounded strategy sequence; within a sequence use bounded reconciliation/reconnect. Do not abandon an open/uncertain order after a duration bound: disable new exposure and reconcile/cancel within policy.
+
+## Implementation, validation, and live status
+
+- **Implementation:** the transport, runtime/accounting/recovery, and application/bootstrap packets are integrated in the isolated Ticket 164 worktree. The main checkout and its unrelated user changes remain untouched.
+- **Validation:** M0 and M1 PASS. The epoch-free M2 diagnostic path now has recorded-transport coverage through the actual first-run CLI preview plus confirmed START, intent-before-dispatch, partial fill, STOP/cancel race, and final REST reconciliation. The latest affected app/runtime/transport run passed 76 tests with one strategy-only fixture deselected. See the dated M2 update and [execution report](../../../analysis-reports/testnet/ticket-164-execution-report.md) for exact evidence. The excluded strategy seed fixture independently refuses because its canonical plan exceeds its explicit quote allocation; M3 work is out of this M2 implementation.
+- **Live Testnet evidence:** the Dec 8 ETHUSDT preview expired and is not actionable. No current preview digest, START, or order exists. The user explicitly deferred rotation of the Testnet credentials previously pasted in chat and authorized this bounded Testnet task using the ignored local `.env.testnet.local`; credential rotation is not the current blocker. The prior `STALE_MARKET_EVENT` was observed in the stream-dependent strategy startup path; its root cause remains unknown and is not evidence against the REST-based M2 path. M2 remains pending its fresh read-only preview and one reconciled external order lifecycle.
+
+Keep this ticket open while required milestones remain failed, blocked, or not run. The controller alone updates this ticket and links each completed criterion to actual tests or observed evidence.
+
+## Normalized authenticated event contract
+
+This contract is the shared implementation boundary for Agents A and B. Agent B is the sole owner of its runtime types/serialization in `contracts.py`; Agent A is the sole owner of Binance payload decoding in `testnet.py` and transport. Agent C consumes the account scope/generation defined by its configuration and does not change these runtime types.
+
+1. `TestnetOrderUpdate` carries `environment="testnet"`, opaque non-secret `account_scope_id`, `generation_id`, `symbol`, `client_order_id`, `venue_order_id`, execution type, order status, original base quantity, cumulative base/quote executed quantities, exchange update time, local received time, source channel, and source-event provenance. Status-only updates never create financial postings. Apply state transitions idempotently and monotonically; old status must not regress newer state.
+2. `TestnetExecution` carries the same environment/account/generation/symbol and client/venue-order identities, the durable `managed_order_id` resolved only through the pre-existing intent registry, exchange `trade_id`, side, last executed base quantity, last executed quote quantity/price, exact commission quantity and nullable commission asset, exchange transaction time, local received time, source channel, and provenance. Use `ExactDecimal` for all financial amounts. A null commission asset is valid only for zero commission.
+3. A parsed `executionReport` yields an order update and yields a separate execution only for an actual trade with a valid non-sentinel trade ID. REST `myTrades` and stream trade facts use the same execution identity. Never interpret `tradeId=-1` or cumulative quantities as a fresh execution.
+4. Trade identity is `content_identity("binance-testnet-trade/v1", {environment, account_scope_id, generation_id, symbol, trade_id})`; source channel, receipt time, payload hash, and order status are excluded. Compare all economic facts for that identity and raise a specific conflict on disagreement. Order-update identity/ordering is separate.
+5. `TestnetAccountState` carries authenticated asset balances (free and locked as exact decimals), account scope/generation, exchange update time, local received time, source channel, and provenance. It is reconciliation evidence, never authority to overwrite the allocation journal.
+6. The durable client-order binding is resolved before any update can mutate a managed order or be cancelled. Client-ID prefix is only a discovery hint. Stream and REST observations may overlap; runtime accounting and order-state idempotence remain separate.
+7. New ingress payloads are versioned using existing schema conventions and old persisted payloads remain readable. Network I/O stays outside SQLite write transactions.
+
+## Current checkpoint
+
+- **M0:** PASS — authorized source revision/worktree, import resolution, baseline adapter tests, and event contract recorded.
+- **M1:** PASS — deterministic lifecycle behavior through runtime/application interfaces with recorded transport; exact accounting, STOP/restart, ambiguity, late fills, REST overlap, environment rejection, and independent review are covered. This is not live exchange evidence.
+- **M2:** local diagnostic architecture and recorded-transport lifecycle are implemented; the M2 external milestone is pending. The diagnostic seed has no strategy epoch and no Kline or public WebSocket dependency. The Dec 8 preview expired at `2026-12-08T21:52:59.986263Z`; no fresh plan/digest, START, or order exists. The user has deferred key rotation for this bounded Testnet task; credentials remain only in the ignored local file and are not included in evidence. See the latest dated update below.
+- **M3:** not run — the bounded strategy sequence remains separate from order smoke.
+- **M2 external blockers:** finish the current focused local validation, then obtain one fresh read-only plan preview and review its exact terms, digest, expiry, account scope, environment and current clock/readiness evidence. The old strategy-stream stale incident remains an M3 investigation with unknown root cause; do not carry closed-generation BBO evidence forward. Credential rotation is deferred under the user's latest instruction.
+- **Next:** use a fresh, unique diagnostic `order-smoke` database; do not reuse the expired strategy-run database as a diagnostic run. If the read-only preview passes and is reviewed, use the existing explicit digest-confirmation contract for at most one bounded diagnostic order, then STOP and reconcile all order/trade/account facts. Keep the 25 USDT allocation, 10 USDT grid principal, 25 USDT per-order cap, 50 USDT cumulative cap and 55 USDT managed-capital cap unchanged. The up-to-250-USDT availability does not raise Ticket 164 limits.
+
+## Progress update — 2026-12-08
+
+- **Implementation:** transport, runtime/accounting, and application/bootstrap packets are integrated. Controller fixed the reserved SELL bootstrap-backing settlement and added durable STOP for ambiguous submissions so no sibling placement can dispatch before reconciliation. Ticket 108 remains claimed and unresolved.
+- **Validation:** focused runtime (8), application (34), transport (17), adapter (28), Ticket 27 baseline (62), and shared accounting/Paper regression checks passed. `git diff --check` passed with only line-ending notices. Independent standards/spec reviews found no blocker; the standards review noted application-module size as a future maintainability consideration.
+- **Earlier checkpoint, before read-only Testnet requests:** no external calls or orders. The credential and order-smoke settings remain local/ignored with the 25 USDT initial quote allocation. M2 smoke and M3 strategy remain separate, bounded sequences; the newer evidence is recorded below.
+
+## Read-only Testnet preview update — 2026-12-08
+
+- **Requests:** authenticated read-only startup readiness and a first-run plan preview completed for ETHUSDT. An earlier BTCUSDT preview refused the canonical plan because venue quantization and fees left no positive adjacent cycle. No write/order endpoint has been called.
+- **Preview:** one passive `LIMIT_MAKER` BUY for `0.00710000 ETH` at `1398.74000000 USDT`, quote notional `9.9310540000000000 USDT`. Initial quote allocation is 25 USDT; grid principal is 10 USDT; fixed smoke limits remain 25 USDT per intent, 50 USDT cumulative, and 55 USDT managed capital including fee headroom. The user’s 250 USDT availability does not raise those ticket limits.
+- **Historical confirmation state:** persisted digest `sha256:ea6e3646e7d62dcfac0b60f9ee226199c69f0c3b955c8c10997a9ff981a9c890`; preview expired `2026-12-08T21:52:59.986263Z`. It is no longer actionable. No START was confirmed.
+- **Local evidence:** `.studio/testnet/eth-smoke-preview-10.json` and its dedicated runtime database are ignored local files; credentials and account balances are not included in this report.
+- **Fixes found during read-only admission:** unchanged unrelated wallet balances no longer block safety; repeated identical REST account polls receive fresh observation identity without changing payload identity; startup admits the latest closed REST Kline into the active generation; Kline validation binds REST and WebSocket formats to exact fields/checksum/fixed endpoint; Kline ingress freshness and persistence latency now match the canonical 75-second strategy-input bound while BBO safety remains at 5 seconds.
+- **Verification:** focused Ticket 164 application/runtime/transport and Ticket 27 adapter modules plus directly shared Paper adaptation/decision modules passed; the REST account-poll freshness test and delayed Kline-ingress test also passed. The BTC economics refusal and intermediate ETH preview/refresh attempts are preserved as ignored local state; none submitted an order.
+
+## Clock safety checkpoint — 2026-12-09
+
+- The Dec 8 ETHUSDT preview expired before the user’s Dec 9 authorization could be applied. It cannot authorize a different or newly priced plan.
+- A fresh read-only plan-preview attempt did not produce an actionable plan. Three unsigned public Binance Spot Testnet time samples showed the workstation clock ahead by `719.479 ms`, `765.075 ms`, and `761.019 ms` (request round-trip times `532.947 ms`, `444.244 ms`, and `449.643 ms`). Readiness returned `clock_observation_unhealthy` and `clock_offset_exceeds_500ms`.
+- The canonical safety gate in `gridlab/src/gridlab/canonical/safety.py` blocks placement when the absolute observed exchange clock offset exceeds 500 ms. That bound remains unchanged. This is a local-clock/readiness blocker; no order endpoint or START was called.
+- Next action: the workstation clock must be synchronized, then read-only readiness and a new preview must be run and reviewed. Keep the Ticket 164 allocation and order caps unchanged. The Dec 8 preview and all local diagnostic databases remain preserved as historical evidence.
+
+## Testnet server-time compensation update — 2026-12-09
+
+- Added `gridlab/src/gridlab/runtime/testnet_clock.py`, an isolated Binance Spot Testnet clock discipline. It samples the public Testnet `/api/v3/time` endpoint, anchors effective UTC to server time, advances using a monotonic clock, and does not change the Windows clock.
+- Testnet REST and user-stream signatures, event timestamps, startup/reopen control clocks, the active loop, and the adapter placement guard are composed with this clock. The active loop refreshes calibration and independently validates server time every 60 seconds; new placements require fresh evidence within the existing 500 ms corrected residual-plus-uncertainty bound. Cancellation continues through the adapter's separate cancel path.
+- Calibration or validation failure blocks placement and remains visible in the redacted `clock_sync` report. The module is composed only by the Binance Spot Testnet application, so Paper and live runtime composition can omit or replace it.
+- Focused local validation passed: 9 clock tests, 37 Testnet application tests, and 29 Testnet adapter tests. `git diff --check` passed with line-ending notices.
+- After local validation, fresh read-only retries passed clock calibration and REST/Kline startup. One retry failed on a stale queued depth frame (`STALE_MARKET_EVENT`); the latest reached safety evaluation and failed because current Testnet safety accounting did not match the persisted allocation and marks. Earlier sandbox attempts also hit public-stream DNS failure. No fresh preview was saved and no START/order endpoint was called. The expired run could not be refreshed because its Kline range no longer overlaps; its original database and a writable diagnostic copy remain preserved. M2 remains pending until the accounting mismatch is diagnosed and a new plan-only run produces a reviewable digest.
+
+## Independent M2 diagnostic path update — 2026-12-09
+
+- **M2/M3 boundary:** first-run `order-smoke` now uses `build_testnet_diagnostic_runtime_seed`; it does not fetch Klines, classify regimes, adapt a strategy, establish a public WebSocket generation, create a strategy epoch, or emit a canonical strategy rung. Strategy mode continues to use `build_testnet_runtime_seed` and its M3 inputs. The earlier stale market-connector incident remains an M3 investigation with exact root cause unknown.
+- **M2 readiness:** diagnostic startup requires current Testnet venue rules and trading permission, calibrated clock evidence, a fresh bounded REST book-ticker observation with request/response timestamps and provenance, and fresh authenticated account/open-order/trade reconciliation. It requires an explicit quote-only allocation within the fresh free balance and existing exposure caps; nonzero initial base and third-asset fee reserves are outside this first M2 scope.
+- **Shared durable path:** preview and START persist and validate the same exact digest-bound diagnostic plan/readiness. Placement still passes the shared plan authorization, outbox, allocation reservation, durable intent and registry binding before network I/O. Authenticated executions use the common accounting journal. STOP does not require current placement calibration: it latches the exposure interlock, queues cancellation only for registry-bound diagnostic orders, and leaves reconciliation available. A diagnostic fill cannot emit a strategy follow-on order. The optional second marketable order remains unavailable.
+- **Focused recorded-transport coverage:** `test_ticket164_diagnostic_order_preview_start_and_durable_dispatch` exercises preview, explicit START, durable reservation/binding before dispatch, stale-readiness refusal, subsequent STOP, partial fill during cancellation, and final REST order/trade/account reconciliation. `test_diagnostic_plan_preview_entrypoint_collects_readiness_before_preview` verifies the CLI preview boundary collects readiness before writing the preview. Exact latest test counts and the one unrelated M3 seed-fixture failure are recorded in the execution report.
+- **External status:** no fresh read-only preview was sent after this local work and no order was placed. The user has explicitly deferred rotation of the previously pasted Testnet credentials and authorized this bounded Testnet run with the ignored local `.env.testnet.local`; no values are copied to reports. M2 is not passed until a fresh preview is reviewed and one actual application-submitted Testnet order reaches a reconciled outcome with no bot-owned open order or unexplained accounting difference.
+
+## Controller review and final pre-preview validation — 2026-12-09
+
+- **Review fixes:** exact authorization expiry is now exclusive; readiness/active-duration checks fail at their exact expiry boundary. Diagnostic lifecycle coverage now asserts exact allocated base/quote balances, fee, terminal reservation release, and recovery after an authenticated overlap. The application path test exercises first-run `plan-preview`, diagnostic session reopen through `_open_existing_testnet_application_session`, refreshed readiness, digest-confirmed CLI `start`, durable reservation before adapter I/O, and accepted plus ambiguous submissions with no second placement. It fails if diagnostic reopen requests the strategy public WebSocket.
+- **Focused final validation before external preview:** the current worktree passed **276 tests** with **1 M3 strategy-seed fixture deselected**. Exact command and environment are recorded in Section R of the execution report. Clock, Ticket 27 adapter, Ticket 108 Paper/accounting, and Ticket 164 application/runtime/transport modules were included. This is local recorded-input evidence only.
+- **Preflight:** the effective configuration is Testnet `order-smoke`, ETHUSDT, fresh `.studio/testnet/m2-diagnostic-20261209.sqlite3`, 25 USDT allocation, 10 USDT principal, 25 USDT per order, 50 USDT cumulative notional, 55 USDT managed-capital cap, and 5 USDT fee headroom. The local credential provider loaded a redacted Testnet credential object. No Binance request was made by preflight.
+- **Next:** review/commit the implementation, then produce a fresh read-only preview for this unique diagnostic run. Place at most one bounded order only if the preview passes and all terms remain within the existing limits. Credential rotation remains deferred as directed. The current source remains based on `8f63c6a`; no current preview, order, open-order reconciliation, or external M2 PASS exists.
