@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
+import sqlite3
 
 import _ticket22_fixtures as f
 import pytest
@@ -31,6 +32,8 @@ from gridlab.runtime.contracts import (
     TestnetDiagnosticQuoteEvidenceV1,
     TestnetDiagnosticReadinessV1,
     TestnetExecution,
+    TestnetFillConsequenceDisposition as FillConsequenceDisposition,
+    TestnetFillConsequenceResolutionV1 as FillConsequenceResolutionV1,
     TestnetFeeReserveV1,
     TestnetLossValuationV1,
     TestnetOrderUpdate,
@@ -62,6 +65,32 @@ def exact(value: str, kind: str = "native_asset_quantity") -> ExactDecimal:
 
 def digest(value: str) -> str:
     return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("disposition", "retryable"),
+    (
+        (FillConsequenceDisposition.DEFERRED, True),
+        (FillConsequenceDisposition.REFUSED, False),
+        (FillConsequenceDisposition.NOT_ELIGIBLE, False),
+    ),
+)
+def test_ticket164_blocked_fill_consequence_requires_durable_reason(
+    disposition: FillConsequenceDisposition,
+    retryable: bool,
+) -> None:
+    with pytest.raises(ValueError, match="requires a durable reason"):
+        FillConsequenceResolutionV1(
+            schema_version="testnet-fill-consequence-resolution/v1",
+            managed_order_id=digest("managed-order"),
+            source_execution_identity=None,
+            disposition=disposition,
+            reason=None,
+            intent=None,
+            attempt_count=0,
+            retryable=retryable,
+            evaluated_at=DomainTime(f.BOUNDARY),
+        )
 
 
 def _fresh_safety(evaluation, at: DomainTime, *, venue_evidence_id: str | None = None):
@@ -465,6 +494,8 @@ def _started_testnet_strategy_runtime(
     dispatch: bool = True,
     account_quote_balance: str = "50",
     unallocated_base_balance: str = "0",
+    rung_count: int = 2,
+    confirmation_safety_advance_ms: int = 0,
 ):
     boundary = DomainTime(datetime.now(timezone.utc))
     policy, observation, klines = _short_testnet_adaptation_inputs(boundary)
@@ -472,7 +503,7 @@ def _started_testnet_strategy_runtime(
         boundary,
         adaptation_policy=policy,
         observation=observation,
-        rung_count=2,
+        rung_count=rung_count,
     )
     previewed_at = DomainTime(boundary.value + timedelta(milliseconds=30))
     seed_safety = replace(
@@ -617,7 +648,14 @@ def _started_testnet_strategy_runtime(
         preview_digest=preview.preview_digest,
         operator_id=f"ticket164-fill-reaction-{case}",
         committed_at=DomainTime(previewed_at.value + timedelta(milliseconds=5)),
-        safety_evaluation=seed_safety,
+        safety_evaluation=_fresh_safety(
+            seed_safety,
+            DomainTime(
+                seed_safety.decision_time.value
+                + timedelta(milliseconds=confirmation_safety_advance_ms)
+            ),
+            venue_evidence_id=seed.venue_rules.evidence_id,
+        ),
     )
     runtime.process_next(committed_at=DomainTime(previewed_at.value + timedelta(milliseconds=6)))
     adapter = adapter or _RecordedTestnetAdapter()
@@ -649,6 +687,37 @@ def _started_testnet_strategy_runtime(
     else:
         placed = intents[0]
     return runtime, seed, context, generation, seed_safety, placed, adapter, previewed_at
+
+
+def test_ticket164_initial_plan_admission_keeps_reviewed_intents_after_safety_refresh(
+    tmp_path,
+) -> None:
+    from gridlab.runtime.isolated import _decode_intent
+
+    runtime, _seed_value, _context, _generation, seed_safety, _placed, _adapter, _at = (
+        _started_testnet_strategy_runtime(
+            tmp_path,
+            case="initial-plan-safety-refresh",
+            dispatch=False,
+            confirmation_safety_advance_ms=1,
+        )
+    )
+    refreshed_safety = _fresh_safety(
+        seed_safety,
+        DomainTime(seed_safety.decision_time.value + timedelta(milliseconds=1)),
+    )
+    assert refreshed_safety.fingerprint != seed_safety.fingerprint
+    with runtime._connect() as connection:
+        row = connection.execute(
+            "SELECT intents_json FROM runtime_testnet_plan_state WHERE singleton = 1"
+        ).fetchone()
+        assert row is not None
+        reviewed_payload = json.loads(str(row[0]))
+    reviewed_intents = tuple(_decode_intent(item) for item in reviewed_payload["intents"])
+    admitted_intents = tuple(state.intent for state in runtime.command_states())
+    assert admitted_intents == reviewed_intents
+    assert runtime.testnet_budget_snapshot().placement_intents == 0
+    assert runtime.testnet_budget_snapshot().stop_reason is None
 
 
 def test_ticket164_fresh_account_snapshot_uses_receipt_time_for_ingress_freshness(
@@ -837,6 +906,7 @@ def test_ticket164_rest_bootstrap_kline_is_admitted_to_testnet_runtime(tmp_path)
 
 
 def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_orders(tmp_path) -> None:
+    database_path = tmp_path / "ticket164-fill-reaction-paired-cycle.db"
     (
         runtime,
         seed,
@@ -873,7 +943,7 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         kind="native_asset_quantity",
     )
     filled_account_base = ExactDecimal.parse(
-        format(starting_base.decimal + original.decimal, "f"),
+        format(starting_base.decimal + original.decimal - Decimal("0.00002"), "f"),
         kind="native_asset_quantity",
     )
     partial_quote = ExactDecimal.parse(
@@ -1036,8 +1106,8 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         base_quantity=remaining_base,
         quote_quantity=remaining_quote,
         price=price,
-        commission_quantity=exact("0"),
-        commission_asset=None,
+        commission_quantity=exact("0.00002"),
+        commission_asset="BTC",
         event_time=full_event_time,
         channel="user-data-stream",
     )
@@ -1050,7 +1120,7 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         committed_at=DomainTime(full_execution.received_time.value + timedelta(milliseconds=1))
     )
     full_snapshot_at = DomainTime(full_execution.received_time.value + timedelta(milliseconds=3))
-    account_state(
+    full_account_snapshot = account_state(
         at=full_snapshot_at,
             base_free=filled_account_base,
         quote_free=ExactDecimal.parse(
@@ -1075,15 +1145,79 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         DomainTime(full_snapshot_at.value + timedelta(milliseconds=2)),
         venue_evidence_id=seed.venue_rules.evidence_id,
     )
-    paired_sell = runtime.admit_testnet_fill_reaction(
-        source_execution_identity=full_execution.execution_identity,
+    pending_snapshot_at = DomainTime(full_safety.decision_time.value + timedelta(milliseconds=1))
+    pending_account_snapshot = replace(
+        full_account_snapshot,
+        exchange_update_time=DomainTime(pending_snapshot_at.value - timedelta(milliseconds=1)),
+        received_time=pending_snapshot_at,
+        source_event_identity="ticket164:paired-cycle:account-pending-overlap",
+        source_payload_sha256=digest("ticket164:paired-cycle:account-pending-overlap"),
+    )
+    runtime.admit_testnet_observation(
+        account_state=pending_account_snapshot,
+        admitted_at=pending_snapshot_at,
+    )
+    pending_resolution = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=order_id,
+        safety_evaluation=full_safety,
+        committed_at=DomainTime(pending_snapshot_at.value + timedelta(milliseconds=1)),
+    )
+    assert pending_resolution.disposition.value == "DEFERRED"
+    assert pending_resolution.reason is not None
+    assert "pending Testnet ingress" in pending_resolution.reason
+    assert pending_resolution.retryable is True
+    assert runtime.testnet_budget_snapshot().placement_intents == 1
+    runtime.process_next(
+        committed_at=DomainTime(pending_snapshot_at.value + timedelta(milliseconds=2))
+    )
+    full_safety = _fresh_safety(
+        seed_safety,
+        DomainTime(pending_snapshot_at.value + timedelta(milliseconds=3)),
+        venue_evidence_id=seed.venue_rules.evidence_id,
+    )
+    deferred = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=order_id,
+        safety_evaluation=None,
+        committed_at=full_safety.decision_time,
+    )
+    assert deferred.disposition.value == "DEFERRED"
+    assert deferred.reason == "current_safety_evidence_unavailable"
+    assert deferred.retryable is True
+    deferred_candidates = runtime.testnet_fill_consequence_candidates()
+    assert len(deferred_candidates) == 1
+    assert deferred_candidates[0].managed_order_id == order_id
+    assert deferred_candidates[0].source_execution_identity == full_execution.execution_identity
+    assert runtime.testnet_budget_snapshot().placement_intents == 1
+
+    admitted = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=order_id,
         safety_evaluation=full_safety,
         committed_at=full_safety.decision_time,
     )
+    assert admitted.disposition.value == "ADMITTED"
+    assert admitted.intent is not None
+    assert admitted.command_id == admitted.intent.command_id
+    assert admitted.source_execution_identity == full_execution.execution_identity
+    duplicate_admission = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=order_id,
+        safety_evaluation=full_safety,
+        committed_at=full_safety.decision_time,
+    )
+    assert duplicate_admission.identity == admitted.identity
+    paired_sell = admitted.intent
     assert paired_sell.exact_order_intent is not None
     assert paired_sell.exact_order_intent.role == "paired_sell"
     assert paired_sell.side == "SELL"
     assert paired_sell.exact_order_intent.origin_order_id == order_id
+    filled_order = next(
+        order for order in runtime.allocation_projection().managed_orders
+        if order.order_id == order_id
+    )
+    assert paired_sell.quantity is not None
+    assert paired_sell.quantity.decimal == filled_order.cumulative_net_base_quantity
+    assert paired_sell.quantity.decimal == original.decimal - Decimal("0.00002")
+    assert paired_sell.quantity.decimal != remaining_base.decimal
+    assert runtime.allocation_projection().fee_paid("BTC") == Decimal("0.00002")
     existing_sell_orders = tuple(
         order
         for order in runtime.allocation_projection().managed_orders
@@ -1107,9 +1241,42 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         runtime.testnet_plan_authorization,
         runtime.command_states(),
     )
+    budget_before_restart = runtime.testnet_budget_snapshot()
+    restart_at = DomainTime(full_safety.decision_time.value + timedelta(seconds=1))
+    rest_overlap = replace(
+        full_execution,
+        client_order_id=None,
+        received_time=restart_at,
+        source_channel="myTrades-rest",
+        source_event_identity="myTrades:2002:fill-consequence-restart",
+        source_payload_sha256=digest("myTrades:2002:fill-consequence-restart"),
+    )
+    restart_database_path = tmp_path / "ticket164-fill-reaction-paired-cycle-restart.db"
+    with sqlite3.connect(database_path) as source_connection:
+        with sqlite3.connect(restart_database_path) as restart_connection:
+            source_connection.backup(restart_connection)
+    restarted = SQLiteModeIsolatedRuntime.reopen_testnet(
+        restart_database_path,
+        ingress_policy=f.ingress_policy(max_freshness=timedelta(minutes=5)),
+        account_marker=runtime.latest_testnet_account_marker,
+        credential=_credential(),
+        observed_at=restart_at,
+        authenticated_observations=(rest_overlap, full_account_snapshot),
+        recovered_at=restart_at,
+    )
+    assert restarted.testnet_budget_snapshot().active_since == budget_before_restart.active_since
+    assert restarted.testnet_budget_snapshot().placement_intents == budget_before_restart.placement_intents
+    assert restarted.testnet_fill_consequence_candidates() == ()
+    assert restarted.resolve_testnet_fill_consequence(
+        managed_order_id=order_id,
+        safety_evaluation=None,
+        committed_at=restart_at,
+    ).identity == admitted.identity
+    assert restarted.dispatch_next(_adapter, dispatched_at=restart_at) is None
+
     paired_ack = runtime.dispatch_next(
         _adapter,
-        dispatched_at=DomainTime(full_safety.decision_time.value + timedelta(milliseconds=2)),
+        dispatched_at=DomainTime(restart_at.value + timedelta(milliseconds=1)),
     )
     assert paired_ack is not None, runtime.testnet_budget_snapshot().stop_reason
     assert _adapter.follow_on_authorizations[-1] is not None
@@ -1222,17 +1389,20 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         DomainTime(sell_snapshot_at.value + timedelta(milliseconds=2)),
         venue_evidence_id=seed.venue_rules.evidence_id,
     )
-    replacement_buy = runtime.admit_testnet_fill_reaction(
-        source_execution_identity=sell_execution.execution_identity,
+    runtime._latch_testnet_stop("operator_stop")
+    refused = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=paired_sell.managed_order_id,
         safety_evaluation=sell_safety,
         committed_at=sell_safety.decision_time,
     )
-    assert replacement_buy.exact_order_intent is not None
-    assert replacement_buy.exact_order_intent.role == "replacement_buy"
-    assert replacement_buy.side == "BUY"
-    assert replacement_buy.exact_order_intent.cycle_id is not None
-    runtime.process_next(committed_at=DomainTime(sell_safety.decision_time.value + timedelta(milliseconds=1)))
-    assert replacement_buy in tuple(state.intent for state in runtime.command_states())
+    assert refused.disposition.value == "REFUSED"
+    assert refused.retryable is False
+    assert refused.reason == "Testnet fill reaction requires an operating, non-stopped run"
+    assert any(fill.fill_id == sell_execution.execution_identity for fill in runtime.allocation_projection().fills)
+    assert not any(
+        state.intent.side == "BUY" and state.intent.managed_order_id != placed.managed_order_id
+        for state in runtime.command_states()
+    )
 
 
 def _admit_testnet_bbo(
@@ -1733,6 +1903,21 @@ def test_ticket164_authenticated_partial_fills_are_atomic_exact_and_idempotent(t
     assert terminal_projection.fee_paid("USDT") == Decimal("0.02")
     assert terminal_projection.fee_paid("BNB") == Decimal("0.00001")
     assert not runtime.testnet_order_reconciliation_required(client_order_id)
+    cancellation_candidates = runtime.testnet_fill_consequence_candidates()
+    assert len(cancellation_candidates) == 1
+    assert cancellation_candidates[0].managed_order_id == command.managed_order_id
+    assert cancellation_candidates[0].terminal_order_state == "CANCELLED"
+    cancelled_partial_resolution = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=command.managed_order_id,
+        safety_evaluation=None,
+        committed_at=DomainTime(canceled.received_time.value + timedelta(milliseconds=1)),
+    )
+    assert cancelled_partial_resolution.disposition.value == "REFUSED"
+    assert cancelled_partial_resolution.reason == "terminal_order_cancelled_with_partial_fills"
+    assert cancelled_partial_resolution.retryable is False
+    assert runtime.testnet_budget_snapshot().stop_reason is not None
+    assert runtime.testnet_fill_consequence_candidates() == ()
+    assert len(runtime.command_states()) == 1
 
     # A later full account snapshot reconciles exact execution-derived balances.
     full_snapshot = replace(
@@ -3045,3 +3230,975 @@ def test_ticket164_high_water_evidence_accepts_only_reconciled_generation_overla
     )
     assert chained.safety_inputs_ready, chained.reason
     assert chained.high_water_mark_evidence_complete
+
+
+def test_ticket164_strategy_restart_continues_with_reconciled_open_order(tmp_path) -> None:
+    from gridlab.runtime.testnet import (
+        decode_testnet_account_state,
+        testnet_account_marker_from_rest_snapshot,
+    )
+    from gridlab.runtime.testnet_application import (
+        TestnetApplicationConfig,
+        TestnetApplicationControl,
+    )
+
+    runtime, seed, context, _generation, seed_safety, placed, adapter, _previewed_at = (
+        _started_testnet_strategy_runtime(tmp_path, case="restart-open-order")
+    )
+    assert runtime.testnet_budget_snapshot().open_managed_orders == 1
+    binding = runtime.testnet_order_binding(managed_client_order_id(placed))
+    assert binding.venue_order_id is not None
+    preview = runtime.testnet_plan_preview
+    budget_before = runtime.testnet_budget_snapshot()
+    command_ids_before = tuple(state.intent.command_id for state in runtime.command_states())
+
+    rest_at = DomainTime(datetime.now(timezone.utc) + timedelta(milliseconds=10))
+    open_update = _new_update(
+        seed=seed,
+        generation_id=context.generation_id,
+        account_scope_id=context.account_scope_id,
+        client_order_id=managed_client_order_id(placed),
+        venue_order_id=binding.venue_order_id,
+        original=ExactDecimal.parse(
+            format(placed.quantity.decimal, "f"), kind="native_asset_quantity"
+        ),
+        status="NEW",
+        cumulative_base=exact("0"),
+        cumulative_quote=exact("0"),
+        event_time=DomainTime(rest_at.value - timedelta(milliseconds=10)),
+        source_key="ticket164:restart-open-order:rest-order",
+    )
+    open_update = replace(
+        open_update,
+        source_channel="open-orders-rest",
+        source_event_identity="openOrders:101:restart-open-order",
+        source_payload_sha256=digest("openOrders:101:restart-open-order"),
+    )
+    allocation = runtime.allocation_projection()
+    quote_free = sum(
+        balance.quantity
+        for balance in allocation.balances
+        if balance.native_asset == context.quote_asset
+        and balance.account in {Account.AVAILABLE, Account.INVENTORY, Account.RETAINED}
+    )
+    quote_locked = sum(
+        balance.quantity
+        for balance in allocation.balances
+        if balance.native_asset == context.quote_asset and balance.account is Account.RESERVED
+    )
+    base_free = sum(
+        balance.quantity
+        for balance in allocation.balances
+        if balance.native_asset == context.base_asset
+        and balance.account in {Account.AVAILABLE, Account.INVENTORY, Account.RETAINED}
+    )
+    account_payload = {
+        "accountType": "SPOT",
+        "updateTime": int(rest_at.value.timestamp() * 1000),
+        "balances": [
+            {"asset": context.base_asset, "free": format(base_free, "f"), "locked": "0"},
+            {
+                "asset": context.quote_asset,
+                "free": format(quote_free, "f"),
+                "locked": format(quote_locked, "f"),
+            },
+            {"asset": "BNB", "free": "10", "locked": "0"},
+        ],
+    }
+    account_raw = json.dumps(account_payload, separators=(",", ":"))
+    account_state = decode_testnet_account_state(
+        account_payload,
+        account_scope_id=context.account_scope_id,
+        generation_id=context.generation_id,
+        received_at=rest_at,
+        source_channel="account-rest",
+        source_payload=account_raw,
+    )
+    account_marker = testnet_account_marker_from_rest_snapshot(
+        account_payload,
+        (open_update,),
+    )
+    restart_database = tmp_path / "ticket164-restart-open-order.db"
+    with sqlite3.connect(runtime._path) as source_connection:
+        with sqlite3.connect(restart_database) as restart_connection:
+            source_connection.backup(restart_connection)
+    restarted = SQLiteModeIsolatedRuntime.reopen_testnet(
+        restart_database,
+        ingress_policy=f.ingress_policy(max_freshness=timedelta(minutes=5)),
+        account_marker=account_marker,
+        credential=_credential(),
+        observed_at=rest_at,
+        authenticated_observations=(open_update, account_state),
+        recovered_at=rest_at,
+    )
+    assert restarted.testnet_budget_snapshot().active_since == budget_before.active_since
+    assert restarted.testnet_budget_snapshot().placement_intents == budget_before.placement_intents
+    assert restarted.testnet_budget_snapshot().open_managed_orders == 1
+    assert tuple(state.intent.command_id for state in restarted.command_states()) == command_ids_before
+
+    continued_at = DomainTime(rest_at.value + timedelta(milliseconds=5))
+    report = TestnetApplicationControl(
+        config=TestnetApplicationConfig(database_path=restart_database),
+        clock=lambda: continued_at,
+    ).invoke(
+        restarted,
+        action="restart",
+        operator_id="ticket164-restart-open-order",
+        confirmed=True,
+        confirmed_plan_digest=preview.preview_digest,
+        safety_evaluation_factory=lambda at: _fresh_safety(
+            seed_safety,
+            at,
+            venue_evidence_id=seed.venue_rules.evidence_id,
+        ),
+    )
+    assert report["restart_recovered"] is True
+    assert restarted.testnet_budget_snapshot().active_since == budget_before.active_since
+    assert restarted.testnet_budget_snapshot().placement_intents == budget_before.placement_intents
+    assert restarted.testnet_budget_snapshot().open_managed_orders == 1
+    assert tuple(state.intent.command_id for state in restarted.command_states()) == command_ids_before
+    assert adapter.calls == 1
+
+
+def test_ticket164_restart_rebinds_pending_consequence_with_reconciled_open_order(
+    tmp_path,
+) -> None:
+    from gridlab.runtime.testnet import (
+        decode_testnet_account_state,
+        testnet_account_marker_from_rest_snapshot,
+    )
+    from gridlab.runtime.testnet_application import (
+        TestnetApplicationConfig,
+        TestnetApplicationControl,
+    )
+
+    runtime, seed, context, generation, seed_safety, source_order, adapter, _previewed_at = (
+        _started_testnet_strategy_runtime(
+            tmp_path,
+            case="restart-pending-consequence",
+            rung_count=4,
+        )
+    )
+    initial_intents = tuple(state.intent for state in runtime.command_states())
+    assert len(initial_intents) >= 2
+    assert source_order.side == "BUY"
+
+    def account_payload(at: DomainTime) -> dict[str, object]:
+        projection = runtime.allocation_projection()
+
+        def amounts(asset: str) -> tuple[Decimal, Decimal]:
+            free = sum(
+                balance.quantity
+                for balance in projection.balances
+                if balance.native_asset == asset
+                and balance.account in {Account.AVAILABLE, Account.INVENTORY, Account.RETAINED}
+            )
+            locked = sum(
+                balance.quantity
+                for balance in projection.balances
+                if balance.native_asset == asset and balance.account is Account.RESERVED
+            )
+            return free, locked
+
+        base_free, base_locked = amounts(context.base_asset)
+        quote_free, quote_locked = amounts(context.quote_asset)
+        return {
+            "accountType": "SPOT",
+            "updateTime": int(at.value.timestamp() * 1000),
+            "balances": [
+                {
+                    "asset": context.base_asset,
+                    "free": format(base_free, "f"),
+                    "locked": format(base_locked, "f"),
+                },
+                {
+                    "asset": context.quote_asset,
+                    "free": format(quote_free, "f"),
+                    "locked": format(quote_locked, "f"),
+                },
+                {"asset": "BNB", "free": "10", "locked": "0"},
+            ],
+        }
+
+    refreshed_account_at = DomainTime(datetime.now(timezone.utc) + timedelta(milliseconds=10))
+    refreshed_account_payload = account_payload(refreshed_account_at)
+    refreshed_account = decode_testnet_account_state(
+        refreshed_account_payload,
+        account_scope_id=context.account_scope_id,
+        generation_id=context.generation_id,
+        received_at=refreshed_account_at,
+        source_channel="account-rest",
+        source_payload=json.dumps(refreshed_account_payload, separators=(",", ":")),
+    )
+    runtime.admit_testnet_observation(
+        account_state=refreshed_account,
+        admitted_at=refreshed_account_at,
+    )
+    runtime.process_next(
+        committed_at=DomainTime(refreshed_account_at.value + timedelta(milliseconds=1))
+    )
+    assert runtime.testnet_budget_snapshot().stop_reason is None
+
+    # Persist a venue binding for every initially authorized strategy order so
+    # continuation can retain one unrelated reconciled/open strategy order.
+    dispatch_at = DomainTime(datetime.now(timezone.utc) + timedelta(milliseconds=10))
+    initial_command_ids = {intent.command_id for intent in initial_intents}
+    while True:
+        acknowledgement = runtime.dispatch_next(adapter, dispatched_at=dispatch_at)
+        if acknowledgement is None:
+            break
+        assert acknowledgement.command_observation is not None
+        assert acknowledgement.command_observation.command_id in initial_command_ids
+        runtime.admit_transport_observation(
+            acknowledgement,
+            committed_at=DomainTime(dispatch_at.value + timedelta(milliseconds=1)),
+        )
+        runtime.process_next(
+            committed_at=DomainTime(dispatch_at.value + timedelta(milliseconds=2))
+        )
+        dispatch_at = DomainTime(dispatch_at.value + timedelta(milliseconds=3))
+    assert runtime.testnet_budget_snapshot().open_managed_orders == len(initial_intents)
+
+    source_binding = runtime.testnet_order_binding(managed_client_order_id(source_order))
+    assert source_binding.venue_order_id is not None
+    original = source_order.quantity
+    price = source_order.price
+    assert original is not None and price is not None
+    original_native = ExactDecimal.parse(
+        format(original.decimal, "f"), kind="native_asset_quantity"
+    )
+    quote_quantity = ExactDecimal.parse(
+        format(original.decimal * price.decimal, "f"), kind="native_asset_quantity"
+    )
+    fill_at = DomainTime(dispatch_at.value + timedelta(milliseconds=5))
+    source_update = _new_update(
+        seed=seed,
+        generation_id=context.generation_id,
+        account_scope_id=context.account_scope_id,
+        client_order_id=managed_client_order_id(source_order),
+        venue_order_id=source_binding.venue_order_id,
+        original=original_native,
+        status="FILLED",
+        cumulative_base=original_native,
+        cumulative_quote=quote_quantity,
+        event_time=fill_at,
+        source_key="ticket164:restart-pending-consequence:source-filled",
+    )
+    source_execution = _new_execution(
+        seed=seed,
+        generation_id=context.generation_id,
+        account_scope_id=context.account_scope_id,
+        trade_id=2601,
+        client_order_id=managed_client_order_id(source_order),
+        venue_order_id=source_binding.venue_order_id,
+        base_quantity=original_native,
+        quote_quantity=quote_quantity,
+        price=price,
+        commission_quantity=exact("0"),
+        commission_asset=None,
+        event_time=fill_at,
+        channel="user-data-stream",
+    )
+    source_receipt = runtime.admit_testnet_observation(
+        order_update=source_update,
+        execution=source_execution,
+        admitted_at=source_execution.received_time,
+    )
+    assert source_receipt.admitted, source_receipt.backpressure
+    runtime.process_next(
+        committed_at=DomainTime(source_execution.received_time.value + timedelta(milliseconds=1))
+    )
+    pending_commit_at = DomainTime(source_execution.received_time.value + timedelta(milliseconds=2))
+    while runtime.pending_ingress():
+        runtime.process_next(committed_at=pending_commit_at)
+        pending_commit_at = DomainTime(pending_commit_at.value + timedelta(milliseconds=1))
+    source_allocation_order = next(
+        order
+        for order in runtime.allocation_projection().managed_orders
+        if order.order_id == source_order.managed_order_id
+    )
+    source_fills = tuple(
+        fill
+        for fill in runtime.allocation_projection().fills
+        if fill.order_id == source_order.managed_order_id
+    )
+    with runtime._connect() as connection:
+        source_order_state = connection.execute(
+            "SELECT order_status, reconciliation_required "
+            "FROM runtime_testnet_order_bindings WHERE managed_order_id = ?",
+            (source_order.managed_order_id,),
+        ).fetchone()
+        prior_resolution = connection.execute(
+            "SELECT disposition FROM runtime_testnet_fill_consequences "
+            "WHERE managed_order_id = ?",
+            (source_order.managed_order_id,),
+        ).fetchone()
+    assert source_allocation_order.state.value == "FILLED", (
+        source_receipt,
+        source_order_state,
+        source_allocation_order,
+        source_fills,
+        runtime.pending_ingress(),
+    )
+    assert source_fills
+    assert source_order_state == ("FILLED", 0)
+    assert prior_resolution is None or prior_resolution[0] == "DEFERRED"
+    assert any(
+        item.managed_order_id == source_order.managed_order_id
+        for item in runtime.testnet_fill_consequence_candidates()
+    ), (
+        source_allocation_order,
+        source_order_state,
+        source_fills,
+        prior_resolution,
+        runtime.pending_ingress(),
+    )
+    _admit_testnet_bbo(
+        runtime,
+        generation,
+        price="100",
+        sequence=2,
+        at=DomainTime(pending_commit_at.value + timedelta(milliseconds=2)),
+    )
+
+    account_at = DomainTime(pending_commit_at.value + timedelta(milliseconds=10))
+    first_account_payload = account_payload(account_at)
+    first_account_raw = json.dumps(first_account_payload, separators=(",", ":"))
+    first_account = decode_testnet_account_state(
+        first_account_payload,
+        account_scope_id=context.account_scope_id,
+        generation_id=context.generation_id,
+        received_at=account_at,
+        source_channel="account-rest",
+        source_payload=first_account_raw,
+    )
+    runtime.admit_testnet_observation(account_state=first_account, admitted_at=account_at)
+    runtime.process_next(committed_at=DomainTime(account_at.value + timedelta(milliseconds=1)))
+    safety_at = DomainTime(account_at.value + timedelta(milliseconds=2))
+    safety_snapshot = runtime.testnet_safety_accounting_snapshot(at=safety_at)
+    assert safety_snapshot.safety_inputs_ready, safety_snapshot.reason
+    safety = _fresh_safety(
+        seed_safety,
+        safety_at,
+        venue_evidence_id=seed.venue_rules.evidence_id,
+    )
+    resolution = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=source_order.managed_order_id,
+        safety_evaluation=safety,
+        committed_at=safety_at,
+    )
+    assert resolution.disposition.value == "ADMITTED"
+    assert resolution.intent is not None
+    consequence = resolution.intent
+    runtime.process_next(committed_at=DomainTime(safety_at.value + timedelta(milliseconds=1)))
+    with runtime._connect() as connection:
+        pending = connection.execute(
+            "SELECT o.lifecycle, a.authorization_id FROM runtime_outbox AS o "
+            "JOIN runtime_testnet_consequence_authorizations AS a USING (command_id) "
+            "WHERE o.command_id = ?",
+            (consequence.command_id,),
+        ).fetchone()
+        assert pending is not None and pending[0] == "DISPATCH_READY"
+        assert connection.execute(
+            "SELECT 1 FROM runtime_testnet_order_bindings WHERE managed_order_id = ?",
+            (consequence.managed_order_id,),
+        ).fetchone() is None
+    preview = runtime.testnet_plan_preview
+    budget_before_restart = runtime.testnet_budget_snapshot()
+
+    rest_at = DomainTime(safety_at.value + timedelta(seconds=1))
+    open_orders = tuple(
+        intent for intent in initial_intents if intent.managed_order_id != source_order.managed_order_id
+    )
+    assert open_orders
+    open_updates = []
+    for index, intent in enumerate(open_orders, start=1):
+        binding = runtime.testnet_order_binding(managed_client_order_id(intent))
+        assert binding.venue_order_id is not None
+        update = _new_update(
+            seed=seed,
+            generation_id=context.generation_id,
+            account_scope_id=context.account_scope_id,
+            client_order_id=managed_client_order_id(intent),
+            venue_order_id=binding.venue_order_id,
+            original=ExactDecimal.parse(
+                format(intent.quantity.decimal, "f"), kind="native_asset_quantity"
+            ),
+            status="NEW",
+            cumulative_base=exact("0"),
+            cumulative_quote=exact("0"),
+            event_time=DomainTime(rest_at.value - timedelta(milliseconds=50 + index)),
+            source_key=f"ticket164:restart-pending-consequence:open-order:{index}",
+        )
+        open_updates.append(
+            replace(
+                update,
+                source_channel="open-orders-rest",
+                source_event_identity=f"openOrders:{binding.venue_order_id}:restart-pending-consequence",
+                source_payload_sha256=digest(
+                    f"openOrders:{binding.venue_order_id}:restart-pending-consequence"
+                ),
+            )
+        )
+    rest_account_payload = account_payload(rest_at)
+    rest_account_raw = json.dumps(rest_account_payload, separators=(",", ":"))
+    rest_account = decode_testnet_account_state(
+        rest_account_payload,
+        account_scope_id=context.account_scope_id,
+        generation_id=context.generation_id,
+        received_at=rest_at,
+        source_channel="account-rest",
+        source_payload=rest_account_raw,
+    )
+    account_marker = testnet_account_marker_from_rest_snapshot(rest_account_payload, open_updates)
+    overlap = replace(
+        source_execution,
+        client_order_id=None,
+        received_time=DomainTime(rest_at.value - timedelta(milliseconds=1)),
+        source_channel="myTrades-rest",
+        source_event_identity="myTrades:2601:restart-pending-consequence",
+        source_payload_sha256=digest("myTrades:2601:restart-pending-consequence"),
+    )
+    restart_database = tmp_path / "ticket164-restart-pending-consequence.db"
+    with sqlite3.connect(runtime._path) as source_connection:
+        with sqlite3.connect(restart_database) as restart_connection:
+            source_connection.backup(restart_connection)
+    restarted = SQLiteModeIsolatedRuntime.reopen_testnet(
+        restart_database,
+        ingress_policy=f.ingress_policy(max_freshness=timedelta(minutes=5)),
+        account_marker=account_marker,
+        credential=_credential(),
+        observed_at=rest_at,
+        authenticated_observations=(overlap, *open_updates, rest_account),
+        recovered_at=rest_at,
+    )
+    assert restarted.testnet_budget_snapshot().placement_intents == budget_before_restart.placement_intents
+    assert restarted.testnet_budget_snapshot().open_managed_orders == len(open_orders)
+
+    continued_at = DomainTime(rest_at.value + timedelta(milliseconds=5))
+    report = TestnetApplicationControl(
+        config=TestnetApplicationConfig(database_path=restart_database),
+        clock=lambda: continued_at,
+    ).invoke(
+        restarted,
+        action="restart",
+        operator_id="ticket164-restart-pending-consequence",
+        confirmed=True,
+        confirmed_plan_digest=preview.preview_digest,
+        safety_evaluation_factory=lambda at: _fresh_safety(
+            seed_safety,
+            at,
+            venue_evidence_id=seed.venue_rules.evidence_id,
+        ),
+    )
+    assert report["restart_recovered"] is True
+    assert restarted.testnet_budget_snapshot().placement_intents == budget_before_restart.placement_intents
+
+    calls_before_dispatch = adapter.calls
+    acknowledgement = restarted.dispatch_next(
+        adapter,
+        dispatched_at=DomainTime(continued_at.value + timedelta(milliseconds=1)),
+    )
+    assert acknowledgement is not None, restarted.testnet_budget_snapshot().stop_reason
+    assert acknowledgement.command_observation is not None
+    assert acknowledgement.command_observation.command_id == consequence.command_id
+    assert adapter.calls == calls_before_dispatch + 1
+    assert adapter.follow_on_authorizations[-1] is not None
+    assert (
+        adapter.follow_on_authorizations[-1].original_authorization_id
+        == restarted.testnet_plan_authorization.authorization_id
+    )
+    restarted.admit_transport_observation(
+        acknowledgement,
+        committed_at=DomainTime(acknowledgement.event.received_time.value + timedelta(milliseconds=1)),
+    )
+    restarted.process_next(
+        committed_at=DomainTime(acknowledgement.event.received_time.value + timedelta(milliseconds=2))
+    )
+    assert restarted.dispatch_next(
+        adapter,
+        dispatched_at=DomainTime(acknowledgement.event.received_time.value + timedelta(milliseconds=3)),
+    ) is None
+    assert adapter.calls == calls_before_dispatch + 1
+
+
+def test_ticket164_strategy_stop_cancel_race_reconciles_late_paired_sell_fill(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from gridlab.runtime.testnet_application import (
+        TestnetApplicationConfig,
+        TestnetApplicationControl,
+        TestnetMode,
+    )
+    import gridlab.runtime.testnet_application as testnet_application
+
+    (
+        runtime,
+        seed,
+        context,
+        _generation,
+        seed_safety,
+        source_buy,
+        adapter,
+        previewed_at,
+    ) = _started_testnet_strategy_runtime(
+        tmp_path,
+        case="strategy-stop-cancel-fill-race",
+        rung_count=4,
+    )
+    initial_buys = tuple(
+        state.intent
+        for state in runtime.command_states()
+        if state.intent.command_kind
+        in {CommandIntentKind.BOOTSTRAP_BUY, CommandIntentKind.PLACE_RUNG_ORDER}
+    )
+    assert len(initial_buys) >= 2
+    assert source_buy in initial_buys
+    assert all(intent.side == "BUY" for intent in initial_buys)
+
+    cursor = [previewed_at.value + timedelta(milliseconds=20)]
+
+    def tick() -> DomainTime:
+        cursor[0] += timedelta(milliseconds=5)
+        return DomainTime(cursor[0])
+
+    def process_until_idle(at: DomainTime) -> None:
+        cursor[0] = max(cursor[0], at.value)
+        committed_at = DomainTime(cursor[0] + timedelta(milliseconds=1))
+        while runtime.process_next(committed_at=committed_at) is not None:
+            pass
+        cursor[0] = max(cursor[0], committed_at.value)
+
+    def reconcile_account_snapshot(source_key: str) -> TestnetAccountState:
+        at = tick()
+        projection = runtime.allocation_projection()
+
+        def amounts(asset: str) -> tuple[Decimal, Decimal]:
+            free = sum(
+                balance.quantity
+                for balance in projection.balances
+                if balance.native_asset == asset
+                and balance.account in {Account.AVAILABLE, Account.INVENTORY, Account.RETAINED}
+            )
+            locked = sum(
+                balance.quantity
+                for balance in projection.balances
+                if balance.native_asset == asset and balance.account is Account.RESERVED
+            )
+            return free, locked
+
+        base_free, base_locked = amounts(context.base_asset)
+        quote_free, quote_locked = amounts(context.quote_asset)
+        snapshot = TestnetAccountState(
+            schema_version="testnet-account-state/v1",
+            environment="testnet",
+            account_scope_id=context.account_scope_id,
+            generation_id=context.generation_id,
+            observation_kind="account_snapshot",
+            balances=(
+                TestnetAssetBalance(
+                    context.base_asset,
+                    exact(format(base_free, "f")),
+                    exact(format(base_locked, "f")),
+                ),
+                TestnetAssetBalance(
+                    context.quote_asset,
+                    exact(format(quote_free, "f")),
+                    exact(format(quote_locked, "f")),
+                ),
+                TestnetAssetBalance("BNB", exact("10"), exact("0")),
+            ),
+            exchange_update_time=DomainTime(at.value - timedelta(milliseconds=1)),
+            received_time=at,
+            source_channel="account-rest",
+            source_event_identity=source_key,
+            source_payload_sha256=digest(source_key),
+        )
+        receipt = runtime.admit_testnet_observation(
+            account_state=snapshot,
+            admitted_at=at,
+        )
+        assert receipt.admitted or receipt.duplicate
+        process_until_idle(at)
+        return snapshot
+
+    def admit_acknowledgement(item) -> None:
+        committed_at = DomainTime(
+            max(cursor[0], item.event.received_time.value) + timedelta(milliseconds=1)
+        )
+        receipt = runtime.admit_transport_observation(
+            item,
+            committed_at=committed_at,
+        )
+        assert receipt.admitted or receipt.duplicate
+        process_until_idle(committed_at)
+
+    # Reconcile the accepted first BUY, then dispatch the remaining initial
+    # BUY orders against fresh account state so they remain registry-bound.
+    reconcile_account_snapshot("ticket164:strategy-stop:account-first-buy")
+    for index, intent in enumerate(
+        (item for item in initial_buys if item.managed_order_id != source_buy.managed_order_id),
+        start=1,
+    ):
+        acknowledgement = runtime.dispatch_next(adapter, dispatched_at=tick())
+        assert acknowledgement is not None
+        assert acknowledgement.command_observation is not None
+        assert acknowledgement.command_observation.command_id == intent.command_id
+        admit_acknowledgement(acknowledgement)
+        binding = runtime.testnet_order_binding(managed_client_order_id(intent))
+        assert binding.venue_order_id is not None
+        reconcile_account_snapshot(f"ticket164:strategy-stop:account-initial-buy-{index}")
+
+    source_binding = runtime.testnet_order_binding(managed_client_order_id(source_buy))
+    assert source_binding.venue_order_id is not None
+    source_quantity = source_buy.quantity
+    source_price = source_buy.price
+    assert source_quantity is not None and source_price is not None
+    source_base = ExactDecimal.parse(
+        format(source_quantity.decimal, "f"), kind="native_asset_quantity"
+    )
+    source_quote = ExactDecimal.parse(
+        format(source_quantity.decimal * source_price.decimal, "f"),
+        kind="native_asset_quantity",
+    )
+    fill_at = tick()
+    source_update = _new_update(
+        seed=seed,
+        generation_id=context.generation_id,
+        account_scope_id=context.account_scope_id,
+        client_order_id=managed_client_order_id(source_buy),
+        venue_order_id=source_binding.venue_order_id,
+        original=source_base,
+        status="FILLED",
+        cumulative_base=source_base,
+        cumulative_quote=source_quote,
+        event_time=fill_at,
+        source_key="ticket164:strategy-stop:source-buy-filled",
+    )
+    source_execution = _new_execution(
+        seed=seed,
+        generation_id=context.generation_id,
+        account_scope_id=context.account_scope_id,
+        client_order_id=managed_client_order_id(source_buy),
+        venue_order_id=source_binding.venue_order_id,
+        trade_id=2801,
+        side="BUY",
+        base_quantity=source_base,
+        quote_quantity=source_quote,
+        price=source_price,
+        commission_quantity=exact("0"),
+        commission_asset=None,
+        event_time=fill_at,
+        channel="user-data-stream",
+    )
+    source_receipt = runtime.admit_testnet_observation(
+        order_update=source_update,
+        execution=source_execution,
+        admitted_at=source_execution.received_time,
+    )
+    assert source_receipt.admitted, source_receipt.backpressure
+    process_until_idle(source_execution.received_time)
+    reconcile_account_snapshot("ticket164:strategy-stop:account-source-filled")
+    safety_at = tick()
+    safety_snapshot = runtime.testnet_safety_accounting_snapshot(at=safety_at)
+    assert safety_snapshot.safety_inputs_ready, safety_snapshot.reason
+    resolution = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=source_buy.managed_order_id,
+        safety_evaluation=_fresh_safety(
+            seed_safety,
+            safety_at,
+            venue_evidence_id=seed.venue_rules.evidence_id,
+        ),
+        committed_at=safety_at,
+    )
+    assert resolution.disposition.value == "ADMITTED", (
+        runtime.testnet_fill_consequence_candidates(),
+        runtime.allocation_projection().managed_orders,
+        runtime.allocation_projection().fills,
+    )
+    paired_sell = resolution.intent
+    assert paired_sell is not None and paired_sell.exact_order_intent is not None
+    assert paired_sell.exact_order_intent.role == "paired_sell"
+    runtime.process_next(committed_at=DomainTime(safety_at.value + timedelta(milliseconds=1)))
+
+    sell_acknowledgement = runtime.dispatch_next(adapter, dispatched_at=tick())
+    assert sell_acknowledgement is not None
+    assert sell_acknowledgement.command_observation is not None
+    assert sell_acknowledgement.command_observation.command_id == paired_sell.command_id
+    admit_acknowledgement(sell_acknowledgement)
+    sell_client_order_id = managed_client_order_id(paired_sell)
+    sell_binding = runtime.testnet_order_binding(sell_client_order_id)
+    assert sell_binding.venue_order_id is not None
+    canonical_placement_ids_before_stop = frozenset(
+        state.intent.command_id
+        for state in runtime.command_states()
+        if state.intent.command_kind
+        in {CommandIntentKind.BOOTSTRAP_BUY, CommandIntentKind.PLACE_RUNG_ORDER}
+    )
+
+    open_initial_buys = tuple(
+        intent for intent in initial_buys if intent.managed_order_id != source_buy.managed_order_id
+    )
+    assert open_initial_buys
+    expected_cancel_targets = {
+        *(intent.managed_order_id for intent in open_initial_buys),
+        paired_sell.managed_order_id,
+    }
+    open_strategy_order_by_id = {
+        intent.managed_order_id: intent
+        for intent in (*open_initial_buys, paired_sell)
+    }
+    for managed_order_id in expected_cancel_targets:
+        intent = open_strategy_order_by_id[managed_order_id]
+        assert runtime.testnet_order_binding(managed_client_order_id(intent)).venue_order_id is not None
+
+    # The cancel response races with authenticated terminal order updates. The
+    # paired SELL reports CANCELED before its delayed REST execution is seen.
+    class _CancelRaceAdapter(_RecordedTestnetAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cancel_targets: list[str] = []
+            self.terminal_updates: dict[str, TestnetOrderUpdate] = {}
+
+        def dispatch(
+            self,
+            command,
+            *,
+            attempt_number,
+            dispatched_at,
+            follow_on_authorization=None,
+        ):
+            if command.command_kind is CommandIntentKind.CANCEL_MANAGED_ORDER:
+                self.cancel_targets.append(command.managed_order_id)
+                target = open_strategy_order_by_id[command.managed_order_id]
+                original = ExactDecimal.parse(
+                    format(target.quantity.decimal, "f"),
+                    kind="native_asset_quantity",
+                )
+                target_binding = runtime.testnet_order_binding(
+                    managed_client_order_id(target)
+                )
+                assert target_binding.venue_order_id is not None
+                canceled_update = _new_update(
+                    seed=seed,
+                    generation_id=context.generation_id,
+                    account_scope_id=context.account_scope_id,
+                    client_order_id=managed_client_order_id(target),
+                    venue_order_id=target_binding.venue_order_id,
+                    original=original,
+                    status="CANCELED",
+                    cumulative_base=exact("0"),
+                    cumulative_quote=exact("0"),
+                    event_time=dispatched_at,
+                    source_key=f"ticket164:strategy-stop:canceled:{command.managed_order_id}",
+                )
+                self.terminal_updates[command.managed_order_id] = canceled_update
+                receipt = runtime.admit_testnet_observation(
+                    order_update=canceled_update,
+                    admitted_at=canceled_update.received_time,
+                )
+                assert receipt.admitted or receipt.duplicate
+                process_until_idle(canceled_update.received_time)
+            return super().dispatch(
+                command,
+                attempt_number=attempt_number,
+                dispatched_at=dispatched_at,
+                follow_on_authorization=follow_on_authorization,
+            )
+
+    monkeypatch.setattr(
+        testnet_application,
+        "testnet_application_evidence_report",
+        lambda _config, _runtime, *, lifecycle_action, **_kwargs: {
+            "lifecycle_action": lifecycle_action
+        },
+    )
+    stop_at = tick()
+    stop_report = TestnetApplicationControl(
+        config=TestnetApplicationConfig(
+            mode=TestnetMode.STRATEGY,
+            database_path=tmp_path / "ticket164-fill-reaction-strategy-stop-cancel-fill-race.db",
+        ),
+        clock=lambda: stop_at,
+    ).invoke(
+        runtime,
+        action="stop",
+        operator_id="ticket164-strategy-stop-race-operator",
+        confirmed=True,
+    )
+    assert stop_report["lifecycle_action"] == "stop"
+    assert runtime.projection().dispatch_interlock_active is True
+    cancel_commands = tuple(
+        state.intent
+        for state in runtime.command_states()
+        if state.intent.command_kind is CommandIntentKind.CANCEL_MANAGED_ORDER
+    )
+    assert {intent.managed_order_id for intent in cancel_commands} == expected_cancel_targets
+
+    race_adapter = _CancelRaceAdapter()
+    while True:
+        cancel_acknowledgement = runtime.dispatch_next(
+            race_adapter,
+            dispatched_at=tick(),
+        )
+        if cancel_acknowledgement is None:
+            break
+        assert cancel_acknowledgement.command_observation is not None
+        dispatched_state = next(
+            state
+            for state in runtime.command_states()
+            if state.command_id == cancel_acknowledgement.command_observation.command_id
+        )
+        assert dispatched_state.intent.command_kind is CommandIntentKind.CANCEL_MANAGED_ORDER
+        admit_acknowledgement(cancel_acknowledgement)
+
+    assert set(race_adapter.cancel_targets) == expected_cancel_targets
+    assert len(race_adapter.cancel_targets) == len(expected_cancel_targets)
+    assert runtime.testnet_budget_snapshot().open_managed_orders == 0
+    calls_after_cancellation = race_adapter.calls
+    assert runtime.dispatch_next(race_adapter, dispatched_at=tick()) is None
+    assert race_adapter.calls == calls_after_cancellation
+
+    # A REST trade may arrive after the venue has reported the paired SELL
+    # canceled. Its later cumulative reconciliation must retain the fill once.
+    sell_quantity = paired_sell.quantity
+    sell_price = paired_sell.price
+    assert sell_quantity is not None and sell_price is not None
+    partial_base = ExactDecimal.parse(
+        format(seed.venue_rules.step_size.decimal, "f"),
+        kind="native_asset_quantity",
+    )
+    assert partial_base.decimal < sell_quantity.decimal
+    partial_quote = ExactDecimal.parse(
+        format(partial_base.decimal * sell_price.decimal, "f"),
+        kind="native_asset_quantity",
+    )
+    partial_fee = exact("0.000001")
+    canceled_sell = next(
+        state
+        for state in runtime.projection().command_states
+        if state.intent.managed_order_id == paired_sell.managed_order_id
+        and state.intent.command_kind is not CommandIntentKind.CANCEL_MANAGED_ORDER
+    )
+    assert canceled_sell.venue_order_state is VenueOrderState.CANCELLED
+    sell_cancel_update = race_adapter.terminal_updates[paired_sell.managed_order_id]
+    late_fill_event_time = DomainTime(
+        sell_cancel_update.exchange_update_time.value - timedelta(milliseconds=1)
+    )
+    late_fill_received_at = tick()
+    late_execution = _new_execution(
+        seed=seed,
+        generation_id=context.generation_id,
+        account_scope_id=context.account_scope_id,
+        client_order_id=None,
+        venue_order_id=sell_binding.venue_order_id,
+        trade_id=2802,
+        side="SELL",
+        base_quantity=partial_base,
+        quote_quantity=partial_quote,
+        price=sell_price,
+        commission_quantity=partial_fee,
+        commission_asset=context.quote_asset,
+        event_time=late_fill_event_time,
+        channel="myTrades-rest",
+    )
+    late_execution = replace(
+        late_execution,
+        received_time=late_fill_received_at,
+        source_event_identity="myTrades:ticket164:strategy-stop:sell-late-fill",
+        source_payload_sha256=digest("myTrades:ticket164:strategy-stop:sell-late-fill"),
+    )
+    late_receipt = runtime.admit_testnet_observation(
+        execution=late_execution,
+        admitted_at=late_execution.received_time,
+    )
+    assert late_receipt.admitted or late_receipt.duplicate
+    process_until_idle(late_fill_received_at)
+    assert runtime.testnet_order_reconciliation_required(sell_client_order_id) is True
+
+    reconciled_canceled_sell = replace(
+        sell_cancel_update,
+        cumulative_base_quantity=partial_base,
+        cumulative_quote_quantity=partial_quote,
+        exchange_update_time=DomainTime(
+            sell_cancel_update.exchange_update_time.value + timedelta(milliseconds=1)
+        ),
+        received_time=DomainTime(late_execution.received_time.value + timedelta(milliseconds=1)),
+        source_channel="rest-order-query",
+        source_event_identity="ticket164:strategy-stop:sell-canceled-rest-reconciled",
+        source_payload_sha256=digest("ticket164:strategy-stop:sell-canceled-rest-reconciled"),
+    )
+    reconcile_receipt = runtime.admit_testnet_observation(
+        order_update=reconciled_canceled_sell,
+        admitted_at=reconciled_canceled_sell.received_time,
+    )
+    assert reconcile_receipt.admitted or reconcile_receipt.duplicate
+    process_until_idle(reconciled_canceled_sell.received_time)
+    assert runtime.testnet_order_reconciliation_required(sell_client_order_id) is False
+
+    duplicate_late_execution = replace(
+        late_execution,
+        received_time=DomainTime(reconciled_canceled_sell.received_time.value + timedelta(milliseconds=1)),
+        source_event_identity="myTrades:ticket164:strategy-stop:sell-late-fill-overlap",
+        source_payload_sha256=digest("myTrades:ticket164:strategy-stop:sell-late-fill-overlap"),
+    )
+    duplicate_receipt = runtime.admit_testnet_observation(
+        execution=duplicate_late_execution,
+        admitted_at=duplicate_late_execution.received_time,
+    )
+    assert duplicate_receipt.admitted or duplicate_receipt.duplicate
+    process_until_idle(duplicate_late_execution.received_time)
+    reconcile_account_snapshot("ticket164:strategy-stop:account-final-rest-overlap")
+
+    late_sell_consequences = tuple(
+        candidate
+        for candidate in runtime.testnet_fill_consequence_candidates()
+        if candidate.managed_order_id == paired_sell.managed_order_id
+    )
+    assert len(late_sell_consequences) == 1
+    refused_after_stop = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=paired_sell.managed_order_id,
+        safety_evaluation=None,
+        committed_at=tick(),
+    )
+    assert refused_after_stop.disposition.value == "REFUSED"
+    assert refused_after_stop.reason == "terminal_order_cancelled_with_partial_fills"
+    assert frozenset(
+        state.intent.command_id
+        for state in runtime.command_states()
+        if state.intent.command_kind
+        in {CommandIntentKind.BOOTSTRAP_BUY, CommandIntentKind.PLACE_RUNG_ORDER}
+    ) == canonical_placement_ids_before_stop
+
+    allocation = runtime.allocation_projection()
+    bootstrap_base = seed.active_epoch.plan.bootstrap_obligation.net_base_required.decimal
+    assert allocation.balance(context.base_asset, Account.INVENTORY) == (
+        bootstrap_base + source_quantity.decimal - partial_base.decimal
+    )
+    assert allocation.balance(context.quote_asset, Account.AVAILABLE) == (
+        Decimal("50") - source_quote.decimal + partial_quote.decimal - partial_fee.decimal
+    )
+    assert allocation.fee_paid(context.quote_asset) == partial_fee.decimal
+    assert sum(
+        balance.quantity
+        for balance in allocation.balances
+        if balance.account is Account.RESERVED
+    ) == 0
+    assert all(
+        reservation.state is ReservationState.RECONCILED_TERMINAL
+        for reservation in allocation.reservations
+    )
+    assert tuple(fill.fill_id for fill in allocation.fills).count(
+        late_execution.execution_identity
+    ) == 1
+    assert runtime.testnet_budget_snapshot().open_managed_orders == 0
+    recovery = runtime.testnet_recovery_status(at=DomainTime(cursor[0] + timedelta(seconds=1)))
+    assert recovery.ready is True, recovery
+    assert recovery.open_managed_orders == 0
+    assert recovery.unresolved_command_ids == ()
+    assert recovery.account_reconciliation.ready is True
+    assert runtime.testnet_unresolved_financial_facts() == ()
+    assert runtime.projection().dispatch_interlock_active is True
+    assert runtime.dispatch_next(race_adapter, dispatched_at=tick()) is None
+    assert race_adapter.calls == calls_after_cancellation

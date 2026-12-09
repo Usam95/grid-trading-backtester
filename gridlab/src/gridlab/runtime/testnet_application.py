@@ -1096,14 +1096,15 @@ def build_testnet_runtime_seed(
         maximum_width=ExactDecimal.parse("0.03", kind="ratio"),
         maximum_upward_shift=ExactDecimal.parse("0.01", kind="ratio"),
     )
-    strategy_capital_ceiling = (
-        config.max_managed_capital_usdt
-        - config.fee_headroom_usdt
-        - fee_reserve_quote_equivalent
-        - config.grid_quote_principal_usdt
-    )
-    if strategy_capital_ceiling <= 0:
-        raise ValueError("fee reserves and grid principal exceed the Testnet managed-capital bound")
+    if quote_allocation <= config.fee_headroom_usdt:
+        raise ValueError(
+            "explicit Testnet quote allocation must cover fee headroom and grid obligations"
+        )
+    # The canonical quote envelope represents only explicitly allocated quote
+    # assets. Base inventory and third-asset fee reserves remain separately
+    # valued in the managed-capital check above.
+    strategy_capital_ceiling = quote_allocation
+
     strategy_configuration = StrategyConfiguration(
         schema_version="strategy-configuration/v1",
         symbol=config.symbol,
@@ -1191,8 +1192,11 @@ def build_testnet_runtime_seed(
         reasons = "; ".join(failed_gates) or "canonical Testnet plan was refused"
         raise ValueError(f"canonical Testnet strategy plan was refused: {reasons}")
     planned_quote = activation.epoch.plan.allocation_assumptions.quote_allocation.decimal
-    if planned_quote > quote_allocation:
-        raise ValueError("canonical Testnet plan exceeds the explicitly allocated quote budget")
+    planned_fee_reserve = activation.epoch.plan.allocation_assumptions.fee_reserve.decimal
+    if planned_quote + planned_fee_reserve > quote_allocation:
+        raise ValueError(
+            "canonical Testnet plan and fee reserve exceed the explicitly allocated quote budget"
+        )
 
     if safety_evaluation is None:
         if not isinstance(startup_readiness, TestnetStartupReadinessEvidence):
@@ -2952,6 +2956,15 @@ class TestnetApplicationControl:
                     raise RuntimeError(
                         "runtime did not persist active authorization for the continued Testnet plan"
                     )
+                # REST recovery may leave a terminal fill consequence deferred
+                # under the expired authorization. Renew only the reviewed
+                # same-plan authorization first, then evaluate that durable
+                # consequence against the current safety evidence.
+                _resolve_testnet_fill_consequence_candidates(
+                    runtime,
+                    safety_evaluation=safety_evaluation,
+                    committed_at=continued_at,
+                )
             except Exception:
                 # START is already confirmed. Freeze the runtime if exact
                 # continuation authorization cannot be restored.
@@ -2967,6 +2980,11 @@ class TestnetApplicationControl:
                 raise
         if action == "stop" and is_diagnostic:
             _queue_testnet_diagnostic_stop_cancellations(
+                runtime,
+                requested_at=self._clock(),
+            )
+        elif action == "stop":
+            _queue_testnet_strategy_stop_cancellations(
                 runtime,
                 requested_at=self._clock(),
             )
@@ -3016,6 +3034,127 @@ def _queue_testnet_diagnostic_stop_cancellations(
         if processed == 64:
             raise RuntimeError("diagnostic Testnet STOP exceeded its bounded cancel-admission drain")
     return queued
+
+
+def _queue_testnet_strategy_stop_cancellations(
+    runtime: object,
+    *,
+    requested_at: DomainTime,
+) -> int:
+    """Cancel only registry-bound open strategy orders after STOP is durable."""
+    from gridlab.runtime.contracts import CommandIntentKind, VenueOrderState
+    from gridlab.runtime.testnet import managed_client_order_id
+
+    projection_reader = getattr(runtime, "projection", None)
+    if not callable(projection_reader):
+        return 0
+    projection = projection_reader()
+    if not getattr(projection, "dispatch_interlock_active", False):
+        raise RuntimeError("strategy Testnet STOP cancellation requires the durable STOP interlock")
+    command_states = getattr(projection, "command_states", ())
+    strategy_kinds = {
+        CommandIntentKind.BOOTSTRAP_BUY,
+        CommandIntentKind.PLACE_RUNG_ORDER,
+    }
+    cancelable = tuple(
+        state
+        for state in command_states
+        if state.intent.command_kind in strategy_kinds
+        and state.venue_order_state is VenueOrderState.OPEN
+    )
+    if not cancelable:
+        return 0
+    queue_cancel = getattr(runtime, "queue_testnet_cancel_for_managed_order", None)
+    binding_reader = getattr(runtime, "testnet_order_binding", None)
+    if not callable(queue_cancel) or not callable(binding_reader):
+        raise RuntimeError("strategy Testnet STOP requires durable managed-order cancellation support")
+
+    queued = 0
+    for state in cancelable:
+        intent = state.intent
+        binding = binding_reader(managed_client_order_id(intent))
+        if getattr(binding, "venue_order_id", None) is None:
+            continue
+        queue_cancel(
+            managed_order_id=intent.managed_order_id,
+            requested_at=requested_at,
+        )
+        queued += 1
+    if queued:
+        processed = 0
+        while processed < 64 and runtime.process_next(committed_at=requested_at) is not None:
+            processed += 1
+        if processed == 64:
+            raise RuntimeError("strategy Testnet STOP exceeded its bounded cancel-admission drain")
+    return queued
+
+
+def _resolve_testnet_fill_consequence_candidates(
+    runtime: object,
+    *,
+    safety_evaluation: object | None,
+    committed_at: DomainTime,
+) -> int:
+    """Durably resolve registry-bound terminal strategy fills at one evidence boundary."""
+    from gridlab.canonical.safety import SafetyEvaluation
+
+    candidates_reader = getattr(runtime, "testnet_fill_consequence_candidates", None)
+    resolve = getattr(runtime, "resolve_testnet_fill_consequence", None)
+    if not callable(candidates_reader) or not callable(resolve):
+        return 0
+    if safety_evaluation is not None and type(safety_evaluation) is not SafetyEvaluation:
+        raise TypeError("Testnet fill consequence resolution requires typed current safety evidence")
+    candidates = candidates_reader()
+    resolved = 0
+    for candidate in candidates:
+        managed_order_id = getattr(candidate, "managed_order_id", None)
+        if not isinstance(managed_order_id, str) or not managed_order_id.startswith("sha256:"):
+            raise RuntimeError("Testnet fill consequence candidate has no managed-order identity")
+        resolution = resolve(
+            managed_order_id=managed_order_id,
+            safety_evaluation=safety_evaluation,
+            committed_at=committed_at,
+        )
+        if getattr(getattr(resolution, "disposition", None), "value", None) == "ADMITTED":
+            _process_testnet_runtime_until_idle(runtime, clock=lambda: committed_at)
+        resolved += 1
+    return resolved
+
+
+def _resolve_testnet_session_fill_consequences(
+    session: TestnetApplicationStartupSession,
+    *,
+    clock: Callable[[], DomainTime],
+) -> int:
+    """Use fresh session safety when available; persist a retryable deferral otherwise."""
+    seed = getattr(session, "seed", None)
+    if getattr(getattr(seed, "active_epoch", None), "epoch_id", None) is None:
+        return 0
+    now = clock()
+    safety_evaluation = None
+    private_gap = getattr(session, "private_gap_open", None)
+    if (
+        not getattr(session, "market_gap_open", False)
+        and not (private_gap is not None and private_gap.is_set())
+    ):
+        try:
+            candidate_safety = session.current_safety_evaluation(
+                control_path_observed_at=now
+            )
+        except (RuntimeError, ValueError, TypeError):
+            candidate_safety = None
+        from gridlab.canonical.safety import EvidenceCondition, SafetyEvaluation
+
+        if type(candidate_safety) is SafetyEvaluation and all(
+            item.condition is EvidenceCondition.HEALTHY
+            for item in candidate_safety.freshness
+        ):
+            safety_evaluation = candidate_safety
+    return _resolve_testnet_fill_consequence_candidates(
+        session.runtime,
+        safety_evaluation=safety_evaluation,
+        committed_at=now,
+    )
 
 
 def _utc_now() -> DomainTime:
@@ -3370,6 +3509,37 @@ def _dispatch_testnet_outbox_until_idle(
         result = session.runtime.dispatch_next(adapter, dispatched_at=clock())
         if result is None:
             return dispatched
+        receipt = session.runtime.admit_transport_observation(
+            result,
+            committed_at=clock(),
+        )
+        if not getattr(receipt, "admitted", False) and not getattr(receipt, "duplicate", False):
+            raise RuntimeError("Testnet adapter dispatch observation was rejected by runtime ingress")
+        _process_testnet_runtime_until_idle(session.runtime, clock=clock)
+        if not cancel_only:
+            # A placement acknowledgement binds ownership but does not update
+            # the exchange account snapshot. Reconcile open orders, trade
+            # overlap, and balances before another placement can consume the
+            # same startup allocation snapshot.
+            _refresh_testnet_active_account_overlap(session, clock=clock)
+            if session.runtime.projection().dispatch_interlock_active:
+                # STOP can land while dispatch_next is waiting on the adapter.
+                # Its first cancellation scan then sees DISPATCHING rather than
+                # an open venue binding. Scan again after the acknowledgement
+                # and REST overlap have made that binding durable, then keep
+                # this drain cancel-only.
+                requested_at = clock()
+                if getattr(session.runtime, "is_testnet_diagnostic_order", False):
+                    _queue_testnet_diagnostic_stop_cancellations(
+                        session.runtime,
+                        requested_at=requested_at,
+                    )
+                else:
+                    _queue_testnet_strategy_stop_cancellations(
+                        session.runtime,
+                        requested_at=requested_at,
+                    )
+                cancel_only = True
         dispatched += 1
     raise RuntimeError("Testnet dispatch exceeded its bounded outbox drain")
 
@@ -3554,6 +3724,7 @@ def _admit_testnet_private_frame(
         raise RuntimeError("authenticated Testnet private observation was rejected")
     _process_testnet_runtime_until_idle(session.runtime, clock=clock)
     session.private_stream_last_received_at = received_at
+    overlap_reconciled = False
     if (
         event_type == "executionReport"
         and getattr(receipt, "admitted", False)
@@ -3563,6 +3734,7 @@ def _admit_testnet_private_frame(
         )
     ):
         overlap = _refresh_testnet_active_account_overlap(session, clock=clock)
+        overlap_reconciled = True
         if order_update.order_status == "FILLED":
             if session.private_gap_open.is_set() or (
                 session.seed is not None
@@ -3581,36 +3753,15 @@ def _admit_testnet_private_frame(
                 raise RuntimeError(
                     "authenticated FILLED Testnet order has no matching REST trade evidence"
                 )
-            source_execution = next(
-                (
-                    item
-                    for item in executions
-                    if execution is not None
-                    and item.execution_identity == execution.execution_identity
-                ),
-                max(
-                    executions,
-                    key=lambda item: (
-                        item.exchange_transaction_time.value,
-                        item.trade_id,
-                    ),
-                ),
-            )
-            if session.seed is not None and session.seed.active_epoch is None:
-                # This fill belongs to the standalone M2 diagnostic limit
-                # order; it has no strategy rung or paired-order consequence.
-                pass
-            else:
-                decision_time = clock()
-                safety_evaluation = session.current_safety_evaluation(
-                    control_path_observed_at=decision_time
+            if execution is not None and not any(
+                item.execution_identity == execution.execution_identity
+                for item in executions
+            ):
+                raise RuntimeError(
+                    "authenticated Testnet execution was absent from its REST reconciliation"
                 )
-                session.runtime.admit_testnet_fill_reaction(
-                    source_execution_identity=source_execution.execution_identity,
-                    safety_evaluation=safety_evaluation,
-                    committed_at=decision_time,
-                )
-                _process_testnet_runtime_until_idle(session.runtime, clock=clock)
+    if not overlap_reconciled:
+        _resolve_testnet_session_fill_consequences(session, clock=clock)
     return True
 
 
@@ -3720,6 +3871,7 @@ def _refresh_testnet_active_account_overlap(
         clock_discipline=session.clock_discipline,
     )
     session.clock_evidence = clock_evidence
+    _resolve_testnet_session_fill_consequences(session, clock=clock)
     return overlap
 
 
@@ -4008,6 +4160,8 @@ def _refresh_testnet_startup_market_marks(
             _process_testnet_runtime_until_idle(session.runtime, clock=clock)
         _retain_testnet_live_market_evidence(session, record)
 
+    _resolve_testnet_session_fill_consequences(session, clock=clock)
+
 
 def _refresh_testnet_clock_if_due(
     session: TestnetApplicationStartupSession,
@@ -4112,6 +4266,10 @@ def run_testnet_active_session(
                     session.market_reconciled_symbols
                 ):
                     session.market_gap_open = False
+            _resolve_testnet_session_fill_consequences(
+                session,
+                clock=wall_clock,
+            )
             return True
         raise RuntimeError("Testnet public market pump emitted an unrecognized record")
 
@@ -4932,6 +5090,14 @@ def reopen_testnet_application(
         authenticated_observations=tuple(recovery_observations),
         recovered_at=(clock or _utc_now)(),
     )
+    if snapshot.seed.active_epoch is not None:
+        # REST recovery can surface a terminal fill without a private frame.
+        # Persist a deferral until a new session supplies current strategy safety.
+        _resolve_testnet_fill_consequence_candidates(
+            runtime,
+            safety_evaluation=None,
+            committed_at=(clock or _utc_now)(),
+        )
     if evidence_sink is not None:
         evidence_sink(rest_overlap)
     return runtime

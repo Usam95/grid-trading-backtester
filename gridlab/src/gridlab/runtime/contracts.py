@@ -1316,6 +1316,91 @@ class TestnetFillReactionAdmissionV1:
         return content_identity("testnet-fill-reaction-admission/v1", self)
 
 
+class TestnetFillConsequenceDisposition(str, Enum):
+    ADMITTED = "ADMITTED"
+    DEFERRED = "DEFERRED"
+    REFUSED = "REFUSED"
+    NOT_ELIGIBLE = "NOT_ELIGIBLE"
+
+
+@dataclass(frozen=True, slots=True)
+class TestnetFillConsequenceCandidateV1:
+    """One registry-bound terminal strategy fill the runtime can resolve."""
+
+    schema_version: str
+    managed_order_id: str
+    terminal_order_state: str
+    source_execution_identity: str | None
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "testnet-fill-consequence-candidate/v1":
+            raise ValueError("unsupported Testnet fill-consequence candidate schema")
+        _require_sha256(self.managed_order_id, name="managed order identity")
+        if self.terminal_order_state not in {"FILLED", "CANCELLED"}:
+            raise ValueError("Testnet fill-consequence candidate requires a terminal order state")
+        if self.source_execution_identity is not None:
+            _require_sha256(self.source_execution_identity, name="source execution identity")
+
+
+@dataclass(frozen=True, slots=True)
+class TestnetFillConsequenceResolutionV1:
+    """Durable status of one terminal strategy order's fill consequence."""
+
+    schema_version: str
+    managed_order_id: str
+    source_execution_identity: str | None
+    disposition: TestnetFillConsequenceDisposition
+    reason: str | None
+    intent: ManagedCommandIntent | None
+    attempt_count: int
+    retryable: bool
+    evaluated_at: DomainTime
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "testnet-fill-consequence-resolution/v1":
+            raise ValueError("unsupported Testnet fill-consequence resolution schema")
+        _require_sha256(self.managed_order_id, name="managed order identity")
+        if self.source_execution_identity is not None:
+            _require_sha256(self.source_execution_identity, name="source execution identity")
+        if not isinstance(self.disposition, TestnetFillConsequenceDisposition):
+            raise TypeError("Testnet fill-consequence disposition must be typed")
+        if self.reason is not None and (not isinstance(self.reason, str) or not self.reason):
+            raise ValueError("Testnet fill-consequence reason must be non-empty or null")
+        if self.attempt_count < 0:
+            raise ValueError("Testnet fill-consequence attempt count cannot be negative")
+        if not isinstance(self.evaluated_at, DomainTime):
+            raise TypeError("Testnet fill-consequence evaluation time must be DomainTime")
+        if self.retryable != (self.disposition is TestnetFillConsequenceDisposition.DEFERRED):
+            raise ValueError("only deferred Testnet fill consequences are retryable")
+        if self.disposition is TestnetFillConsequenceDisposition.ADMITTED:
+            if (
+                self.reason is not None
+                or self.source_execution_identity is None
+                or type(self.intent) is not ManagedCommandIntent
+            ):
+                raise ValueError("admitted Testnet fill consequence requires exactly one intent")
+            if (
+                self.intent.environment != "testnet"
+                or self.intent.command_kind is not CommandIntentKind.PLACE_RUNG_ORDER
+                or self.intent.exact_order_intent is None
+                or self.intent.exact_order_intent.role not in {"paired_sell", "replacement_buy"}
+            ):
+                raise ValueError("admitted Testnet fill consequence must be canonical strategy intent")
+        else:
+            if self.reason is None:
+                raise ValueError("blocked Testnet fill consequence requires a durable reason")
+            if self.intent is not None:
+                raise ValueError("blocked Testnet fill consequence cannot carry an intent")
+
+    @property
+    def command_id(self) -> str | None:
+        return self.intent.command_id if self.intent is not None else None
+
+    @property
+    def identity(self) -> str:
+        return content_identity("testnet-fill-consequence-resolution/v1", self)
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimeIngressItem:
     schema_version: str

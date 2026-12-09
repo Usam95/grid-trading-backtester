@@ -1712,7 +1712,14 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
         def __init__(self) -> None:
             self.operator_requests = []
             self.continuation_calls = []
+            self.lifecycle_events = []
+            self.fill_resolution_calls = []
             self.testnet_plan_authorization = None
+            self.active_since = DomainTime(_NOW.value - timedelta(seconds=30))
+            self.active_duration_seconds = 300
+            self.placement_intents = 1
+            self.open_managed_orders = 0
+            self.initial_order_admissions = 0
 
         def projection(self):
             return SimpleNamespace(run_id=content_identity("restart-continuation-run", 1))
@@ -1736,6 +1743,7 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
 
         def continue_testnet_plan(self, *, preview_digest, operator_id, continued_at):
             self.continuation_calls.append((preview_digest, operator_id, continued_at))
+            self.lifecycle_events.append("continue")
             authorization_id = content_identity(
                 "testnet-plan-authorization/v1",
                 {
@@ -1756,6 +1764,29 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
             )
             self.testnet_plan_authorization = authorization
             return authorization
+
+        def testnet_fill_consequence_candidates(self):
+            return (SimpleNamespace(managed_order_id=content_identity("restart-deferred-fill", 1)),)
+
+        def resolve_testnet_fill_consequence(
+            self,
+            *,
+            managed_order_id,
+            safety_evaluation,
+            committed_at,
+        ):
+            authorization = self.testnet_plan_authorization
+            if authorization is None or not authorization.covers(
+                epoch_id=preview.epoch_id,
+                generation_id=preview.generation_id,
+                at=committed_at,
+            ):
+                raise RuntimeError("deferred fill consequence requires renewed plan authorization")
+            self.lifecycle_events.append("resolve")
+            self.fill_resolution_calls.append(
+                (managed_order_id, safety_evaluation, committed_at)
+            )
+            return SimpleNamespace(disposition=SimpleNamespace(value="DEFERRED"))
 
     runtime = _Runtime()
     monkeypatch.setattr(
@@ -1780,19 +1811,28 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
     assert runtime.continuation_calls == [
         (preview.preview_digest, "operator-1", _NOW)
     ]
+    assert runtime.lifecycle_events == ["continue", "resolve"]
+    assert runtime.fill_resolution_calls == [
+        (content_identity("restart-deferred-fill", 1), None, _NOW)
+    ]
     assert runtime.testnet_plan_authorization.covers(
         epoch_id=preview.epoch_id,
         generation_id=preview.generation_id,
         at=_NOW,
     )
+    assert runtime.active_since == DomainTime(_NOW.value - timedelta(seconds=30))
+    assert runtime.active_duration_seconds == 300
+    assert runtime.placement_intents == 1
+    assert runtime.initial_order_admissions == 0
 
     failed_runtime = _Runtime()
 
     def fail_continuation(**_kwargs):
-        raise RuntimeError("fresh restart reconciliation failed")
+        failed_runtime.open_managed_orders = 1
+        raise RuntimeError("recovered open managed order remains unresolved")
 
     failed_runtime.continue_testnet_plan = fail_continuation
-    with pytest.raises(RuntimeError, match="fresh restart reconciliation failed"):
+    with pytest.raises(RuntimeError, match="recovered open managed order remains unresolved"):
         TestnetApplicationControl(config=config, clock=lambda: _NOW).invoke(
             failed_runtime,
             action="restart",
@@ -1804,6 +1844,10 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
         "START",
         "OPERATOR_STOP",
     ]
+    assert failed_runtime.active_since == DomainTime(_NOW.value - timedelta(seconds=30))
+    assert failed_runtime.active_duration_seconds == 300
+    assert failed_runtime.placement_intents == 1
+    assert failed_runtime.initial_order_admissions == 0
     assert failed_runtime.testnet_plan_authorization is None
 
 
@@ -2033,6 +2077,9 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
         def process_next(self, *, committed_at):
             return None
 
+        def admit_transport_observation(self, _result, *, committed_at):
+            return SimpleNamespace(admitted=True, duplicate=False)
+
         def dispatch_next(self, adapter, *, dispatched_at):
             self.dispatch_calls.append((adapter, dispatched_at, self.stopped))
             if not self.stopped and self.placement_pending:
@@ -2090,6 +2137,11 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
         testnet_application,
         "reopen_testnet_application",
         lambda *_args, **_kwargs: runtime,
+    )
+    monkeypatch.setattr(
+        testnet_application,
+        "_refresh_testnet_active_account_overlap",
+        lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
         testnet_application,
@@ -2391,12 +2443,15 @@ def test_testnet_cli_start_stop_use_explicit_durable_operator_confirmation(
                 operator_id="operator-1",
             )
             self.admitted_preview_digests = []
+            self.dispatch_interlock_active = False
 
         def projection(self):
             return SimpleNamespace(
                 run_id=content_identity("test-run", 1),
                 runtime_phase=SimpleNamespace(value="READY"),
                 safety_posture=SimpleNamespace(value="NORMAL"),
+                dispatch_interlock_active=self.dispatch_interlock_active,
+                command_states=(),
             )
 
         def testnet_budget_snapshot(self):
@@ -2425,6 +2480,8 @@ def test_testnet_cli_start_stop_use_explicit_durable_operator_confirmation(
             )
 
         def confirm_operator_command(self, command_id, *, confirmed_at):
+            if self.requests[-1].kind.value == "OPERATOR_STOP":
+                self.dispatch_interlock_active = True
             return SimpleNamespace(
                 admitted=True,
                 command_id=command_id,
@@ -2662,8 +2719,26 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
     ]
     trade_raw = json.dumps(trade_payload, separators=(",", ":"))
 
+    recovered_candidate_id = content_identity("recovered-rest-terminal-order", 1)
+
+    class _RecoveredRuntime:
+        def __init__(self) -> None:
+            self.active_since = DomainTime(_NOW.value - timedelta(seconds=45))
+            self.active_duration_seconds = 300
+            self.placement_intents = 2
+            self.resolutions = []
+            self.dispatch_calls = 0
+
+        def testnet_fill_consequence_candidates(self):
+            return (SimpleNamespace(managed_order_id=recovered_candidate_id),)
+
+        def resolve_testnet_fill_consequence(self, **kwargs):
+            self.resolutions.append(kwargs)
+            return SimpleNamespace(disposition=SimpleNamespace(value="DEFERRED"))
+
     class _RuntimeAPI:
         captured = None
+        reopened = _RecoveredRuntime()
 
         @classmethod
         def load_testnet_seed_snapshot(cls, _path):
@@ -2694,7 +2769,7 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
         @classmethod
         def reopen_testnet(cls, _path, **kwargs):
             cls.captured = kwargs
-            return "reopened"
+            return cls.reopened
 
     class _RestApi:
         trade_cursor = None
@@ -2747,7 +2822,7 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
         evidence_sink=retained_overlap.append,
     )
 
-    assert result == "reopened"
+    assert result is _RuntimeAPI.reopened
     assert len(retained_overlap) == 1
     assert type(retained_overlap[0]) is TestnetRestOverlapEvidence
     assert retained_overlap[0].trade_history_complete is True
@@ -2757,6 +2832,19 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
     assert any(getattr(item, "trade_id", None) == 0 for item in observations)
     assert _RuntimeAPI.captured["observed_at"] == _NOW
     assert "synthetic-recovery-secret" not in repr(credential)
+    assert _RuntimeAPI.reopened.resolutions == [
+        {
+            "managed_order_id": recovered_candidate_id,
+            "safety_evaluation": None,
+            "committed_at": _NOW,
+        }
+    ]
+    assert _RuntimeAPI.reopened.active_since == DomainTime(
+        _NOW.value - timedelta(seconds=45)
+    )
+    assert _RuntimeAPI.reopened.active_duration_seconds == 300
+    assert _RuntimeAPI.reopened.placement_intents == 2
+    assert _RuntimeAPI.reopened.dispatch_calls == 0
 
 
 def test_testnet_seed_factory_binds_only_current_testnet_inputs(
@@ -2789,6 +2877,7 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
         database_path=tmp_path / "seed.sqlite3",
         initial_quote_allocation_usdt=Decimal("25"),
         initial_base_allocation=Decimal("0.001"),
+        grid_quote_principal_usdt=Decimal("6.5"),
         fee_reserves=(
             TestnetFeeReserveConfig(asset="BNB", quantity=Decimal("0.01")),
         ),
@@ -2976,22 +3065,53 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
         decision_time=decision_time,
     )
 
+    with pytest.raises(
+        ValueError,
+        match="canonical Testnet strategy plan was refused: capital_and_fee_coverage=planned_obligations_exceed_capital_envelope",
+    ):
+        build_testnet_runtime_seed(
+            config=replace(config, initial_quote_allocation_usdt=Decimal("15")),
+            market_data_generation=generation,
+            account_generation=account_generation,
+            account_origin_marker=origin_marker,
+            closed_kline_events=klines,
+            current_best_bid_event=best_bid,
+            fee_reserve_best_bid_events=(fee_reserve_bid,),
+            fee_reserve_venue_rules={"BNBUSDT": venue_rules},
+            venue_rules=venue_rules,
+            rest_evidence=rest_evidence,
+            startup_readiness=startup_readiness,
+            decision_time=decision_time,
+        )
+
     assert built.seed.environment == "testnet"
     assert built.seed.safety.posture.value == "NORMAL"
     assert built.seed.safety.placement_allowed is True
     assert built.seed.active_epoch.configuration.symbol == "BTCUSDT"
     assert built.seed.active_epoch.observation.source.system == "binance-testnet-public"
     assert built.seed.venue_rules.environment == "testnet"
-    assert len(built.seed.active_epoch.plan.obligations) == 2
+    assert len(built.seed.active_epoch.plan.obligations) == 3
     assert sum(
         obligation.role == "BUY"
+        for obligation in built.seed.active_epoch.plan.obligations
+    ) == 2
+    assert sum(
+        obligation.role == "SELL"
         for obligation in built.seed.active_epoch.plan.obligations
     ) == 1
     assert built.seed.inventory_basis.authoritative is True
     assert built.seed.inventory_basis.quantity.decimal == Decimal("0.001")
-    assert requested_initial_roles == [("BUY",)]
+    assert requested_initial_roles == [("BUY",), ("BUY",)]
     assert built.seed.inventory_basis.source.startswith("binance-testnet")
-    assert built.seed.active_epoch.plan.allocation_assumptions.quote_allocation.decimal <= 25
+    quote_plan = built.seed.active_epoch.plan.allocation_assumptions
+    assert quote_plan.quote_allocation.decimal + quote_plan.fee_reserve.decimal <= 25
+    assert quote_plan.fee_reserve.decimal == Decimal("5")
+    assert all(
+        Decimal("5")
+        <= obligation.fixed_quote_principal.decimal
+        <= Decimal("6.5")
+        for obligation in built.seed.active_epoch.plan.obligations
+    )
     assert built.initial_quote_allocation_usdt == Decimal("25")
     assert built.context.account_scope_id == identity.account_scope_id
     assert built.context.generation_id == identity.generation_id
@@ -3341,14 +3461,14 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
 
 
 @pytest.mark.parametrize(
-    ("status", "expected_fill_reactions"),
+    ("status", "expected_fill_consequence_resolutions"),
     [("PARTIALLY_FILLED", 0), ("FILLED", 1)],
 )
-def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_consequence(
+def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_resolves_consequence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     status: str,
-    expected_fill_reactions: int,
+    expected_fill_consequence_resolutions: int,
 ) -> None:
     import hashlib
 
@@ -3455,7 +3575,8 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
 
         def __init__(self) -> None:
             self.observations = []
-            self.fill_reactions = []
+            self.fill_consequence_candidates = []
+            self.fill_consequence_resolutions = []
             self.marker = None
 
         def admit_testnet_observation(self, **kwargs):
@@ -3477,11 +3598,21 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
                 observed_at=account_state.received_time,
             )
 
-        def admit_testnet_fill_reaction(self, **kwargs):
-            self.fill_reactions.append(kwargs)
-            return object()
+        def testnet_fill_consequence_candidates(self):
+            return tuple(self.fill_consequence_candidates)
+
+        def resolve_testnet_fill_consequence(self, **kwargs):
+            self.fill_consequence_resolutions.append(kwargs)
+            return SimpleNamespace(
+                disposition=SimpleNamespace(value="DEFERRED"),
+            )
 
     runtime = _Runtime()
+    managed_order_id = content_identity("active-fill-managed-order", 1)
+    if status == "FILLED":
+        runtime.fill_consequence_candidates.append(
+            SimpleNamespace(managed_order_id=managed_order_id)
+        )
     session = TestnetApplicationStartupSession(
         runtime=runtime,
         config=TestnetApplicationConfig(database_path=tmp_path / "active-fill.sqlite3"),
@@ -3494,6 +3625,7 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
         active_market_generation=object(),
         latest_closed_klines=(),
         venue_rules=object(),
+        seed=SimpleNamespace(active_epoch=SimpleNamespace(epoch_id=content_identity("active-fill-epoch", 1))),
     )
     monkeypatch.setattr(
         TestnetApplicationStartupSession,
@@ -3538,10 +3670,15 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
     assert runtime.marker is not None
     assert any("execution" in item for item in runtime.observations)
     assert any("account_state" in item for item in runtime.observations)
-    assert len(runtime.fill_reactions) == expected_fill_reactions
-    if expected_fill_reactions:
-        assert runtime.fill_reactions[0]["source_execution_identity"] == trade.execution_identity
-        assert runtime.fill_reactions[0]["safety_evaluation"] is safety_evaluation
+    assert len(runtime.fill_consequence_resolutions) == expected_fill_consequence_resolutions
+    if expected_fill_consequence_resolutions:
+        assert runtime.fill_consequence_resolutions == [
+            {
+                "managed_order_id": managed_order_id,
+                "safety_evaluation": None,
+                "committed_at": _NOW,
+            }
+        ]
 
 
 def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
@@ -3602,3 +3739,1086 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
     assert session.latest_closed_klines[0].source_sequence == 2
     assert session.current_best_bid_event is current_btc
     assert session.fee_reserve_best_bid_events == (current_fee,)
+
+
+def test_recorded_strategy_application_previews_starts_and_dispatches_first_canonical_order(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from gridlab.canonical.events import CanonicalEvent, EventSource
+    from gridlab.runtime.binance_public import BinanceGenerationStarted
+    from gridlab.runtime.contracts import (
+        AdapterDispatchResult,
+        CommandAcknowledgement,
+        CommandDispatchObservation,
+        IngressItemKind,
+        RuntimeIngressItem,
+        VenueOrderState,
+    )
+    from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
+    from gridlab.runtime.testnet import managed_client_order_id
+    from gridlab.runtime.testnet_private_api import TestnetRestEvidence
+    from gridlab.runtime.testnet_application import TestnetApplicationStartupSession
+
+    app_start = DomainTime(datetime.now(timezone.utc))
+    app_clock = [app_start.value]
+
+    import gridlab.runtime.isolated as isolated_runtime
+
+    class _ControlledRuntimeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = app_clock[0]
+            return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+    monkeypatch.setattr(isolated_runtime, "datetime", _ControlledRuntimeDateTime)
+
+    account_calls = 0
+
+    def clock() -> DomainTime:
+        return DomainTime(app_clock[0])
+
+    class _RecordedRestApi:
+        def __init__(self) -> None:
+            self.paths: list[str] = []
+            self.open_order_rows: list[dict[str, object]] = []
+            self.balances = {
+                "BTC": {"free": Decimal("0.001"), "locked": Decimal("0")},
+                "USDT": {"free": Decimal("1000"), "locked": Decimal("0")},
+            }
+            self.next_order_id = 7010
+            self.reconciled_order_counts: list[int] = []
+            self.venue_order_ids_by_client_id: dict[str, str] = {}
+
+        def accept_order(self, command) -> str:
+            order_id = self.next_order_id
+            self.next_order_id += 1
+            quantity = command.quantity.decimal
+            price = command.price.decimal
+            client_order_id = managed_client_order_id(command)
+            if command.side == "BUY":
+                locked_asset = "USDT"
+                locked_amount = quantity * price
+            else:
+                locked_asset = "BTC"
+                locked_amount = quantity
+            balance = self.balances[locked_asset]
+            balance["free"] -= locked_amount
+            balance["locked"] += locked_amount
+            self.open_order_rows.append(
+                {
+                    "symbol": "BTCUSDT",
+                    "clientOrderId": client_order_id,
+                    "orderId": order_id,
+                    "status": "NEW",
+                    "origQty": format(quantity, "f"),
+                    "executedQty": "0",
+                    "cummulativeQuoteQty": "0",
+                    "updateTime": int(clock().value.timestamp() * 1000),
+                }
+            )
+            self.venue_order_ids_by_client_id[client_order_id] = str(order_id)
+            return str(order_id)
+
+        def evidence(self, path: str, body: object) -> TestnetRestEvidence:
+            self.paths.append(path)
+            raw = json.dumps(body, separators=(",", ":"))
+            return TestnetRestEvidence(
+                method="GET",
+                path=path,
+                body=body,
+                raw_payload=raw,
+                received_at=clock(),
+                status_code=200,
+            )
+
+        def server_time(self):
+            return self.evidence(
+                "/api/v3/time",
+                {"serverTime": int(clock().value.timestamp() * 1000)},
+            )
+
+        def exchange_info(self, *, symbol: str):
+            assert symbol == "BTCUSDT"
+            return self.evidence(
+                "/api/v3/exchangeInfo",
+                {
+                    "symbols": [
+                        {
+                            "symbol": symbol,
+                            "status": "TRADING",
+                            "isSpotTradingAllowed": True,
+                            "permissions": ["SPOT"],
+                            "orderTypes": ["LIMIT_MAKER"],
+                            "filters": [
+                                {"filterType": "PRICE_FILTER", "minPrice": "0.01", "maxPrice": "1000000", "tickSize": "0.01"},
+                                {"filterType": "LOT_SIZE", "minQty": "0.00001", "maxQty": "1000", "stepSize": "0.00001"},
+                                {"filterType": "MIN_NOTIONAL", "minNotional": "5"},
+                                {"filterType": "MAX_NUM_ORDERS", "maxNumOrders": 100},
+                            ],
+                        }
+                    ]
+                },
+            )
+
+        def open_orders(self, *, symbol: str | None = None):
+            assert symbol == "BTCUSDT"
+            return self.evidence("/api/v3/openOrders", list(self.open_order_rows))
+
+        def my_trades(self, *, symbol: str, order_id=None, from_id=None, limit=1000):
+            assert symbol == "BTCUSDT"
+            return self.evidence("/api/v3/myTrades", [])
+
+        def account(self):
+            nonlocal account_calls
+            if account_calls == 0:
+                # The BBO is already queued while authenticated REST is delayed.
+                app_clock[0] += timedelta(seconds=4)
+            account_calls += 1
+            self.reconciled_order_counts.append(len(self.open_order_rows))
+            return self.evidence(
+                "/api/v3/account",
+                {
+                    "accountType": "SPOT",
+                    "updateTime": int(clock().value.timestamp() * 1000),
+                    "balances": [
+                        {
+                            "asset": asset,
+                            "free": format(balance["free"], "f"),
+                            "locked": format(balance["locked"], "f"),
+                        }
+                        for asset, balance in sorted(self.balances.items())
+                    ],
+                },
+            )
+
+    class _CredentialProvider:
+        def load(self, _environ=None) -> TestnetCredentialMaterial:
+            return TestnetCredentialMaterial(
+                api_key="recorded-strategy-key",
+                api_secret="recorded-strategy-secret",
+                credential_version="recorded-strategy-testnet-v1",
+            )
+
+    class _Resource:
+        def close(self) -> None:
+            return None
+
+    class _PrivateClient(_Resource):
+        def connect(self):
+            return SimpleNamespace(subscription_id=17, close=lambda: None)
+
+    class _Pump(_Resource):
+        def __init__(self, records: list[object]) -> None:
+            self.records = list(records)
+            self.consumed: list[object] = []
+
+        def next(self, *, timeout_seconds: float) -> object:
+            assert timeout_seconds > 0
+            if not self.records:
+                raise TimeoutError("recorded stream has no current BBO")
+            item = self.records.pop(0)
+            self.consumed.append(item)
+            return item
+
+    config = TestnetApplicationConfig(
+        mode=TestnetMode.STRATEGY,
+        database_path=tmp_path / "recorded-strategy.sqlite3",
+        initial_quote_allocation_usdt=Decimal("25"),
+        initial_base_allocation=Decimal("0.001"),
+        grid_quote_principal_usdt=Decimal("6.5"),
+        credential_provider=_CredentialProvider(),
+    )
+    market_config = config.market_data_config()
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-testnet-public",
+        endpoint=market_config.websocket_endpoint,
+        subscriptions=market_config.stream_names,
+        source_identity=content_identity("recorded-strategy-market-generation", 1),
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=DomainTime(app_start.value - timedelta(minutes=2)),
+        ended_at=None,
+    )
+
+    def bbo(update_id: int, received_at: DomainTime):
+        return normalize_binance_public_message(
+            json.dumps(
+                {
+                    "stream": "btcusdt@bookTicker",
+                    "data": {
+                        "u": update_id,
+                        "s": "BTCUSDT",
+                        "b": "100.49",
+                        "B": "0.5",
+                        "a": "100.50",
+                        "A": "0.5",
+                    },
+                },
+                separators=(",", ":"),
+            ),
+            config=market_config,
+            received_time=received_at,
+            generation_identity=generation.source_identity,
+        )
+
+    stale_bbo = bbo(98, DomainTime(app_start.value - timedelta(seconds=6)))
+    current_bbo = bbo(99, app_start)
+    first_open_ms = (
+        int(app_start.value.replace(second=0, microsecond=0).timestamp() * 1000)
+        - 120 * 60_000
+    )
+    rows = [_kline(first_open_ms + index * 60_000) for index in range(120)]
+    rows.append(_kline(first_open_ms + 120 * 60_000))
+    bootstrap_init = TestnetKlineBootstrap.__init__
+
+    def recorded_bootstrap_init(self, *, config, transport=None):
+        bootstrap_init(self, config=config, transport=_RecordedKlineTransport(rows))
+
+    monkeypatch.setattr(TestnetKlineBootstrap, "__init__", recorded_bootstrap_init)
+    api = _RecordedRestApi()
+
+    def rest_api_factory(_credential):
+        return api
+
+    stale_config = replace(config, database_path=tmp_path / "recorded-stale.sqlite3")
+    with pytest.raises(TimeoutError, match="no current BBO"):
+        start_new_testnet_application(
+            stale_config,
+            clock=clock,
+            monotonic=lambda: 0.0,
+            rest_api_factory=rest_api_factory,
+            public_record_pump_factory=lambda _config: _Pump(
+                [BinanceGenerationStarted(generation), stale_bbo]
+            ),
+            private_stream_client_factory=lambda _credential: _PrivateClient(),
+        )
+
+    app_clock[0] = app_start.value
+    account_calls = 0
+    api = _RecordedRestApi()
+    pumps: list[_Pump] = []
+    sessions: list[TestnetApplicationStartupSession] = []
+
+    def fresh_run(supplied_config: TestnetApplicationConfig):
+        pump = _Pump([BinanceGenerationStarted(generation), stale_bbo, current_bbo])
+        pumps.append(pump)
+        session = start_new_testnet_application(
+            replace(supplied_config, credential_provider=_CredentialProvider()),
+            clock=clock,
+            monotonic=lambda: 0.0,
+            rest_api_factory=rest_api_factory,
+            public_record_pump_factory=lambda _config: pump,
+            private_stream_client_factory=lambda _credential: _PrivateClient(),
+        )
+        sessions.append(session)
+        return session
+
+    env = {
+        "GRIDLAB_TESTNET_MODE": "strategy",
+        "GRIDLAB_TESTNET_DATABASE": str(config.database_path),
+        "GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT": "25",
+        "GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION": "0.001",
+        "GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT": "6.5",
+    }
+    assert application_main(
+        ["plan-preview"],
+        fresh_run_factory=fresh_run,
+        clock=clock,
+        environ=env,
+    ) == 0
+    preview_report = json.loads(capsys.readouterr().out)
+    preview = SQLiteModeIsolatedRuntime.load_testnet_plan_preview(config.database_path)
+    startup_session = sessions[0]
+    assert preview_report["preview_digest"] == preview.preview_digest
+    assert preview_report["plan_confirmation_required"] is True
+    assert startup_session.rest_overlap_evidence.account_state.received_time.value - (
+        current_bbo.received_time.value
+    ) == timedelta(seconds=4)
+    assert pumps[0].consumed[1:] == [stale_bbo, current_bbo]
+    assert api.paths.count("/api/v3/account") >= 2
+    assert preview.order_intents
+    assert all(
+        intent.command_kind in {"BOOTSTRAP_BUY", "PLACE_RUNG_ORDER"}
+        and intent.schema_version == "testnet-plan-order-terms/v1"
+        and intent.intent_fingerprint.startswith("sha256:")
+        and intent.symbol == config.symbol
+        and dict(intent.wire_parameters)["newClientOrderId"] == intent.client_order_id
+        for intent in preview.order_intents
+    )
+
+    class _AcknowledgingAdapter:
+        environment = "testnet"
+
+        def __init__(self) -> None:
+            self.commands: list[object] = []
+
+        def dispatch(
+            self,
+            command,
+            *,
+            attempt_number,
+            dispatched_at,
+            follow_on_authorization=None,
+        ):
+            self.commands.append(command)
+            venue_order_id = api.accept_order(command)
+            observation = CommandDispatchObservation(
+                schema_version="runtime-command-dispatch-observation/v1",
+                command_id=command.command_id,
+                managed_order_id=command.managed_order_id,
+                acknowledgement=CommandAcknowledgement.ACCEPTED,
+                venue_order_id=venue_order_id,
+                venue_order_state=VenueOrderState.OPEN,
+                observed_at=dispatched_at,
+                reason="recorded_strategy_initial_order_acknowledgement",
+                attempt_number=attempt_number,
+            )
+            event = CanonicalEvent.create(
+                schema=observation.schema_version,
+                source=EventSource("binance-testnet", "order-acknowledgement"),
+                source_event_key=f"{command.command_id}:{attempt_number}",
+                source_sequence=attempt_number,
+                event_time=dispatched_at,
+                received_time=dispatched_at,
+                correlation_id=command.correlation_id,
+                causation_id=command.command_id,
+                payload={
+                    "command_id": observation.command_id,
+                    "managed_order_id": observation.managed_order_id,
+                    "acknowledgement": observation.acknowledgement.value,
+                    "venue_order_id": observation.venue_order_id,
+                    "venue_order_state": observation.venue_order_state.value,
+                    "reason": observation.reason,
+                },
+            )
+            return AdapterDispatchResult(
+                schema_version="runtime-adapter-dispatch-result/v1",
+                command_id=command.command_id,
+                transmitted=True,
+                ingress_item=RuntimeIngressItem(
+                    schema_version="runtime-ingress-item/v1",
+                    kind=IngressItemKind.COMMAND_ACKNOWLEDGEMENT,
+                    event=event,
+                    command_observation=observation,
+                ),
+                reason=observation.reason,
+            )
+
+    adapter = _AcknowledgingAdapter()
+
+    def open_existing(_config, *, clock=None):
+        return replace(
+            startup_session,
+            market_pump=_Resource(),
+            private_client=_Resource(),
+            private_connection=SimpleNamespace(subscription_id=17, close=lambda: None),
+            private_supervisor=None,
+            private_stream_client=None,
+            private_frame_pump=_Resource(),
+        )
+
+    monkeypatch.setattr(
+        testnet_application,
+        "_open_existing_testnet_application_session",
+        open_existing,
+    )
+
+    def session_runner(
+        session,
+        supplied_adapter,
+        *,
+        action,
+        operator_id,
+        clock,
+        stop_command_applied,
+    ):
+        assert action == "start"
+        assert stop_command_applied is False
+        assert supplied_adapter is adapter
+        runtime = session.runtime
+        while runtime.process_next(committed_at=clock()) is not None:
+            pass
+        budget = runtime.testnet_budget_snapshot()
+        assert budget.active_since == clock()
+        assert budget.effective_limits.active_duration_seconds == 300
+        assert budget.placement_intents == 0
+        initial_states = tuple(
+            state
+            for state in runtime.projection().command_states
+            if state.intent.command_kind.value in {"BOOTSTRAP_BUY", "PLACE_RUNG_ORDER"}
+        )
+        assert len(initial_states) == len(preview.order_intents)
+        initial = next(
+            state for state in initial_states
+        )
+        assert initial.intent.exact_order_intent is not None
+        dispatched_count = testnet_application._dispatch_testnet_outbox_until_idle(
+            session,
+            supplied_adapter,
+            clock=clock,
+            max_commands=len(initial_states) + 1,
+        )
+        assert dispatched_count == len(initial_states), (
+            f"stop_reason={runtime.testnet_budget_snapshot().stop_reason!r}; "
+            f"placement_intents={runtime.testnet_budget_snapshot().placement_intents}; "
+            f"runtime_phase={runtime.projection().runtime_phase!r}; "
+            f"commands={tuple(
+                (state.intent.command_kind.value, state.lifecycle.value, state.last_reason)
+                for state in runtime.projection().command_states
+            )!r}"
+        )
+        assert runtime.testnet_budget_snapshot().placement_intents == dispatched_count
+        dispatched = next(
+            state
+            for state in runtime.projection().command_states
+            if state.intent.command_id == initial.intent.command_id
+        )
+        assert runtime.testnet_order_binding(
+            managed_client_order_id(dispatched.intent)
+        ).venue_order_id == api.venue_order_ids_by_client_id[
+            managed_client_order_id(dispatched.intent)
+        ]
+        return {"lifecycle_action": "start", "started": True}
+
+    result = application_main(
+        [
+            "start",
+            "--confirm-start",
+            "--confirm-plan-digest",
+            preview.preview_digest,
+            "--operator-id",
+            "recorded-strategy-operator",
+        ],
+        adapter_factory=lambda *_args, **_kwargs: adapter,
+        session_runner=session_runner,
+        clock=clock,
+        environ=env,
+    )
+    start_report = json.loads(capsys.readouterr().out)
+    assert result == 0
+    assert start_report["lifecycle_action"] == "start"
+    assert len(adapter.commands) == len(preview.order_intents)
+    assert api.reconciled_order_counts[-len(adapter.commands):] == list(
+        range(1, len(adapter.commands) + 1)
+    )
+    assert all(command.command_kind.value in {
+        "BOOTSTRAP_BUY",
+        "PLACE_RUNG_ORDER",
+    } for command in adapter.commands)
+    assert (
+        startup_session.runtime.testnet_budget_snapshot().placement_intents
+        == len(preview.order_intents)
+    )
+
+
+def test_strategy_stop_schedules_only_registry_bound_strategy_order_cancellations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gridlab.runtime.contracts import CommandIntentKind, VenueOrderState
+    from gridlab.runtime.isolated import OperatorCommandLifecycle
+
+    strategy_bootstrap_id = content_identity("strategy-stop-bootstrap", 1)
+    strategy_rung_id = content_identity("strategy-stop-rung", 1)
+    strategy_partial_rung_id = content_identity("strategy-stop-partial-rung", 1)
+    diagnostic_id = content_identity("strategy-stop-diagnostic", 1)
+    unrelated_id = content_identity("strategy-stop-unrelated", 1)
+
+    def command_state(managed_order_id: str, kind: CommandIntentKind):
+        return SimpleNamespace(
+            intent=SimpleNamespace(
+                managed_order_id=managed_order_id,
+                command_kind=kind,
+            ),
+            venue_order_state=VenueOrderState.OPEN,
+        )
+
+    states = (
+        command_state(strategy_bootstrap_id, CommandIntentKind.BOOTSTRAP_BUY),
+        command_state(strategy_rung_id, CommandIntentKind.PLACE_RUNG_ORDER),
+        # A partially-filled venue order remains OPEN in the durable command
+        # projection until its remainder is terminal.
+        command_state(strategy_partial_rung_id, CommandIntentKind.PLACE_RUNG_ORDER),
+        command_state(diagnostic_id, CommandIntentKind.DIAGNOSTIC_LIMIT_ORDER),
+        command_state(unrelated_id, CommandIntentKind.CANCEL_MANAGED_ORDER),
+    )
+
+    class _Runtime:
+        is_testnet_diagnostic_order = False
+
+        def __init__(self) -> None:
+            self.stop_latched = False
+            self.queued: list[tuple[str, DomainTime]] = []
+
+        def projection(self):
+            return SimpleNamespace(
+                run_id=content_identity("strategy-stop-run", 1),
+                dispatch_interlock_active=self.stop_latched,
+                command_states=states,
+            )
+
+        def admit_operator_command(self, request, *, admitted_at):
+            return SimpleNamespace(
+                admitted=True,
+                command_id=request.command_id,
+                lifecycle=OperatorCommandLifecycle.PREVIEW_ISSUED,
+                refusal_reason=None,
+            )
+
+        def confirm_operator_command(self, command_id, *, confirmed_at):
+            self.stop_latched = True
+            return SimpleNamespace(
+                admitted=True,
+                command_id=command_id,
+                lifecycle=OperatorCommandLifecycle.APPLIED,
+                refusal_reason=None,
+            )
+
+        def testnet_order_binding(self, client_order_id):
+            digest = client_order_id.removeprefix("gl")
+            managed_order_id = next(
+                identity
+                for identity in (
+                    strategy_bootstrap_id,
+                    strategy_rung_id,
+                    strategy_partial_rung_id,
+                    diagnostic_id,
+                    unrelated_id,
+                )
+                if identity.split(":", 1)[1].startswith(digest)
+            )
+            return SimpleNamespace(
+                venue_order_id=(
+                    "701" if managed_order_id in {
+                        strategy_bootstrap_id,
+                        strategy_rung_id,
+                        strategy_partial_rung_id,
+                    }
+                    else "702"
+                )
+            )
+
+        def queue_testnet_cancel_for_managed_order(self, *, managed_order_id, requested_at):
+            assert self.stop_latched is True
+            self.queued.append((managed_order_id, requested_at))
+
+        def process_next(self, *, committed_at):
+            return None
+
+    runtime = _Runtime()
+    monkeypatch.setattr(
+        testnet_application,
+        "testnet_application_evidence_report",
+        lambda _config, _runtime, *, lifecycle_action, **_kwargs: {
+            "lifecycle_action": lifecycle_action
+        },
+    )
+
+    result = TestnetApplicationControl(
+        config=TestnetApplicationConfig(database_path=tmp_path / "strategy-stop.sqlite3"),
+        clock=lambda: _NOW,
+    ).invoke(
+        runtime,
+        action="stop",
+        operator_id="strategy-stop-operator",
+        confirmed=True,
+    )
+
+    assert runtime.stop_latched is True
+    assert result["lifecycle_action"] == "stop"
+    assert {managed_order_id for managed_order_id, _at in runtime.queued} == {
+        strategy_bootstrap_id,
+        strategy_rung_id,
+        strategy_partial_rung_id,
+    }
+    assert all(queued_at == _NOW for _managed_order_id, queued_at in runtime.queued)
+
+
+def test_stop_during_placement_dispatch_cancels_the_late_acknowledgement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gridlab.runtime.contracts import CommandIntentKind, VenueOrderState
+
+    managed_order_id = content_identity("stop-during-dispatch-order", 1)
+    placement_command_id = content_identity("stop-during-dispatch-command", 1)
+    cancel_command_id = content_identity("stop-during-dispatch-cancel", 1)
+    placement_state = SimpleNamespace(
+        intent=SimpleNamespace(
+            managed_order_id=managed_order_id,
+            command_kind=CommandIntentKind.BOOTSTRAP_BUY,
+        ),
+        venue_order_state=None,
+    )
+
+    class _Runtime:
+        def __init__(self) -> None:
+            self.stop_latched = False
+            self.expected_managed_order_id = managed_order_id
+            self.stop_scan_queued = 0
+            self.cancel_pending = False
+            self.cancel_dispatched = False
+            self.dispatched_command_ids: list[str] = []
+
+        def projection(self):
+            return SimpleNamespace(
+                dispatch_interlock_active=self.stop_latched,
+                command_states=(placement_state,),
+            )
+
+        def testnet_order_binding(self, _client_order_id):
+            return SimpleNamespace(venue_order_id="venue-order-1")
+
+        def queue_testnet_cancel_for_managed_order(self, *, managed_order_id, requested_at):
+            assert managed_order_id == self.expected_managed_order_id
+            assert requested_at == _NOW
+            self.cancel_pending = True
+
+        def process_next(self, *, committed_at):
+            return None
+
+        def admit_transport_observation(self, _result, *, committed_at):
+            return SimpleNamespace(admitted=True, duplicate=False)
+
+        def dispatch_next(self, _adapter, *, dispatched_at):
+            if not self.dispatched_command_ids:
+                self.dispatched_command_ids.append(placement_command_id)
+                # The durable STOP path runs while dispatch_next is still in
+                # its adapter call and therefore sees no open venue binding.
+                self.stop_latched = True
+                self.stop_scan_queued = testnet_application._queue_testnet_strategy_stop_cancellations(
+                    self,
+                    requested_at=_NOW,
+                )
+                assert self.stop_scan_queued == 0
+                placement_state.venue_order_state = VenueOrderState.OPEN
+                return SimpleNamespace(command_id=placement_command_id)
+            if self.cancel_pending and not self.cancel_dispatched:
+                self.cancel_dispatched = True
+                self.dispatched_command_ids.append(cancel_command_id)
+                return SimpleNamespace(command_id=cancel_command_id)
+            return None
+
+    runtime = _Runtime()
+    config = TestnetApplicationConfig(database_path=tmp_path / "stop-dispatch-race.sqlite3")
+    market_generation = SimpleNamespace(source_identity=content_identity("stop-dispatch-generation", 1))
+    session = testnet_application.TestnetApplicationStartupSession(
+        runtime=runtime,
+        config=config,
+        credential=object(),
+        rest_api=object(),
+        market_pump=object(),
+        private_client=object(),
+        private_connection=object(),
+        market_ingress=SimpleNamespace(generation=market_generation),
+        active_market_generation=market_generation,
+        latest_closed_klines=(),
+        venue_rules=object(),
+    )
+    monkeypatch.setattr(
+        testnet_application,
+        "_refresh_testnet_active_account_overlap",
+        lambda *_args, **_kwargs: SimpleNamespace(),
+    )
+
+    dispatched = testnet_application._dispatch_testnet_outbox_until_idle(
+        session,
+        object(),
+        clock=lambda: _NOW,
+        max_commands=3,
+    )
+
+    assert dispatched == 2
+    assert runtime.dispatched_command_ids == [placement_command_id, cancel_command_id]
+    assert runtime.cancel_pending is True
+    assert runtime.cancel_dispatched is True
+
+
+def test_testnet_active_session_refuses_old_generation_bbo_after_close(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from gridlab.runtime.binance_public import (
+        BinanceCaptureMetrics,
+        BinanceGenerationClosed,
+    )
+    from gridlab.runtime.market_data import CaptureQuality, DepthDecision
+    from gridlab.runtime.testnet_application import (
+        TestnetApplicationStartupSession,
+        run_testnet_active_session,
+    )
+
+    config = TestnetApplicationConfig(database_path=tmp_path / "closed-market.sqlite3")
+    market_config = config.market_data_config()
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-testnet-public",
+        endpoint=market_config.websocket_endpoint,
+        subscriptions=market_config.stream_names,
+        source_identity=content_identity("closed-market-generation", 1),
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=DomainTime(_NOW.value - timedelta(minutes=1)),
+        ended_at=None,
+    )
+    closed_generation = replace(
+        generation,
+        ended_at=_NOW,
+        closure_reason="recorded_stream_closed",
+    )
+    bbo = normalize_binance_public_message(
+        json.dumps(
+            {
+                "stream": "btcusdt@bookTicker",
+                "data": {
+                    "u": 1,
+                    "s": "BTCUSDT",
+                    "b": "100.49",
+                    "B": "0.5",
+                    "a": "100.50",
+                    "A": "0.5",
+                },
+            },
+            separators=(",", ":"),
+        ),
+        config=market_config,
+        received_time=_NOW,
+        generation_identity=generation.source_identity,
+    )
+
+    class _Runtime:
+        def __init__(self) -> None:
+            self.generation_active = True
+            self.stop_latched = False
+
+        def testnet_budget_snapshot(self):
+            return SimpleNamespace(
+                active_since=_NOW,
+                effective_limits=SimpleNamespace(active_duration_seconds=300),
+            )
+
+        def close_testnet_market_generation(self, *_args, **_kwargs):
+            self.generation_active = False
+
+        def admit_testnet_market_observation(self, **_kwargs):
+            if not self.generation_active:
+                raise ValueError("Testnet market observation requires its active registered generation")
+            return SimpleNamespace(admitted=True, duplicate=False)
+
+        def process_next(self, *, committed_at):
+            return None
+
+    class _Pump:
+        def __init__(self) -> None:
+            self.records = [
+                BinanceGenerationClosed(
+                    generation=closed_generation,
+                    depth_decision=DepthDecision.ACCEPT,
+                    quality=CaptureQuality.HEALTHY,
+                    metrics=BinanceCaptureMetrics(0, 0, 0, 0, 0, 1, 1, 0),
+                ),
+                bbo,
+            ]
+
+        def poll(self, *, timeout_seconds):
+            return self.records.pop(0) if self.records else None
+
+    runtime = _Runtime()
+    ingress = TestnetMarketDataRuntimeIngress(runtime=runtime, config=config)
+    ingress.adopt_initial_generation(generation)
+    session = TestnetApplicationStartupSession(
+        runtime=runtime,
+        config=config,
+        credential=object(),
+        rest_api=object(),
+        market_pump=_Pump(),
+        private_client=object(),
+        private_connection=object(),
+        market_ingress=ingress,
+        active_market_generation=generation,
+        latest_closed_klines=(),
+        venue_rules=object(),
+        private_frame_pump=SimpleNamespace(poll=lambda **_kwargs: None),
+    )
+
+    actions = []
+
+    def latch_stop(_control, runtime_arg, *, action, **_kwargs):
+        actions.append(action)
+        runtime_arg.stop_latched = True
+
+    monkeypatch.setattr(TestnetApplicationControl, "invoke", latch_stop)
+    monkeypatch.setattr(
+        testnet_application,
+        "_dispatch_testnet_outbox_until_idle",
+        lambda *_args, **_kwargs: 0,
+    )
+
+    with pytest.raises(ValueError, match="active registered generation"):
+        run_testnet_active_session(
+            session,
+            adapter=object(),
+            action="start",
+            operator_id="closed-market-operator",
+            clock=lambda: _NOW,
+            sleep=lambda _seconds: None,
+        )
+
+    assert runtime.generation_active is False
+    assert runtime.stop_latched is True
+    assert actions == ["stop"]
+
+
+@pytest.mark.parametrize("has_rest_kline_overlap", [True, False])
+def test_testnet_application_reconnect_requires_recorded_rest_kline_bridge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    has_rest_kline_overlap: bool,
+) -> None:
+    from gridlab.runtime.binance_public import BinanceGenerationStarted
+    from gridlab.runtime.testnet_private_api import TestnetRestEvidence
+    from gridlab.runtime.testnet_application import (
+        TestnetApplicationStartupSession,
+        _rebind_testnet_market_generation,
+    )
+
+    config = TestnetApplicationConfig(database_path=tmp_path / "reconnect.sqlite3")
+    market_config = config.market_data_config()
+    previous_generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-testnet-public",
+        endpoint=market_config.websocket_endpoint,
+        subscriptions=market_config.stream_names,
+        source_identity=content_identity("reconnect-prior-generation", 1),
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_NOW,
+        ended_at=None,
+    )
+    replacement_generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-testnet-public",
+        endpoint=market_config.websocket_endpoint,
+        subscriptions=market_config.stream_names,
+        source_identity=content_identity("reconnect-next-generation", 1),
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_NOW,
+        ended_at=None,
+    )
+    prior_rows = [
+        _kline(_FIRST_OPEN_MS + index * 60_000)
+        for index in range(config.initial_kline_bars)
+    ]
+    if has_rest_kline_overlap:
+        replacement_rows = prior_rows
+    else:
+        replacement_rows = [
+            _kline(
+                _FIRST_OPEN_MS
+                + (config.initial_kline_bars + index) * 60_000
+            )
+            for index in range(config.initial_kline_bars)
+        ]
+    prior_events = TestnetKlineBootstrap(
+        config=config,
+        transport=_RecordedKlineTransport(prior_rows),
+    ).fetch_closed_klines(
+        config.initial_kline_bars,
+        generation_identity=previous_generation.source_identity,
+        received_at=_NOW,
+        venue_server_time_ms=_FIRST_OPEN_MS + config.initial_kline_bars * 60_000 + 30_000,
+    )
+    latest_close = int(replacement_rows[-1][6])
+    reconnect_at = DomainTime(
+        datetime.fromtimestamp((latest_close + 5_000) / 1000, tz=timezone.utc)
+    )
+    recorded_rest = _RecordedKlineTransport(replacement_rows)
+    bootstrap_init = TestnetKlineBootstrap.__init__
+
+    def reconnect_bootstrap_init(self, *, config, transport=None):
+        bootstrap_init(self, config=config, transport=recorded_rest)
+
+    monkeypatch.setattr(TestnetKlineBootstrap, "__init__", reconnect_bootstrap_init)
+
+    class _RestApi:
+        def server_time(self):
+            body = {"serverTime": latest_close + 30_000}
+            return TestnetRestEvidence(
+                method="GET",
+                path="/api/v3/time",
+                body=body,
+                raw_payload=json.dumps(body, separators=(",", ":")),
+                received_at=reconnect_at,
+                status_code=200,
+            )
+
+    class _Runtime:
+        def __init__(self) -> None:
+            self.active_generation = previous_generation.source_identity
+            self.generation_events = []
+            self.admitted_events = []
+
+        def close_testnet_market_generation(self, identity, *, closed_at, reason):
+            self.generation_events.append(("closed", identity, closed_at, reason))
+            self.active_generation = None
+
+        def admit_testnet_market_generation(
+            self, generation, *, committed_at, gap_reconciliation_identity
+        ):
+            self.generation_events.append(
+                ("reconciled", generation, committed_at, gap_reconciliation_identity)
+            )
+            self.active_generation = generation.source_identity
+
+        def testnet_latest_closed_klines(self, *, limit, interval):
+            assert limit == config.initial_kline_bars
+            assert interval == "1m"
+            return (prior_events[-1].closed_kline,)
+
+        def admit_testnet_market_observation(self, **kwargs):
+            assert self.active_generation == kwargs["generation"].source_identity
+            self.admitted_events.append(kwargs)
+            return SimpleNamespace(admitted=True, duplicate=False)
+
+        def process_next(self, *, committed_at):
+            return None
+
+    runtime = _Runtime()
+    ingress = TestnetMarketDataRuntimeIngress(runtime=runtime, config=config)
+    ingress.adopt_initial_generation(previous_generation)
+    session = TestnetApplicationStartupSession(
+        runtime=runtime,
+        config=config,
+        credential=object(),
+        rest_api=_RestApi(),
+        market_pump=object(),
+        private_client=object(),
+        private_connection=object(),
+        market_ingress=ingress,
+        active_market_generation=previous_generation,
+        latest_closed_klines=prior_events,
+        venue_rules=object(),
+        market_gap_open=True,
+    )
+
+    if not has_rest_kline_overlap:
+        with pytest.raises(ValueError, match="do not overlap"):
+            _rebind_testnet_market_generation(
+                session,
+                BinanceGenerationStarted(replacement_generation),
+                clock=lambda: reconnect_at,
+            )
+        assert runtime.generation_events == []
+        assert session.market_ingress.generation == previous_generation
+        return
+
+    _rebind_testnet_market_generation(
+        session,
+        BinanceGenerationStarted(replacement_generation),
+        clock=lambda: reconnect_at,
+    )
+
+    assert session.market_ingress.generation.predecessor_identity == previous_generation.source_identity
+    assert session.market_ingress.generation.continuity == "reconciled"
+    assert runtime.generation_events[0][0] == "closed"
+    assert runtime.generation_events[1][0] == "reconciled"
+    assert runtime.generation_events[1][3].startswith("sha256:")
+    assert runtime.admitted_events
+    assert all(
+        item["generation"].source_identity == session.market_ingress.generation.source_identity
+        for item in runtime.admitted_events
+    )
+    assert session.market_gap_open is True
+
+
+def test_testnet_private_interruption_recovery_requires_explicit_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gridlab.runtime.testnet_user_stream as testnet_user_stream
+    from gridlab.runtime.testnet_application import (
+        TestnetApplicationStartupSession,
+        _attach_testnet_private_supervisor,
+    )
+
+    config = TestnetApplicationConfig(database_path=tmp_path / "private-recovery.sqlite3")
+    market_config = config.market_data_config()
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-testnet-public",
+        endpoint=market_config.websocket_endpoint,
+        subscriptions=market_config.stream_names,
+        source_identity=content_identity("private-recovery-generation", 1),
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_NOW,
+        ended_at=None,
+    )
+
+    class _Runtime:
+        def __init__(self) -> None:
+            self.closed = []
+            self.gaps = []
+
+        def close_testnet_market_generation(self, identity, *, closed_at, reason):
+            self.closed.append((identity, closed_at, reason))
+
+        def mark_testnet_private_stream_gap(self, *, reason, observed_at):
+            self.gaps.append((reason, observed_at))
+
+    class _Supervisor:
+        def __init__(self, _client, **kwargs):
+            self.callbacks = kwargs
+
+    runtime = _Runtime()
+    ingress = TestnetMarketDataRuntimeIngress(runtime=runtime, config=config)
+    ingress.adopt_initial_generation(generation)
+    session = TestnetApplicationStartupSession(
+        runtime=runtime,
+        config=config,
+        credential=object(),
+        rest_api=object(),
+        market_pump=object(),
+        private_client=object(),
+        private_connection=object(),
+        market_ingress=ingress,
+        active_market_generation=generation,
+        latest_closed_klines=(),
+        venue_rules=object(),
+    )
+    reopened = SimpleNamespace(continuation_calls=[])
+    monkeypatch.setattr(testnet_user_stream, "TestnetUserDataStreamSupervisor", _Supervisor)
+    monkeypatch.setattr(
+        testnet_application,
+        "reopen_testnet_application",
+        lambda *_args, **_kwargs: reopened,
+    )
+
+    _attach_testnet_private_supervisor(session)
+    on_gap = session.private_supervisor.callbacks["on_gap"]
+    reconcile = session.private_supervisor.callbacks["reconcile_overlap"]
+    on_gap(_NOW)
+    completed = reconcile(_NOW)
+
+    assert session.private_gap_open.is_set()
+    assert session.market_gap_open is True
+    assert runtime.closed == [
+        (generation.source_identity, _NOW, "testnet_private_stream_gap")
+    ]
+    assert runtime.gaps == [("testnet_private_stream_interrupted", _NOW)]
+    assert completed is False
+    assert session.runtime is reopened
+    assert reopened.continuation_calls == []

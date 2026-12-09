@@ -170,6 +170,14 @@ phase, a configured stream name when safely identifiable, and a payload hash.
 That queue-residence measure is distinct from the exchange event timestamp and
 does not identify the upstream cause of a delay by itself.
 
+A fatal `DEPTH_BRIDGE_TIMEOUT` means the connector did not observe a valid
+WebSocket depth update range beginning at or covering the REST depth snapshot's
+`lastUpdateId+1` before its existing five-second bridge deadline. This
+condition identifies the failed bridge check only; it does not prove that no
+frames arrived or that all observed ranges were unusable. Preserve the timeout
+and freshness bounds while adding redacted frame counts/range diagnostics
+before another strategy preview attempt.
+
 Strategy startup also depends on DNS and WebSocket connectivity to the
 configured public market stream host, `stream.testnet.binance.vision`. If name
 resolution fails, read-only REST checks may still succeed, but strategy startup
@@ -177,6 +185,44 @@ stops before saving a plan. The historical `STALE_MARKET_EVENT` and connector
 generation incidents belong to this stream-dependent M3 strategy path unless
 new evidence establishes a dependency in the REST-based M2 diagnostic path.
 Never reuse a stale market generation to bypass overlap reconciliation.
+
+### Strategy placement, fill, and restart
+
+The saved strategy preview is the operator-reviewed set of exact order terms.
+At confirmed START, the runtime repeats the canonical decision with fresh
+safety evidence, checks that venue, scope, command, and economic terms still
+match the preview, and admits the saved reviewed commands. A changed order
+term refuses START and latches STOP before adapter dispatch. Placement counters
+advance when a placement reaches dispatch preparation; previewed or merely
+admitted commands do not count as submitted intents.
+
+The runtime resolves a paired or replacement order only after its source fill
+is terminal, registry-bound, economically settled, and reconciled with
+authenticated Testnet REST trade/account facts. Pending ingress defers the
+decision. A partial fill whose order remainder is cancelled is not converted
+into a full-fill follow-on; the runtime refuses that consequence and latches
+STOP for reconciliation.
+
+After every placement acknowledgement, the application admits the typed
+adapter observation and reads authenticated open orders, trade overlap, and a
+full account snapshot before dispatching another placement. The next intent is
+blocked if those facts do not reconcile with the durable allocation and
+reservation journal. This prevents a second order from consuming a stale
+pre-placement free/locked snapshot; it does not relax account-divergence gates.
+
+After a process restart, use `restart` with the exact saved preview digest and
+current authenticated REST overlap. The application preserves the original
+active deadline and all durable counters; it does not replay the initial plan.
+Any already admitted, undispatched fill consequence must still match its
+reconciled source execution and saved order terms before the runtime rebinds
+its proof to the renewed continuation authorization. If any fact is missing or
+conflicts, continuation fails closed and leaves the run stopped for recovery.
+
+Strategy STOP latches the exposure interlock first, queues cancellations only
+for registry-bound managed strategy orders, then performs authenticated REST
+order/trade/account reconciliation. It retains any resulting base holdings.
+Do not delete or replace the run database when a command, managed order, fill,
+reservation, or account snapshot remains unresolved.
 
 ## Testnet server-time compensation
 

@@ -1,0 +1,328 @@
+from __future__ import annotations
+
+import json
+import threading
+from datetime import datetime, timedelta, timezone
+
+import gridlab.runtime.binance_public as binance_public
+from gridlab.canonical.events import DomainTime
+from gridlab.runtime.binance_public import (
+    BinanceConnectorIncident,
+    BinanceDepthSnapshotRecord,
+    BinanceGenerationClosed,
+    BinanceGenerationStarted,
+    BinanceHttpResponse,
+    BinancePublicMarketDataConfig,
+    BinancePublicMarketDataConnector,
+    BinancePublicMarketDataEnvironment,
+    BinancePublicMarketEvent,
+)
+from gridlab.runtime.market_data import CaptureQuality, DepthDecision, MarketEventKind
+
+
+_NOW = DomainTime(datetime(2026, 12, 1, 23, 0, tzinfo=timezone.utc))
+
+
+class _ControlledMonotonic:
+    def __init__(self) -> None:
+        self._value = 0.0
+        self._lock = threading.Lock()
+
+    def __call__(self) -> float:
+        with self._lock:
+            return self._value
+
+    def advance(self, seconds: float) -> None:
+        with self._lock:
+            self._value += seconds
+
+
+class _RecordedWebSocketSession:
+    def __init__(self, messages: tuple[str, ...]) -> None:
+        self._messages = iter(messages)
+
+    def recv(self, _timeout: float) -> str | None:
+        try:
+            return next(self._messages)
+        except StopIteration:
+            return None
+
+    def close(self) -> None:
+        return None
+
+
+class _RecordedWebSocketTransport:
+    def __init__(self, sessions: tuple[_RecordedWebSocketSession, ...]) -> None:
+        self._sessions = iter(sessions)
+        self.urls: list[str] = []
+
+    def connect(self, url: str, *, config: BinancePublicMarketDataConfig):
+        assert config.market_data_environment is BinancePublicMarketDataEnvironment.TESTNET
+        self.urls.append(url)
+        return next(self._sessions)
+
+
+class _BufferedDepthTracker:
+    def __init__(self) -> None:
+        self.depth_frames = 0
+        self._condition = threading.Condition()
+
+    def record(self) -> None:
+        with self._condition:
+            self.depth_frames += 1
+            self._condition.notify_all()
+
+    def wait_for(self, count: int) -> bool:
+        with self._condition:
+            return self._condition.wait_for(lambda: self.depth_frames >= count, timeout=2.0)
+
+
+class _RecordedDepthRestTransport:
+    def __init__(
+        self,
+        *,
+        tracker: _BufferedDepthTracker,
+        monotonic: _ControlledMonotonic,
+        advances_by_request: tuple[float, ...] = (),
+    ) -> None:
+        self._tracker = tracker
+        self._monotonic = monotonic
+        self._advances = advances_by_request
+        self.requests = 0
+
+    def get_depth_snapshot(
+        self,
+        *,
+        symbol: str,
+        limit: int,
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> BinanceHttpResponse:
+        assert symbol == "BTCUSDT"
+        assert limit > 0
+        assert timeout_seconds > 0
+        assert max_response_bytes > 0
+        self.requests += 1
+        assert self._tracker.wait_for(self.requests), "recorded depth event was not buffered"
+        if self.requests <= len(self._advances):
+            self._monotonic.advance(self._advances[self.requests - 1])
+        return BinanceHttpResponse(
+            status_code=200,
+            headers={},
+            body=b'{"lastUpdateId":100,"bids":[["100.00","1.00"]],"asks":[["101.00","1.00"]]}',
+        )
+
+
+def _depth_message() -> str:
+    return json.dumps(
+        {
+            "stream": "btcusdt@depth@100ms",
+            "data": {
+                "e": "depthUpdate",
+                "E": int(_NOW.value.timestamp() * 1000) + 200,
+                "s": "BTCUSDT",
+                "U": 101,
+                "u": 101,
+                "b": [["100.00", "1.00"]],
+                "a": [],
+            },
+        },
+        separators=(",", ":"),
+    )
+
+
+def _bbo_message(update_id: int) -> str:
+    return json.dumps(
+        {
+            "stream": "btcusdt@bookTicker",
+            "data": {
+                "u": update_id,
+                "s": "BTCUSDT",
+                "b": "100.00",
+                "B": "1.00",
+                "a": "101.00",
+                "A": "1.00",
+            },
+        },
+        separators=(",", ":"),
+    )
+
+
+def _connector(
+    *,
+    sessions: tuple[_RecordedWebSocketSession, ...],
+    monotonic: _ControlledMonotonic,
+    wall_clock=lambda: _NOW,
+    advances_by_request: tuple[float, ...] = (),
+    generation_ids: tuple[str, ...] = ("generation-1",),
+    max_reconnects: int = 0,
+    sleeper=lambda _seconds: None,
+    tracker: _BufferedDepthTracker | None = None,
+) -> tuple[
+    BinancePublicMarketDataConnector,
+    _RecordedDepthRestTransport,
+    _RecordedWebSocketTransport,
+]:
+    tracker = tracker or _BufferedDepthTracker()
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        raw_trade_stream_enabled=False,
+        max_event_age_seconds=2.0,
+        connection_timeout_seconds=1.0,
+        receive_poll_seconds=0.005,
+        depth_bridge_timeout_seconds=0.5,
+        close_timeout_seconds=0.5,
+        max_reconnects=max_reconnects,
+        market_data_environment=BinancePublicMarketDataEnvironment.TESTNET,
+    )
+    websocket = _RecordedWebSocketTransport(sessions)
+    rest = _RecordedDepthRestTransport(
+        tracker=tracker,
+        monotonic=monotonic,
+        advances_by_request=advances_by_request,
+    )
+    original_buffer = binance_public._FrameBuffer
+
+    class _TrackingFrameBuffer(original_buffer):
+        def append(self, frame):
+            appended = super().append(frame)
+            if appended and "btcusdt@depth@100ms" in frame.raw_message:
+                tracker.record()
+            return appended
+
+    # Tie the synthetic REST response to a frame that has actually entered
+    # the connector's bounded receive buffer.
+    binance_public._FrameBuffer = _TrackingFrameBuffer
+    connector = BinancePublicMarketDataConnector(
+        config,
+        websocket_transport=websocket,
+        depth_rest_transport=rest,
+        wall_clock=wall_clock,
+        monotonic_clock=monotonic,
+        sleeper=sleeper,
+        generation_identity_factory=iter(generation_ids).__next__,
+    )
+    connector._test_restore_frame_buffer = original_buffer
+    return connector, rest, websocket
+
+
+def _restore_frame_buffer(
+    connector: BinancePublicMarketDataConnector,
+) -> None:
+    binance_public._FrameBuffer = connector._test_restore_frame_buffer
+    del connector._test_restore_frame_buffer
+
+
+def test_frame_at_two_second_monotonic_queue_boundary_is_admitted() -> None:
+    monotonic = _ControlledMonotonic()
+    connector, rest, websocket = _connector(
+        sessions=(_RecordedWebSocketSession((_depth_message(),)),),
+        monotonic=monotonic,
+        advances_by_request=(2.0,),
+    )
+    try:
+        records = list(connector.records(max_reconnects=0))
+    finally:
+        _restore_frame_buffer(connector)
+
+    events = [record for record in records if isinstance(record, BinancePublicMarketEvent)]
+    snapshots = [record for record in records if isinstance(record, BinanceDepthSnapshotRecord)]
+    closed = next(record for record in records if isinstance(record, BinanceGenerationClosed))
+    stale = [
+        record
+        for record in records
+        if isinstance(record, BinanceConnectorIncident)
+        and record.incident.kind == "STALE_MARKET_EVENT"
+    ]
+
+    assert rest.requests == 1
+    assert len(snapshots) == 1
+    assert any(event.kind is MarketEventKind.DEPTH_DIFF for event in events)
+    assert stale == []
+    assert closed.metrics.maximum_queue_age_milliseconds == 2000
+    assert websocket.urls and "testnet.binance.vision" in websocket.urls[0]
+
+
+def test_stale_queued_frame_closes_generation_before_fresh_reconnect_data() -> None:
+    monotonic = _ControlledMonotonic()
+    tracker = _BufferedDepthTracker()
+    connector, rest, _websocket = _connector(
+        sessions=(
+            _RecordedWebSocketSession((_depth_message(),)),
+            _RecordedWebSocketSession((_depth_message(), _bbo_message(7))),
+        ),
+        monotonic=monotonic,
+        advances_by_request=(2.001,),
+        generation_ids=("generation-old", "generation-current"),
+        max_reconnects=1,
+        sleeper=lambda _seconds: None,
+        tracker=tracker,
+    )
+    try:
+        records = list(connector.records(max_reconnects=1))
+    finally:
+        _restore_frame_buffer(connector)
+
+    starts = [record for record in records if isinstance(record, BinanceGenerationStarted)]
+    closed = [record for record in records if isinstance(record, BinanceGenerationClosed)]
+    stale = next(
+        record
+        for record in records
+        if isinstance(record, BinanceConnectorIncident)
+        and record.incident.kind == "STALE_MARKET_EVENT"
+    )
+    bbo_events = [
+        record
+        for record in records
+        if isinstance(record, BinancePublicMarketEvent)
+        and record.kind is MarketEventKind.BBO
+    ]
+
+    assert rest.requests == 2
+    assert len(starts) == 2
+    assert starts[0].generation.source_identity == "generation-old"
+    assert starts[1].generation.source_identity == "generation-current"
+    assert starts[1].generation.predecessor_identity == "generation-old"
+    assert starts[1].generation.continuity == "gap"
+    assert closed[0].generation.source_identity == "generation-old"
+    assert closed[0].generation.closure_reason == "STALE_EVENT"
+    assert closed[0].quality is CaptureQuality.FAILED
+    assert closed[0].depth_decision is DepthDecision.FAIL
+    assert closed[0].generation.continuity == "gap"
+    assert len(bbo_events) == 1
+    assert bbo_events[0].generation_identity == "generation-current"
+    assert "queue_age_ms=" in stale.incident.detail
+    assert float(stale.incident.detail.split("queue_age_ms=", 1)[1].split(";", 1)[0]) > 2000
+    assert "limit_ms=2000.000" in stale.incident.detail
+    assert "clock_domain=monotonic" in stale.incident.detail
+    assert "phase=depth_snapshot_bridge" in stale.incident.detail
+    assert "stream=btcusdt@depth@100ms" in stale.incident.detail
+    assert stale.incident.event_identity is not None
+    assert _depth_message() not in stale.incident.detail
+
+
+def test_stale_exchange_timestamp_is_rejected_without_queue_delay() -> None:
+    monotonic = _ControlledMonotonic()
+    later_wall_time = DomainTime(_NOW.value + timedelta(seconds=10))
+    connector, rest, _websocket = _connector(
+        sessions=(_RecordedWebSocketSession((_depth_message(),)),),
+        monotonic=monotonic,
+        wall_clock=lambda: later_wall_time,
+    )
+    try:
+        records = list(connector.records(max_reconnects=0))
+    finally:
+        _restore_frame_buffer(connector)
+
+    closed = next(record for record in records if isinstance(record, BinanceGenerationClosed))
+    incidents = [
+        record
+        for record in records
+        if isinstance(record, BinanceConnectorIncident) and record.fatal
+    ]
+
+    assert rest.requests == 1
+    assert closed.generation.closure_reason == "STALE_EXCHANGE_TIME"
+    assert closed.metrics.maximum_queue_age_milliseconds == 0
+    assert any(record.incident.kind == "STALE_EXCHANGE_TIME" for record in incidents)
+    assert not any(record.incident.kind == "STALE_MARKET_EVENT" for record in incidents)

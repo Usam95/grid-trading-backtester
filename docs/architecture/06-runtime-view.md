@@ -72,7 +72,7 @@ for sampling limits, report fields, failure behavior, and replacement steps.
 | Deterministic fake venue | Controlled command outcomes and recovery cases | Test evidence only |
 | Production-Data Paper Run | Production public data; locally simulated orders, fills, balances, fees | No executable venue orders |
 | Testnet Order Smoke (M2) | Authenticated Testnet account/order/trade reconciliation, current venue rules, calibrated Testnet clock, and a timestamped REST book-ticker snapshot; one diagnostic passive BUY | Integration evidence only; no strategy epoch or WebSocket-generation continuity claim |
-| Testnet Strategy (M3) | Testnet rules, authenticated account/user stream, Kline warmup, current same-generation public BBO, and canonical strategy decisions | Integration evidence only |
+| Testnet Strategy (M3) | Testnet rules, authenticated account/user stream, closed-Kline warmup, current same-generation public BBO, canonical strategy admission, reconciled fill accounting, bounded restart, and STOP reconciliation | Integration evidence only; no profitability or production authority |
 | Live trading | Production facts and bounded real venue commands | Requires current promotion and activation authority |
 
 ## Safety commands
@@ -86,3 +86,19 @@ Testnet STOP reconciliation distinguishes unrelated holdings from changes to
 those holdings: unchanged unmanaged free/locked balances do not block
 completion, while any nonzero unmanaged balance change does. Whole-account
 unmanaged assets remain excluded from managed-capital accounting.
+
+For strategy runs, confirmed START revalidates the saved preview's exact order
+terms with current safety evidence before admitting the reviewed commands.
+Reconciled terminal fills may authorize one paired or replacement order under a
+durable proof; unresolved ingress defers that decision, and a partially filled
+order that ends in cancellation latches STOP. Explicit restart reuses the saved
+plan and remaining active-time budget, then rebinds only already admitted fill
+consequences whose source execution and order facts reconcile. STOP cancels
+only registry-bound strategy orders before final authenticated REST
+reconciliation.
+
+After a placement acknowledgement, the Testnet application admits the typed
+adapter observation and reconciles open orders, trade overlap, and a full
+account snapshot before it dispatches another placement. The strategy runtime
+therefore sees reservations against current free/locked balances; the account
+divergence gate remains fail-closed.

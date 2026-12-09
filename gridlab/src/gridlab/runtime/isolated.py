@@ -155,6 +155,9 @@ from gridlab.runtime.contracts import (
     TestnetBudgetSnapshotV1,
     TestnetCancelRequestV1,
     TestnetExecution,
+    TestnetFillConsequenceCandidateV1,
+    TestnetFillConsequenceDisposition,
+    TestnetFillConsequenceResolutionV1,
     TestnetFillReactionAdmissionV1,
     TestnetFeeReserveV1,
     TestnetFeeReserveValuationV1,
@@ -4340,6 +4343,16 @@ class SQLiteModeIsolatedRuntime:
                     consequence_json TEXT NOT NULL,
                     admission_item_id TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS runtime_testnet_fill_consequences (
+                    managed_order_id TEXT PRIMARY KEY,
+                    source_execution_identity TEXT UNIQUE,
+                    disposition TEXT NOT NULL CHECK(disposition IN ('ADMITTED', 'DEFERRED', 'REFUSED')),
+                    reason TEXT,
+                    intent_json TEXT,
+                    attempt_count INTEGER NOT NULL CHECK(attempt_count >= 0),
+                    retryable INTEGER NOT NULL CHECK(retryable IN (0, 1)),
+                    evaluated_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS runtime_projection (
                     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
                     projection_json TEXT NOT NULL,
@@ -8496,12 +8509,57 @@ class SQLiteModeIsolatedRuntime:
                 decision_fingerprint = decision.decision_id
                 safety_fingerprint = safety.fingerprint
                 configuration_id = self._seed.active_epoch.configuration.configuration_id
+            if len(current_preview.order_intents) != len(preview.order_intents):
+                raise ValueError("Testnet exact canonical order count changed after preview")
+            for current_terms, reviewed_terms in zip(
+                current_preview.order_intents,
+                preview.order_intents,
+                strict=True,
+            ):
+                # The derived term fingerprint includes command_id. A fresh
+                # decision can change only its correlation-derived command ID;
+                # every venue, identity, and economic term must still match.
+                reviewed_fingerprint_terms = replace(
+                    current_terms,
+                    intent_fingerprint=reviewed_terms.intent_fingerprint,
+                )
+                if reviewed_fingerprint_terms != reviewed_terms:
+                    raise ValueError("Testnet exact canonical order terms changed after preview")
+            if len(current_intents) != len(saved_intents):
+                raise ValueError("Testnet exact canonical command count changed after preview")
+            for current_intent, saved_intent in zip(current_intents, saved_intents, strict=True):
+                reviewed_correlation = replace(
+                    current_intent,
+                    correlation_id=saved_intent.correlation_id,
+                )
+                if reviewed_correlation != saved_intent:
+                    changed_fields = tuple(
+                        name
+                        for name in current_intent.__dataclass_fields__
+                        if getattr(reviewed_correlation, name) != getattr(saved_intent, name)
+                    )
+                    raise ValueError(
+                        "Testnet exact canonical command fields changed after preview: "
+                        + ", ".join(changed_fields)
+                    )
+            # A fresh SafetyEvaluation changes the canonical decision ID and
+            # its derived correlation ID. The reviewed preview remains the
+            # source of the command identity once all exact order terms and
+            # command fields have been revalidated.
+            current_intents = saved_intents
             if (
-                current_preview.intent_fingerprint != preview.intent_fingerprint
+                current_preview.schema_version != preview.schema_version
                 or current_preview.epoch_id != preview.epoch_id
                 or current_preview.symbol != preview.symbol
                 or current_preview.generation_id != preview.generation_id
                 or current_preview.venue_rules_id != preview.venue_rules_id
+                or current_preview.rung_count != preview.rung_count
+                or current_preview.gross_base != preview.gross_base
+                or current_preview.gross_quote != preview.gross_quote
+                or current_preview.run_id != preview.run_id
+                or current_preview.allocation_id != preview.allocation_id
+                or current_preview.configuration_id != preview.configuration_id
+                or current_preview.risk_limits_identity != preview.risk_limits_identity
                 or _json({"intents": [_encode_intent(intent) for intent in current_intents]})
                 != str(row[3])
             ):
@@ -8761,12 +8819,439 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Testnet adaptation observation does not end at the latest admitted Kline")
         return observation
 
+    def _testnet_fill_consequence_source(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        managed_order_id: str,
+    ) -> str | None:
+        rows = connection.execute(
+            "SELECT trade_identity, ingress_sequence FROM runtime_testnet_trade_identity "
+            "WHERE managed_order_id = ? AND ingress_sequence IS NOT NULL",
+            (managed_order_id,),
+        ).fetchall()
+        executions: list[TestnetExecution] = []
+        for trade_identity, ingress_sequence in rows:
+            ingress_row = connection.execute(
+                "SELECT item_json FROM runtime_ingress "
+                "WHERE ingress_sequence = ? AND processed = 1",
+                (int(ingress_sequence),),
+            ).fetchone()
+            if ingress_row is None:
+                continue
+            item = _decode_ingress_item(json.loads(str(ingress_row[0])))
+            execution = item.testnet_execution
+            if execution is None or execution.execution_identity != str(trade_identity):
+                raise ValueError("persisted Testnet trade identity has no matching execution ingress")
+            if execution.account_scope_id != self.testnet_context.account_scope_id:
+                raise ValueError("Testnet consequence trade belongs to another account scope")
+            if execution.generation_id != self.testnet_context.generation_id:
+                raise ValueError("Testnet consequence trade belongs to another account generation")
+            executions.append(execution)
+        if not executions:
+            return None
+        latest = max(
+            executions,
+            key=lambda item: (item.exchange_transaction_time.value, item.trade_id),
+        )
+        return latest.execution_identity
+
+    def _testnet_fill_consequence_candidates(
+        self,
+        connection: sqlite3.Connection,
+    ) -> tuple[TestnetFillConsequenceCandidateV1, ...]:
+        projection = self._projection(connection)
+        allocation = self._allocation_journal._projection(connection)
+        strategy_order_ids = {
+            state.intent.managed_order_id
+            for state in projection.command_states
+            if state.intent.environment == "testnet"
+            and state.intent.command_kind
+            in {CommandIntentKind.BOOTSTRAP_BUY, CommandIntentKind.PLACE_RUNG_ORDER}
+        }
+        candidates: list[TestnetFillConsequenceCandidateV1] = []
+        for order in allocation.managed_orders:
+            if (
+                order.state not in {ManagedOrderState.FILLED, ManagedOrderState.CANCELLED}
+                or order.order_id not in strategy_order_ids
+            ):
+                continue
+            if not any(fill.order_id == order.order_id for fill in allocation.fills):
+                continue
+            binding = connection.execute(
+                "SELECT order_status FROM runtime_testnet_order_bindings "
+                "WHERE managed_order_id = ?",
+                (order.order_id,),
+            ).fetchone()
+            expected_status = "FILLED" if order.state is ManagedOrderState.FILLED else "CANCELED"
+            if binding is None or str(binding[0]) != expected_status:
+                continue
+            resolved = connection.execute(
+                "SELECT disposition FROM runtime_testnet_fill_consequences "
+                "WHERE managed_order_id = ?",
+                (order.order_id,),
+            ).fetchone()
+            if resolved is not None and str(resolved[0]) in {"ADMITTED", "REFUSED"}:
+                continue
+            candidates.append(
+                TestnetFillConsequenceCandidateV1(
+                    schema_version="testnet-fill-consequence-candidate/v1",
+                    managed_order_id=order.order_id,
+                    terminal_order_state=(
+                        "FILLED" if order.state is ManagedOrderState.FILLED else "CANCELLED"
+                    ),
+                    source_execution_identity=self._testnet_fill_consequence_source(
+                        connection,
+                        managed_order_id=order.order_id,
+                    ),
+                )
+            )
+        return tuple(sorted(candidates, key=lambda item: item.managed_order_id))
+
+    @staticmethod
+    def _decode_testnet_fill_consequence_resolution(
+        row: tuple[Any, ...],
+    ) -> TestnetFillConsequenceResolutionV1:
+        return TestnetFillConsequenceResolutionV1(
+            schema_version="testnet-fill-consequence-resolution/v1",
+            managed_order_id=str(row[0]),
+            source_execution_identity=str(row[1]) if row[1] is not None else None,
+            disposition=TestnetFillConsequenceDisposition(str(row[2])),
+            reason=str(row[3]) if row[3] is not None else None,
+            intent=_decode_intent(json.loads(str(row[4]))) if row[4] is not None else None,
+            attempt_count=int(row[5]),
+            retryable=bool(row[6]),
+            evaluated_at=_parse_domain_time(str(row[7])),
+        )
+
+    @classmethod
+    def _testnet_fill_consequence_resolution(
+        cls,
+        connection: sqlite3.Connection,
+        *,
+        managed_order_id: str,
+    ) -> TestnetFillConsequenceResolutionV1 | None:
+        row = connection.execute(
+            "SELECT managed_order_id, source_execution_identity, disposition, reason, "
+            "intent_json, attempt_count, retryable, evaluated_at "
+            "FROM runtime_testnet_fill_consequences WHERE managed_order_id = ?",
+            (managed_order_id,),
+        ).fetchone()
+        return cls._decode_testnet_fill_consequence_resolution(row) if row is not None else None
+
+    @staticmethod
+    def _write_testnet_fill_consequence_resolution(
+        connection: sqlite3.Connection,
+        *,
+        managed_order_id: str,
+        source_execution_identity: str | None,
+        disposition: TestnetFillConsequenceDisposition,
+        reason: str | None,
+        intent: ManagedCommandIntent | None,
+        attempt_count: int,
+        evaluated_at: DomainTime,
+    ) -> None:
+        retryable = disposition is TestnetFillConsequenceDisposition.DEFERRED
+        connection.execute(
+            "INSERT INTO runtime_testnet_fill_consequences "
+            "(managed_order_id, source_execution_identity, disposition, reason, intent_json, "
+            "attempt_count, retryable, evaluated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(managed_order_id) DO UPDATE SET "
+            "source_execution_identity = excluded.source_execution_identity, "
+            "disposition = excluded.disposition, reason = excluded.reason, "
+            "intent_json = excluded.intent_json, attempt_count = excluded.attempt_count, "
+            "retryable = excluded.retryable, evaluated_at = excluded.evaluated_at",
+            (
+                managed_order_id,
+                source_execution_identity,
+                disposition.value,
+                reason,
+                _json(_encode_intent(intent)) if intent is not None else None,
+                attempt_count,
+                int(retryable),
+                evaluated_at.identity_payload(),
+            ),
+        )
+
+    def testnet_fill_consequence_candidates(
+        self,
+    ) -> tuple[TestnetFillConsequenceCandidateV1, ...]:
+        """List terminal, registry-bound strategy fills needing resolution or retry."""
+        self.testnet_context
+        with self._connect() as connection:
+            return self._testnet_fill_consequence_candidates(connection)
+
+    def resolve_testnet_fill_consequence(
+        self,
+        *,
+        managed_order_id: str,
+        safety_evaluation: SafetyEvaluation | None,
+        committed_at: DomainTime,
+    ) -> TestnetFillConsequenceResolutionV1:
+        """Idempotently admit or durably defer/refuse one terminal order consequence.
+
+        Call after admitting authenticated stream evidence or completing an
+        authenticated REST order/trade/account overlap. Financial executions
+        have already been journaled before this method derives a strategy order.
+        """
+        self.testnet_context
+        if not isinstance(managed_order_id, str) or not managed_order_id.startswith("sha256:"):
+            raise ValueError("Testnet fill consequence requires a managed order identity")
+        if not isinstance(committed_at, DomainTime):
+            raise TypeError("Testnet fill-consequence time must be DomainTime")
+        if safety_evaluation is not None and type(safety_evaluation) is not SafetyEvaluation:
+            raise TypeError("Testnet fill consequence requires typed safety evidence or null")
+
+        with self._connect() as connection:
+            existing = self._testnet_fill_consequence_resolution(
+                connection,
+                managed_order_id=managed_order_id,
+            )
+            if existing is not None and existing.disposition in {
+                TestnetFillConsequenceDisposition.ADMITTED,
+                TestnetFillConsequenceDisposition.REFUSED,
+            }:
+                return existing
+            candidate = next(
+                (
+                    item
+                    for item in self._testnet_fill_consequence_candidates(connection)
+                    if item.managed_order_id == managed_order_id
+                ),
+                None,
+            )
+        if candidate is None:
+            if existing is not None:
+                return existing
+            return TestnetFillConsequenceResolutionV1(
+                schema_version="testnet-fill-consequence-resolution/v1",
+                managed_order_id=managed_order_id,
+                source_execution_identity=None,
+                disposition=TestnetFillConsequenceDisposition.NOT_ELIGIBLE,
+                reason="no_terminal_filled_strategy_order",
+                intent=None,
+                attempt_count=0,
+                retryable=False,
+                evaluated_at=committed_at,
+            )
+
+        source_execution_identity = candidate.source_execution_identity
+        attempt_count = (existing.attempt_count if existing is not None else 0) + 1
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._testnet_fill_consequence_resolution(
+                connection,
+                managed_order_id=managed_order_id,
+            )
+            if current is not None and current.disposition in {
+                TestnetFillConsequenceDisposition.ADMITTED,
+                TestnetFillConsequenceDisposition.REFUSED,
+            }:
+                connection.commit()
+                return current
+            self._write_testnet_fill_consequence_resolution(
+                connection,
+                managed_order_id=managed_order_id,
+                source_execution_identity=source_execution_identity,
+                disposition=TestnetFillConsequenceDisposition.DEFERRED,
+                reason="resolution_in_progress",
+                intent=None,
+                attempt_count=attempt_count,
+                evaluated_at=committed_at,
+            )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+        if source_execution_identity is None:
+            return self._store_testnet_fill_consequence_outcome(
+                managed_order_id=managed_order_id,
+                source_execution_identity=None,
+                disposition=TestnetFillConsequenceDisposition.DEFERRED,
+                reason="authenticated_execution_not_yet_reconciled",
+                intent=None,
+                attempt_count=attempt_count,
+                evaluated_at=committed_at,
+            )
+        if candidate.terminal_order_state == "CANCELLED":
+            if self.testnet_budget_snapshot().stop_reason is None:
+                self._latch_testnet_stop("testnet_cancelled_order_has_partial_grid_fill")
+            return self._store_testnet_fill_consequence_outcome(
+                managed_order_id=managed_order_id,
+                source_execution_identity=source_execution_identity,
+                disposition=TestnetFillConsequenceDisposition.REFUSED,
+                reason="terminal_order_cancelled_with_partial_fills",
+                intent=None,
+                attempt_count=attempt_count,
+                evaluated_at=committed_at,
+            )
+        if safety_evaluation is None:
+            return self._store_testnet_fill_consequence_outcome(
+                managed_order_id=managed_order_id,
+                source_execution_identity=source_execution_identity,
+                disposition=TestnetFillConsequenceDisposition.DEFERRED,
+                reason="current_safety_evidence_unavailable",
+                intent=None,
+                attempt_count=attempt_count,
+                evaluated_at=committed_at,
+            )
+
+        try:
+            intent = self._admit_testnet_fill_reaction_intent(
+                source_execution_identity=source_execution_identity,
+                safety_evaluation=safety_evaluation,
+                committed_at=committed_at,
+                expected_managed_order_id=managed_order_id,
+            )
+        except ValueError as exc:
+            message = str(exc)
+            retryable_markers = (
+                "unresolved Testnet financial facts",
+                "reconciled terminal FILLED",
+                "one active public market generation",
+                "current, contiguous active-generation Klines",
+                "fresh BBO from the active generation",
+                "source ingress is not processed",
+                "source is not durably registry-bound",
+                "pending Testnet ingress must be reconciled",
+                "operating, non-stopped run",
+            )
+            try:
+                stopped = self.testnet_budget_snapshot().stop_reason is not None
+            except Exception:
+                stopped = True
+            if not stopped and any(marker in message for marker in retryable_markers):
+                disposition = TestnetFillConsequenceDisposition.DEFERRED
+            else:
+                disposition = TestnetFillConsequenceDisposition.REFUSED
+                if not stopped:
+                    self._latch_testnet_stop("testnet_fill_consequence_refused")
+            reason = message
+            return self._store_testnet_fill_consequence_outcome(
+                managed_order_id=managed_order_id,
+                source_execution_identity=source_execution_identity,
+                disposition=disposition,
+                reason=reason,
+                intent=None,
+                attempt_count=attempt_count,
+                evaluated_at=committed_at,
+            )
+        except Exception:
+            self._store_testnet_fill_consequence_outcome(
+                managed_order_id=managed_order_id,
+                source_execution_identity=source_execution_identity,
+                disposition=TestnetFillConsequenceDisposition.DEFERRED,
+                reason="runtime_consequence_resolution_interrupted",
+                intent=None,
+                attempt_count=attempt_count,
+                evaluated_at=committed_at,
+            )
+            raise
+
+        with self._connect() as connection:
+            resolution = self._testnet_fill_consequence_resolution(
+                connection,
+                managed_order_id=managed_order_id,
+            )
+        if resolution is None or resolution.disposition is not TestnetFillConsequenceDisposition.ADMITTED:
+            raise RuntimeError("Testnet fill consequence admission did not commit its durable disposition")
+        if resolution.intent != intent:
+            raise RuntimeError("Testnet fill consequence disposition differs from its admitted command")
+        return resolution
+
+    def _store_testnet_fill_consequence_outcome(
+        self,
+        *,
+        managed_order_id: str,
+        source_execution_identity: str | None,
+        disposition: TestnetFillConsequenceDisposition,
+        reason: str | None,
+        intent: ManagedCommandIntent | None,
+        attempt_count: int,
+        evaluated_at: DomainTime,
+    ) -> TestnetFillConsequenceResolutionV1:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = self._testnet_fill_consequence_resolution(
+                connection,
+                managed_order_id=managed_order_id,
+            )
+            if existing is not None and existing.disposition in {
+                TestnetFillConsequenceDisposition.ADMITTED,
+                TestnetFillConsequenceDisposition.REFUSED,
+            }:
+                connection.commit()
+                return existing
+            self._write_testnet_fill_consequence_resolution(
+                connection,
+                managed_order_id=managed_order_id,
+                source_execution_identity=source_execution_identity,
+                disposition=disposition,
+                reason=reason,
+                intent=intent,
+                attempt_count=attempt_count,
+                evaluated_at=evaluated_at,
+            )
+            connection.commit()
+            with self._connect() as read_connection:
+                resolution = self._testnet_fill_consequence_resolution(
+                    read_connection,
+                    managed_order_id=managed_order_id,
+                )
+            assert resolution is not None
+            return resolution
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def admit_testnet_fill_reaction(
         self,
         *,
         source_execution_identity: str,
         safety_evaluation: SafetyEvaluation,
         committed_at: DomainTime,
+    ) -> ManagedCommandIntent:
+        """Compatibility wrapper for callers with an already selected source trade."""
+        if not isinstance(source_execution_identity, str) or not source_execution_identity.startswith(
+            "sha256:"
+        ):
+            raise ValueError("Testnet fill reaction requires an exact trade identity")
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT managed_order_id FROM runtime_testnet_trade_identity "
+                "WHERE trade_identity = ?",
+                (source_execution_identity,),
+            ).fetchone()
+        if row is None or row[0] is None:
+            raise ValueError("Testnet fill reaction source is not durably registry-bound")
+        managed_order_id = str(row[0])
+        resolution = self.resolve_testnet_fill_consequence(
+            managed_order_id=managed_order_id,
+            safety_evaluation=safety_evaluation,
+            committed_at=committed_at,
+        )
+        if resolution.disposition is TestnetFillConsequenceDisposition.NOT_ELIGIBLE:
+            raise ValueError("Testnet fill reaction requires one reconciled terminal FILLED execution")
+        if resolution.source_execution_identity != source_execution_identity:
+            raise ValueError("Testnet fill reaction source is not the final reconciled execution")
+        if resolution.disposition is not TestnetFillConsequenceDisposition.ADMITTED or resolution.intent is None:
+            raise ValueError(resolution.reason or "Testnet fill consequence was not admitted")
+        return resolution.intent
+
+    def _admit_testnet_fill_reaction_intent(
+        self,
+        *,
+        source_execution_identity: str,
+        safety_evaluation: SafetyEvaluation,
+        committed_at: DomainTime,
+        expected_managed_order_id: str,
     ) -> ManagedCommandIntent:
         """Derive and durably queue one canonical paired consequence of a settled fill."""
         from gridlab.canonical.epoch_transition import (
@@ -8825,13 +9310,38 @@ class SQLiteModeIsolatedRuntime:
         try:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
-                "SELECT intent_json FROM runtime_testnet_consequence_authorizations "
+                "SELECT intent_json, source_managed_order_id FROM runtime_testnet_consequence_authorizations "
                 "WHERE source_execution_identity = ?",
                 (source_execution_identity,),
             ).fetchone()
             if existing is not None:
+                existing_intent = _decode_intent(json.loads(str(existing[0])))
+                if str(existing[1]) != expected_managed_order_id:
+                    raise ValueError("persisted Testnet consequence belongs to another managed order")
+                resolution_row = connection.execute(
+                    "SELECT attempt_count FROM runtime_testnet_fill_consequences "
+                    "WHERE managed_order_id = ?",
+                    (expected_managed_order_id,),
+                ).fetchone()
+                self._write_testnet_fill_consequence_resolution(
+                    connection,
+                    managed_order_id=expected_managed_order_id,
+                    source_execution_identity=source_execution_identity,
+                    disposition=TestnetFillConsequenceDisposition.ADMITTED,
+                    reason=None,
+                    intent=existing_intent,
+                    attempt_count=int(resolution_row[0]) if resolution_row is not None else 1,
+                    evaluated_at=committed_at,
+                )
                 connection.commit()
-                return _decode_intent(json.loads(str(existing[0])))
+                return existing_intent
+
+            if connection.execute(
+                "SELECT 1 FROM runtime_ingress WHERE processed = 0 LIMIT 1"
+            ).fetchone() is not None:
+                raise ValueError(
+                    "pending Testnet ingress must be reconciled before fill-reaction decision"
+                )
 
             budget = connection.execute(
                 "SELECT active_since, stop_reason FROM runtime_testnet_budget WHERE singleton = 1"
@@ -8853,6 +9363,8 @@ class SQLiteModeIsolatedRuntime:
             ).fetchone()
             if trade is None or trade[0] is None or trade[1] is None:
                 raise ValueError("Testnet fill reaction source is not durably registry-bound")
+            if str(trade[0]) != expected_managed_order_id:
+                raise ValueError("Testnet fill reaction source belongs to another managed order")
             ingress_row = connection.execute(
                 "SELECT item_json FROM runtime_ingress WHERE ingress_sequence = ? AND processed = 1",
                 (int(trade[1]),),
@@ -8887,6 +9399,7 @@ class SQLiteModeIsolatedRuntime:
                 or fills[0].order_state is not ManagedOrderState.FILLED
                 or orders[0].state is not ManagedOrderState.FILLED
                 or binding["order_status"] != "FILLED"
+                or binding["reconciliation_required"]
             ):
                 raise ValueError("Testnet fill reaction requires one reconciled terminal FILLED execution")
             if connection.execute(
@@ -9232,6 +9745,21 @@ class SQLiteModeIsolatedRuntime:
                 at=committed_at,
             ):
                 raise ValueError("persisted Testnet follow-on proof failed its runtime integrity check")
+            resolution_row = connection.execute(
+                "SELECT attempt_count FROM runtime_testnet_fill_consequences "
+                "WHERE managed_order_id = ?",
+                (managed_order_id,),
+            ).fetchone()
+            self._write_testnet_fill_consequence_resolution(
+                connection,
+                managed_order_id=managed_order_id,
+                source_execution_identity=execution.execution_identity,
+                disposition=TestnetFillConsequenceDisposition.ADMITTED,
+                reason=None,
+                intent=intent,
+                attempt_count=int(resolution_row[0]) if resolution_row is not None else 1,
+                evaluated_at=committed_at,
+            )
             connection.commit()
             return intent
         except Exception:
@@ -9255,7 +9783,11 @@ class SQLiteModeIsolatedRuntime:
         open and only when its exact command terms remain equal to the original
         admitted set.
         """
-        from gridlab.runtime.testnet import TestnetPlanAuthorization, TestnetPlanPreview
+        from gridlab.runtime.testnet import (
+            TestnetPlanAuthorization,
+            TestnetPlanConsequenceAuthorization,
+            TestnetPlanPreview,
+        )
 
         context = self.testnet_context
         if not isinstance(preview_digest, str) or not preview_digest.startswith("sha256:"):
@@ -9306,6 +9838,7 @@ class SQLiteModeIsolatedRuntime:
             saved_intents = tuple(_decode_intent(item) for item in intent_payload["intents"])
             if not saved_intents or len(saved_intents) != len(preview.order_intents):
                 raise ValueError("persisted Testnet plan intent set is incomplete")
+            previous_decision_fingerprint = str(row[1])
             projection = self._projection(connection)
             budget = connection.execute(
                 "SELECT readiness_started_at, active_since, stop_reason "
@@ -9343,33 +9876,95 @@ class SQLiteModeIsolatedRuntime:
                     CommandLifecycle.UNRESOLVED,
                 }
             )
-            open_orders = int(
-                connection.execute(
-                    "SELECT COUNT(*) FROM runtime_testnet_order_bindings "
-                    "WHERE order_status NOT IN ('FILLED', 'CANCELED', 'REJECTED', 'EXPIRED')"
-                ).fetchone()[0]
-            )
+            open_order_bindings = connection.execute(
+                "SELECT managed_order_id, command_id, venue_order_id, order_status, symbol "
+                "FROM runtime_testnet_order_bindings "
+                "WHERE order_status NOT IN ('FILLED', 'CANCELED', 'REJECTED', 'EXPIRED') "
+                "ORDER BY managed_order_id"
+            ).fetchall()
             reconciliation_reason = self._testnet_account_reconciliation_reason(
                 connection, at=continued_at
             )
-            if open_orders or unresolved or reconciliation_reason is not None:
+            if unresolved or reconciliation_reason is not None:
                 raise ValueError(
                     "Testnet continuation recovery is not clear: "
                     + (reconciliation_reason or "managed exposure or unknown command remains")
                 )
+            if len(open_order_bindings) > context.limits.max_open_managed_orders:
+                raise ValueError("Testnet continuation exceeds the managed open-order limit")
+            command_states = {
+                state.intent.managed_order_id: state
+                for state in projection.command_states
+            }
+            initial_command_ids = {intent.command_id for intent in saved_intents}
+            bound_initial_command_ids = {
+                str(item[0])
+                for item in connection.execute(
+                    "SELECT command_id FROM runtime_testnet_order_bindings"
+                ).fetchall()
+            }
+            if open_order_bindings and not initial_command_ids.issubset(bound_initial_command_ids):
+                raise ValueError(
+                    "Testnet continuation cannot resume with an open order while saved initial commands remain unbound"
+                )
+            consequence_command_ids = {
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT command_id FROM runtime_testnet_consequence_authorizations"
+                ).fetchall()
+            }
+            for managed_order_id, command_id, venue_order_id, order_status, symbol in open_order_bindings:
+                state = command_states.get(str(managed_order_id))
+                if (
+                    venue_order_id is None
+                    or str(symbol) != context.base_asset + context.quote_asset
+                    or str(order_status) not in {"NEW", "PARTIALLY_FILLED"}
+                    or state is None
+                    or state.intent.environment != "testnet"
+                    or state.intent.command_kind not in {
+                        CommandIntentKind.BOOTSTRAP_BUY,
+                        CommandIntentKind.PLACE_RUNG_ORDER,
+                    }
+                    or state.intent.command_id != str(command_id)
+                    or state.venue_order_state is not VenueOrderState.OPEN
+                    or str(command_id) not in initial_command_ids | consequence_command_ids
+                ):
+                    raise ValueError(
+                        "Testnet continuation found an open order without reconciled canonical strategy authorization"
+                    )
             self._testnet_managed_capital(connection, at=continued_at)
 
-            fresh_preview_expiry = DomainTime(continued_at.value + timedelta(seconds=1))
-            current_preview, decision, current_intents, safety = self._testnet_canonical_initial_plan(
-                connection,
-                previewed_at=continued_at,
-                expires_at=fresh_preview_expiry,
-                readiness_at=continued_at,
-                safety_evaluation=safety_evaluation,
-            )
+            if open_order_bindings:
+                # The exact initial plan has already been durably admitted and
+                # is represented by registry-bound venue orders. Re-running
+                # decide_initial_orders against that projection correctly
+                # refuses an occupied rung, so continuation retains the saved
+                # exact intents and revalidates current safety instead of
+                # deriving or enqueueing another initial order.
+                current_preview = preview
+                current_intents = saved_intents
+                decision_fingerprint = previous_decision_fingerprint
+                safety = safety_evaluation
+            else:
+                fresh_preview_expiry = DomainTime(continued_at.value + timedelta(seconds=1))
+                current_preview, decision, current_intents, safety = self._testnet_canonical_initial_plan(
+                    connection,
+                    previewed_at=continued_at,
+                    expires_at=fresh_preview_expiry,
+                    readiness_at=continued_at,
+                    safety_evaluation=safety_evaluation,
+                )
+                decision_fingerprint = decision.decision_id
             if (
-                safety.decision_time.value > continued_at.value
+                type(safety) is not SafetyEvaluation
+                or not safety.placement_allowed
+                or safety.posture is not SafetyPosture.NORMAL
+                or safety.global_stop_latched
+                or safety.daily_loss_latched
+                or safety.run_drawdown_latched
+                or safety.decision_time.value > continued_at.value
                 or continued_at.value - safety.decision_time.value > timedelta(seconds=5)
+                or safety.venue_evidence_id != self._seed.venue_rules.evidence_id
                 or any(
                     evidence.condition is not EvidenceCondition.HEALTHY
                     or evidence.observed_at is None
@@ -9446,11 +10041,158 @@ class SQLiteModeIsolatedRuntime:
                 ):
                     raise ValueError("Testnet continuation does not cover an exact saved command")
 
+            pending_consequence_rows = connection.execute(
+                "SELECT a.command_id, a.source_execution_identity, a.source_managed_order_id, "
+                "a.intent_json, a.intent_fingerprint, a.preview_digest, a.authorization_id, "
+                "a.consequence_json "
+                "FROM runtime_testnet_consequence_authorizations AS a "
+                "JOIN runtime_outbox AS o USING (command_id) "
+                "WHERE o.lifecycle = ? AND NOT EXISTS ("
+                "SELECT 1 FROM runtime_testnet_order_bindings AS b "
+                "WHERE b.command_id = o.command_id) "
+                "ORDER BY a.command_id",
+                (CommandLifecycle.DISPATCH_READY.value,),
+            ).fetchall()
+            consequence_rebindings: list[tuple[str, str, str, str]] = []
+            try:
+                for (
+                    command_id,
+                    source_execution_identity,
+                    source_managed_order_id,
+                    intent_json,
+                    intent_fingerprint,
+                    old_preview_digest,
+                    old_authorization_id,
+                    old_proof_json,
+                ) in pending_consequence_rows:
+                    intent = _decode_intent(json.loads(str(intent_json)))
+                    previous_proof = TestnetPlanConsequenceAuthorization.from_payload(
+                        json.loads(str(old_proof_json))
+                    )
+                    if (
+                        intent.command_id != str(command_id)
+                        or str(old_preview_digest) != preview.preview_digest
+                        or str(old_authorization_id) != previous_authorization.authorization_id
+                        or previous_proof.original_authorization_id
+                        != previous_authorization.authorization_id
+                        or previous_proof.original_preview_digest != preview.preview_digest
+                        or previous_proof.source_execution_identity
+                        != str(source_execution_identity)
+                        or previous_proof.source_managed_order_id != str(source_managed_order_id)
+                        or previous_proof.intent_command_id != intent.command_id
+                        or previous_proof.intent_fingerprint != str(intent_fingerprint)
+                    ):
+                        raise ValueError("persisted pending consequence authorization is inconsistent")
+                    if not previous_proof.covers_intent(
+                        previous_authorization,
+                        intent,
+                        symbol=self._seed.active_epoch.configuration.symbol,
+                        generation_id=context.generation_id,
+                        rules=self._seed.venue_rules,
+                        aggressive_allowed=False,
+                        at=continued_at,
+                        run_id=self._seed.run_id,
+                        allocation_id=context.allocation_id,
+                        configuration_id=self._seed.active_epoch.configuration.configuration_id,
+                        risk_limits_identity=content_identity("testnet-run-limits/v1", context.limits),
+                    ):
+                        raise ValueError("pending consequence proof no longer covers its exact intent")
+
+                    trade = connection.execute(
+                        "SELECT exchange_trade_id, managed_order_id, ingress_sequence, "
+                        "economics_identity FROM runtime_testnet_trade_identity "
+                        "WHERE trade_identity = ?",
+                        (str(source_execution_identity),),
+                    ).fetchone()
+                    if (
+                        trade is None
+                        or trade[1] is None
+                        or str(trade[1]) != str(source_managed_order_id)
+                        or trade[2] is None
+                    ):
+                        raise ValueError("pending consequence source execution is not registry-bound")
+                    ingress_row = connection.execute(
+                        "SELECT item_json FROM runtime_ingress "
+                        "WHERE ingress_sequence = ? AND processed = 1",
+                        (int(trade[2]),),
+                    ).fetchone()
+                    if ingress_row is None:
+                        raise ValueError("pending consequence source execution is not durably processed")
+                    source_item = _decode_ingress_item(json.loads(str(ingress_row[0])))
+                    source_execution = source_item.testnet_execution
+                    if (
+                        source_execution is None
+                        or source_execution.execution_identity != str(source_execution_identity)
+                        or source_execution.economic_facts_identity != str(trade[3])
+                        or source_execution.account_scope_id != context.account_scope_id
+                        or source_execution.generation_id != context.generation_id
+                    ):
+                        raise ValueError("pending consequence source execution facts are inconsistent")
+                    source_execution = replace(
+                        source_execution,
+                        managed_order_id=str(source_managed_order_id),
+                    )
+                    source_binding = self._testnet_binding_row(
+                        connection,
+                        client_order_id=source_execution.client_order_id,
+                        venue_order_id=source_execution.venue_order_id,
+                    )
+                    if (
+                        source_binding["managed_order_id"] != str(source_managed_order_id)
+                        or source_binding["order_status"] not in {"FILLED", "CANCELED"}
+                        or source_binding["reconciliation_required"]
+                        or int(trade[0]) != previous_proof.source_trade_id
+                    ):
+                        raise ValueError("pending consequence source order is not reconciled terminal evidence")
+                    proof = TestnetPlanConsequenceAuthorization.issue(
+                        authorization,
+                        intent,
+                        source_execution=source_execution,
+                        symbol=self._seed.active_epoch.configuration.symbol,
+                        rules=self._seed.venue_rules,
+                        aggressive_allowed=False,
+                        issued_at=continued_at,
+                    )
+                    if not authorization.covers_intent(
+                        intent,
+                        symbol=self._seed.active_epoch.configuration.symbol,
+                        generation_id=context.generation_id,
+                        rules=self._seed.venue_rules,
+                        aggressive_allowed=False,
+                        at=continued_at,
+                        run_id=self._seed.run_id,
+                        allocation_id=context.allocation_id,
+                        configuration_id=self._seed.active_epoch.configuration.configuration_id,
+                        risk_limits_identity=content_identity("testnet-run-limits/v1", context.limits),
+                        consequence_authorization=proof,
+                    ):
+                        raise ValueError("reissued consequence proof does not cover its exact intent")
+                    consequence_rebindings.append(
+                        (
+                            str(command_id),
+                            str(old_authorization_id),
+                            str(old_preview_digest),
+                            _json(proof.to_payload()),
+                        )
+                    )
+            except (TypeError, ValueError, KeyError, IndexError) as exc:
+                stop_reason = "testnet_continuation_consequence_reauthorization_refused:" + str(exc)
+                connection.execute(
+                    "UPDATE runtime_testnet_budget SET stop_reason = COALESCE(stop_reason, ?) "
+                    "WHERE singleton = 1",
+                    (stop_reason,),
+                )
+                connection.commit()
+                raise ValueError(
+                    "Testnet continuation refused because a pending fill consequence "
+                    "could not be safely reauthorized: " + str(exc)
+                ) from exc
+
             auth_json = _json(authorization.to_payload())
             connection.execute(
                 "UPDATE runtime_testnet_plan_state SET authorization_json = ?, "
                 "decision_fingerprint = ?, safety_fingerprint = ? WHERE singleton = 1",
-                (auth_json, decision.decision_id, safety.fingerprint),
+                (auth_json, decision_fingerprint, safety.fingerprint),
             )
             for intent, term in zip(saved_intents, preview.order_intents, strict=True):
                 connection.execute(
@@ -9465,6 +10207,22 @@ class SQLiteModeIsolatedRuntime:
                         intent.command_id,
                     ),
                 )
+            for command_id, old_authorization_id, old_preview_digest, proof_json in consequence_rebindings:
+                connection.execute(
+                    "UPDATE runtime_testnet_consequence_authorizations SET authorization_id = ?, "
+                    "preview_digest = ?, consequence_json = ? "
+                    "WHERE command_id = ? AND authorization_id = ? AND preview_digest = ?",
+                    (
+                        authorization.authorization_id,
+                        preview.preview_digest,
+                        proof_json,
+                        command_id,
+                        old_authorization_id,
+                        old_preview_digest,
+                    ),
+                )
+                if connection.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise ValueError("pending consequence authorization changed during continuation")
             connection.execute(
                 "INSERT INTO runtime_testnet_plan_continuations "
                 "(authorization_id, prior_authorization_id, preview_digest, operator_id, "
@@ -9476,7 +10234,12 @@ class SQLiteModeIsolatedRuntime:
                     operator_id,
                     continued_at.identity_payload(),
                     active_until.identity_payload(),
-                    _json(sorted(expected_by_command)),
+                    _json(
+                        sorted(
+                            set(expected_by_command)
+                            | {command_id for command_id, _, _, _ in consequence_rebindings}
+                        )
+                    ),
                 ),
             )
             connection.commit()
