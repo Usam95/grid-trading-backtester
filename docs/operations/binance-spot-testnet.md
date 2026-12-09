@@ -131,6 +131,12 @@ Clock-calibration failure or expiry blocks new placements but leaves
 cancellation and reconciliation available. Diagnostic runs do not support
 strategy restart/continuation; create a new isolated run and database for a new
 preview. The optional second, marketable smoke order remains unavailable.
+STOP completion compares each unmanaged asset's free and locked quantities
+with the first authenticated account snapshot. Unchanged unrelated holdings do
+not block completion; a nonzero change in either quantity does. The report
+shows both the number of unmanaged assets examined and the number with actual
+balance changes. Unmanaged whole-account holdings remain outside managed-capital
+accounting.
 
 ### Strategy path
 
@@ -291,7 +297,12 @@ immutable; changed terms require a new explicitly created run.
 For an order-lifecycle smoke, set `$env:GRIDLAB_TESTNET_MODE = 'order-smoke'`
 before first-run `plan-preview` and keep that mode for START and STOP. The saved
 run limits are immutable and cannot be changed by switching the process
-environment after initialization.
+environment after initialization. The database and symbol also come from
+process-level settings when not set in `.env.testnet.local`; repeat the same
+`GRIDLAB_TESTNET_DATABASE`, `GRIDLAB_TESTNET_SYMBOL`,
+`GRIDLAB_TESTNET_BASE_ASSET`, and `GRIDLAB_TESTNET_QUOTE_ASSET` values for every
+CLI invocation. Otherwise the application defaults to `spot-runtime.sqlite3`
+and BTCUSDT.
 
 A first run must be initialized only from the typed seed matching its selected
 mode. `order-smoke` uses

@@ -2166,9 +2166,11 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
     ("failure", "expected_complete"),
     [
         ("clean", True),
+        ("unmanaged_unchanged", True),
         ("open_order", False),
         ("unresolved", False),
         ("unmanaged_delta", False),
+        ("unmanaged_locked_delta", False),
         ("account_divergence", False),
         ("overlap_failure", False),
     ],
@@ -2241,7 +2243,28 @@ def test_testnet_stop_runner_reports_only_clean_reconciliation_complete(
             return None
 
         def testnet_unmanaged_balance_deltas(self):
-            return (object(),) if failure == "unmanaged_delta" else ()
+            if failure == "unmanaged_unchanged":
+                return (
+                    SimpleNamespace(
+                        free_change=ExactDecimal.parse("0", kind="native_asset_quantity"),
+                        locked_change=ExactDecimal.parse("0", kind="native_asset_quantity"),
+                    ),
+                )
+            if failure == "unmanaged_delta":
+                return (
+                    SimpleNamespace(
+                        free_change=ExactDecimal.parse("0.5", kind="native_asset_quantity"),
+                        locked_change=ExactDecimal.parse("0", kind="native_asset_quantity"),
+                    ),
+                )
+            if failure == "unmanaged_locked_delta":
+                return (
+                    SimpleNamespace(
+                        free_change=ExactDecimal.parse("0", kind="native_asset_quantity"),
+                        locked_change=ExactDecimal.parse("0.25", kind="native_asset_quantity"),
+                    ),
+                )
+            return ()
 
         def testnet_account_reconciliation_status(self, *, at):
             ready = failure != "account_divergence"
@@ -2320,7 +2343,13 @@ def test_testnet_stop_runner_reports_only_clean_reconciliation_complete(
     assert report["stop_reconciliation"]["complete"] is expected_complete
     if failure == "clean":
         assert report["stop_reconciliation"]["unmanaged_balance_deltas"] == 0
+        assert report["stop_reconciliation"]["unmanaged_balance_assets_examined"] == 0
         assert report["stop_reconciliation"]["account_reconciliation"]["ready"] is True
+    if failure == "unmanaged_unchanged":
+        assert report["stop_reconciliation"]["unmanaged_balance_deltas"] == 0
+        assert report["stop_reconciliation"]["unmanaged_balance_assets_examined"] == 1
+    if failure in {"unmanaged_delta", "unmanaged_locked_delta"}:
+        assert report["stop_reconciliation"]["unmanaged_balance_deltas"] == 1
     if failure == "account_divergence":
         assert (
             report["stop_reconciliation"]["account_reconciliation"]["reason"]

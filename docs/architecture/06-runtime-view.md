@@ -81,3 +81,8 @@ Pause, Operator Stop, Emergency Stop, and reconciled Resume are durable commands
 Exposure-increasing work cannot bypass the safety-command dispatch interlock.
 Resume requires current evidence, reconciliation, risk acceptance, readiness,
 and explicit operator authority.
+
+Testnet STOP reconciliation distinguishes unrelated holdings from changes to
+those holdings: unchanged unmanaged free/locked balances do not block
+completion, while any nonzero unmanaged balance change does. Whole-account
+unmanaged assets remain excluded from managed-capital accounting.

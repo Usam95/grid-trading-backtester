@@ -4216,6 +4216,11 @@ def run_testnet_active_session(
                 session.config.database_path.expanduser()
             )
             unmanaged = tuple(session.runtime.testnet_unmanaged_balance_deltas())
+            unmanaged_changes = tuple(
+                delta
+                for delta in unmanaged
+                if delta.free_change.decimal != 0 or delta.locked_change.decimal != 0
+            )
             reconcile_run = getattr(
                 session.runtime,
                 "testnet_recovery_status",
@@ -4255,7 +4260,7 @@ def run_testnet_active_session(
                 "complete": (
                     budget.open_managed_orders == 0
                     and not unresolved
-                    and not unmanaged
+                    and not unmanaged_changes
                     and account_ready
                     and getattr(recovery_status, "ready", False) is True
                     and getattr(recovery_status, "open_managed_orders", None) == 0
@@ -4268,7 +4273,8 @@ def run_testnet_active_session(
                 "unresolved_commands": len(
                     getattr(recovery_status, "unresolved_command_ids", ())
                 ),
-                "unmanaged_balance_deltas": len(unmanaged),
+                "unmanaged_balance_assets_examined": len(unmanaged),
+                "unmanaged_balance_deltas": len(unmanaged_changes),
                 "account_reconciliation": {
                     "ready": account_ready,
                     "reason": getattr(account_status, "reason", None),
