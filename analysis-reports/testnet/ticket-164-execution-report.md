@@ -531,3 +531,33 @@ Source revision for the attempt: `54162b4` (clean tree). One additional read-onl
 **Remaining M3 blockers:** a live stream that delivers depth frames within the bridge deadline; REST overlap, economics, digest and expiry still unproven live. M2 stays PASS; M3 stays BLOCKED.
 
 **Recommended next action (separate authorization):** a bounded read-only probe of the Testnet public WebSocket (connect, count frames per stream for ~10 s, record connect/subscribe/first-frame timing and close codes) with no credentials, to determine whether the venue stream is silent versus the connector reader failing; only then decide on a connector correction or a retry.
+
+## AD. Raw stream probe, 30 s bridge profile, previews 6–9 — 2026-12-10 — M3 BLOCKED
+
+Source revisions: `98dceec`, `ef24637` (bridge), `9641ae9` (START refusal detail), `abc9458` (BBO refresh). No order action occurred in any attempt below.
+
+**Raw public probe (one, no credentials; 12 s).** Connect 1094 ms; `kline_1m` 4 frames, `depth@100ms` 6 frames (first at 1.8 s), `bookTicker` 6 frames (first at 6.9 s). The Testnet stream delivers but is sparse and event-driven. Confirmed: a 5 s bridge deadline can expire with no depth event (preview 5's zero frames). Rejected: silent stream, reader defect, slow snapshot, queue delay.
+
+**Architectural decision.** The strict streaming profile is kept; no REST-only profile was introduced (a REST snapshot cannot claim depth continuity, and the strategy valuation/safety path needs a fresh BBO). Only the Testnet bridge deadline changed: `TestnetApplicationConfig.market_data_config()` sets `depth_bridge_timeout_seconds=30.0` (Paper stays 5 s). The 2 s event-age gate, queue capacity and continuity checks are unchanged. Alternative considered and rejected: REST-snapshot-only market profile (loses continuity guarantees and needs a new capability contract).
+
+**Previews (all read-only; distinct databases).**
+
+| Run | Outcome |
+| --- | --- |
+| 6 | PASS: digest `sha256:c888b0f8…8f8b`, economic PASS, net cycle margin +0.19784 USDT, quote reservation 49.6745 (<50), single BUY LIMIT_MAKER 0.0104 ETH @ 1429.26 (grid 1429.26–1502.56, reference ≈1465.91). Bridge fix live-validated. |
+| 6 START (+70 s) | Refused before dispatch: "exact canonical order terms changed after preview". Terms derive from the last closed 1m Kline; a minute boundary was crossed (consistent with evidence, not proven). |
+| 7 + chained START | Preview PASS (digest `sha256:54012604…80a2`, margin +0.19806, BUY 0.0104 @ 1430.76). START refused: "formal safety evaluation does not allow placement" (reason not surfaced at that revision). |
+| 8 | Refused at startup: "current Testnet safety evaluation is incomplete or does not permit placement" (reasons not yet surfaced). Hypothesis: the BBO mark (5 s limit) aged during the ~25 s REST reconciliation after it was captured. |
+| 9 (after `9641ae9`+`abc9458`) | Canonical plan REJECTED: `quality_approved_past_only_evidence` and `activation_eligibility` = `unconfirmed_classification` (market regime not confirmed from current klines). Evidence: console `.studio/testnet/m3-eth-15-50-20261210-preview9.out.txt`, `...preview9.sqlite3.economic-rejection.json`. No digest; chain stopped before START. |
+
+**Fixes (deterministic tests, not live proof).** (1) 30 s Testnet bridge deadline + quiet-book test. (2) START and startup safety refusals now report posture, reason codes and per-evidence ages. (3) `_refresh_testnet_startup_bbo_before_decision` replaces BBO marks older than 4.5 s with newer same-generation marks (never relaxes the 5 s limit; fails with `TimeoutError` if none arrive); unit test added. Focused modules pass: application, runtime, public_market (~240 tests, 0 failures).
+
+**Confirmed vs uncertain.** Confirmed: sparse-stream bridge timeout and its fix; REST overlap ingress; economics PASS in preview 6/7 (margin ≈ +0.198 USDT, reservation 49.67). Uncertain: the exact reason for preview 7's START refusal and preview 8's refusal (BBO aging is the hypothesis; preview 9 passed startup safety, which is consistent but not proof). Unexplained: economics report `initial_buy_order_count` 2 but exact order terms hold a single BUY.
+
+**Not demonstrated:** a successful START, any accepted canonical Testnet order, fills, STOP/reconciliation of a live strategy. Local recorded tests cover the full path (previously reported), live does not.
+
+**Live budget:** probe + previews 6–9 are spent; no further attempts without authorization.
+
+**Milestones.** M2 PASS. M3 BLOCKED.
+
+**Recommended next action:** the preview-9 refusal is a market-dependent regime classification (`unconfirmed_classification`), not a code defect; the next authorized attempt should be one preview + same-minute START when the regime classifier confirms (check the economic-rejection file first, no limit changes). Also make START refusals clean CLI errors rather than tracebacks.

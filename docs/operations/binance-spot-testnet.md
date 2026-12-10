@@ -172,7 +172,9 @@ does not identify the upstream cause of a delay by itself.
 
 A fatal `DEPTH_BRIDGE_TIMEOUT` means the connector did not observe a valid
 WebSocket depth update range beginning at or covering the REST depth snapshot's
-`lastUpdateId+1` before its existing five-second bridge deadline. This
+`lastUpdateId+1` before the bridge deadline (30 s for the Testnet profile, set by
+`TestnetApplicationConfig.market_data_config()`; the Paper default stays 5 s,
+because Testnet depth is sparse and event-driven: a 2026-12-10 raw probe saw the first depth frame after 1.8 s and the first bookTicker after 6.9 s). This
 condition identifies the failed bridge check only; it does not prove that no
 frames arrived or that all observed ranges were unusable. The connector records
 bounded redacted diagnostics at this boundary: the snapshot and expected next
@@ -183,6 +185,8 @@ extend the existing timeout or freshness bounds. Preserve them if a timeout
 recurs. The 2026-12-10 strategy startup passed this bridge and later refused its
 canonical plan on adjacent-cycle economics; see the Ticket 164 execution
 report.
+
+A START runs in a fresh process and must reproduce the exact canonical order terms of the preview; these derive from the latest closed 1m Kline, so a START that crosses a minute boundary after the preview is refused ("exact canonical order terms changed after preview") before any order action. Start within the same minute as the preview. Startup also refreshes BBO marks that aged past 4.5 s during REST reconciliation; the 5 s valuation limit is unchanged.
 
 Strategy startup also depends on DNS and WebSocket connectivity to the
 configured public market stream host, `stream.testnet.binance.vision`. If name

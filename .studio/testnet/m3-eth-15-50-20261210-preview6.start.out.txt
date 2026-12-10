@@ -1,0 +1,15 @@
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester\gridlab\src\gridlab\runtime\testnet_application.py", line 6056, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester\gridlab\src\gridlab\runtime\testnet_application.py", line 5778, in main
+    ).invoke(
+      ^^^^^^^
+  File "C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester\gridlab\src\gridlab\runtime\testnet_application.py", line 2924, in invoke
+    admitted_intents = admit_initial_orders(
+                       ^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester\gridlab\src\gridlab\runtime\isolated.py", line 8537, in admit_testnet_initial_orders
+    raise ValueError("Testnet exact canonical order terms changed after preview")
+ValueError: Testnet exact canonical order terms changed after preview

@@ -179,3 +179,7 @@ Preview 3's STALE_MARKET_EVENT was reproduced deterministically as a slow depth 
 ## Preview 5 and diagnostic propagation — 2026-12-10 — PREVIEW BLOCKED
 
 At `54162b4`, startup-incident diagnostics now reach a redacted artifact (application-level test). One authorized preview failed `DEPTH_BRIDGE_TIMEOUT`: snapshot 514 ms, `lastUpdateId` 2077068, zero frames observed by the reader (including `bookTicker`) over the 5 s bridge deadline. This rules out slow-snapshot staleness, sequence gaps and consumer delay for this run; the cause is a silent/non-delivering stream or reader receipt, undetermined. REST overlap and economics not reached; no START or order action. M2 PASS, M3 BLOCKED. Next: bounded credential-free WebSocket frame-count probe. See Section AC and [evidence](../../../analysis-reports/testnet/ticket-164-m3-plan-preview-20261210-preview5.json).
+
+## Previews 6-9 and 30 s Testnet bridge profile - 2026-12-10 - M3 BLOCKED
+
+Bridge fix (30 s Testnet deadline) live-validated by preview 6 (economic PASS, margin +0.19784 USDT, reservation 49.6745). Subsequent START attempts refused before dispatch (minute-boundary terms change; safety refusal; startup safety; then market regime unconfirmed_classification). Refusal details and a BBO refresh before the startup decision were added (9641ae9, abc9458). No order action occurred; no accepted canonical order yet. M2 PASS; M3 BLOCKED. See analysis-reports/testnet/ticket-164-execution-report.md section AD.
