@@ -27,7 +27,10 @@ from gridlab.runtime.testnet import (
     decode_testnet_order_response,
     preview_plan,
 )
-from gridlab.runtime.testnet_private_api import BinanceSpotTestnetRestApi
+from gridlab.runtime.testnet_private_api import (
+    BinanceSpotTestnetRestApi,
+    TestnetApiError as _TestnetApiError,
+)
 from gridlab.runtime.testnet_reconciliation import (
     UnknownSubmissionState,
     collect_rest_overlap_evidence,
@@ -1732,3 +1735,176 @@ def test_safe_get_uses_retry_after_only_for_its_response_and_observes_once() -> 
     assert [event["attempt"] for event in observed] == [1, 2, 3]
     assert observed[1]["status_category"] == "transport_error"
     assert observed[1]["backoff_seconds"] == pytest.approx(0.5)
+
+
+def test_depth_top_is_a_fixed_public_limit_five_get() -> None:
+    credential = BinanceTestnetCredential(
+        api_key="fixture-key",
+        api_secret="fixture-secret",
+        key_vault_version="ticket164-test",
+    )
+
+    class CapturingTransport(RecordedTestnetTransport):
+        def __init__(self):
+            super().__init__(
+                [
+                    RecordedExchange(
+                        "GET",
+                        "/api/v3/depth",
+                        response=response(
+                            200,
+                            {"lastUpdateId": 7, "bids": [["10", "2"]], "asks": [["11", "3"]]},
+                        ),
+                    )
+                ]
+            )
+            self.api_keys: list[str | None] = []
+
+        def request(self, method, path, *, query="", api_key=None, timeout_seconds=10.0):
+            self.api_keys.append(api_key)
+            return super().request(
+                method, path, query=query, api_key=api_key, timeout_seconds=timeout_seconds
+            )
+
+    transport = CapturingTransport()
+    api = BinanceSpotTestnetRestApi(transport, credential, clock=lambda: at(), sleep=lambda _: None)
+
+    evidence = api.depth_top(symbol="ETHUSDT")
+
+    assert evidence.path == "/api/v3/depth"
+    assert parse_qs(transport.calls[0][2]) == {"symbol": ["ETHUSDT"], "limit": ["5"]}
+    assert transport.calls == [("GET", "/api/v3/depth", "symbol=ETHUSDT&limit=5")]
+    assert transport.api_keys == [None]
+    assert evidence.body["lastUpdateId"] == 7
+
+
+def test_depth_top_clamps_deadline_and_rejects_late_rest_response() -> None:
+    credential = BinanceTestnetCredential(
+        api_key="fixture-key",
+        api_secret="fixture-secret",
+        key_vault_version="ticket164-test",
+    )
+    now = [0.0]
+
+    class SlowTransport:
+        base_url = "https://testnet.binance.vision"
+        timeout: float | None = None
+
+        def request(self, method, path, *, query="", api_key=None, timeout_seconds=10.0):
+            self.timeout = timeout_seconds
+            now[0] += 0.4
+            return response(200, {"lastUpdateId": 7, "bids": [], "asks": []})
+
+    transport = SlowTransport()
+    api = BinanceSpotTestnetRestApi(
+        transport,
+        credential,
+        clock=lambda: at(),
+        monotonic=lambda: now[0],
+        sleep=lambda _: None,
+    )
+
+    with pytest.raises(TestnetReadDeadlineExceeded) as exc_info:
+        api.depth_top(symbol="ETHUSDT", read_deadline=lambda: 0.3)
+
+    assert transport.timeout == pytest.approx(0.3)
+    assert exc_info.value.last_response is not None
+    assert exc_info.value.last_response.status_code == 200
+
+
+def test_depth_top_intersects_supplied_and_shared_read_deadlines() -> None:
+    credential = BinanceTestnetCredential(
+        api_key="fixture-key",
+        api_secret="fixture-secret",
+        key_vault_version="ticket164-test",
+    )
+    now = [0.0]
+
+    class CapturingTransport:
+        base_url = "https://testnet.binance.vision"
+        timeout: float | None = None
+
+        def request(self, method, path, *, query="", api_key=None, timeout_seconds=10.0):
+            self.timeout = timeout_seconds
+            now[0] += 0.1
+            return response(200, {"lastUpdateId": 7, "bids": [], "asks": []})
+
+    transport = CapturingTransport()
+    api = BinanceSpotTestnetRestApi(
+        transport,
+        credential,
+        clock=lambda: at(),
+        monotonic=lambda: now[0],
+        sleep=lambda _: None,
+        read_deadline=lambda: 0.2,
+    )
+
+    evidence = api.depth_top(symbol="ETHUSDT", read_deadline=lambda: 0.3)
+
+    assert evidence.status_code == 200
+    assert transport.timeout == pytest.approx(0.2)
+
+
+def test_depth_top_short_timeout_is_bounded_by_supplied_deadline() -> None:
+    credential = BinanceTestnetCredential(
+        api_key="fixture-key",
+        api_secret="fixture-secret",
+        key_vault_version="ticket164-test",
+    )
+    now = [0.0]
+
+    class TimeoutTransport:
+        base_url = "https://testnet.binance.vision"
+        timeouts: list[float] = []
+
+        def request(self, method, path, *, query="", api_key=None, timeout_seconds=10.0):
+            self.timeouts.append(timeout_seconds)
+            now[0] += timeout_seconds
+            raise TestnetTransportError("fixture timeout")
+
+    transport = TimeoutTransport()
+    api = BinanceSpotTestnetRestApi(
+        transport,
+        credential,
+        clock=lambda: at(),
+        monotonic=lambda: now[0],
+        sleep=lambda _: None,
+    )
+
+    with pytest.raises(TestnetReadDeadlineExceeded):
+        api.depth_top(symbol="ETHUSDT", read_deadline=lambda: 0.4)
+
+    assert transport.timeouts == [pytest.approx(0.4)]
+
+
+def test_depth_top_returns_retry_after_for_rate_limit_scheduling() -> None:
+    credential = BinanceTestnetCredential(
+        api_key="fixture-key",
+        api_secret="fixture-secret",
+        key_vault_version="ticket164-test",
+    )
+    transport = RecordedTestnetTransport(
+        [
+            RecordedExchange(
+                "GET",
+                "/api/v3/depth",
+                response=response(
+                    429,
+                    {"code": -1003, "msg": "too many requests"},
+                    headers={"Retry-After": "60"},
+                ),
+            )
+        ]
+    )
+    api = BinanceSpotTestnetRestApi(
+        transport,
+        credential,
+        clock=lambda: at(),
+        sleep=lambda _: None,
+    )
+
+    with pytest.raises(_TestnetApiError) as exc_info:
+        api.depth_top(symbol="ETHUSDT")
+
+    assert exc_info.value.retry_after_seconds == 60
+    assert transport.calls == [("GET", "/api/v3/depth", "symbol=ETHUSDT&limit=5")]

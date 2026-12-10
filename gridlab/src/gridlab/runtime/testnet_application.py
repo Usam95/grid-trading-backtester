@@ -59,6 +59,21 @@ _MAX_TESTNET_BBO_AGE_SECONDS = 5
 _TESTNET_MARKET_SOURCE = "binance-testnet-public"
 
 
+def _testnet_quote_age(event: BinancePublicMarketEvent, at: DomainTime) -> timedelta:
+    quote = event.best_bid_offer
+    if quote is None:
+        raise ValueError("Testnet quote age requires typed BBO evidence")
+    if quote.received_time.value > at.value:
+        return at.value - quote.received_time.value
+    return at.value - quote.event_time.value
+
+
+def _testnet_quote_identity(event: BinancePublicMarketEvent) -> str:
+    if event.rest_depth_quote is not None:
+        return event.source_event_key
+    return event.source_payload_sha256
+
+
 class TestnetMode(str, Enum):
     __test__ = False
 
@@ -997,15 +1012,15 @@ def build_testnet_runtime_seed(
         or current_best_bid_event.kind.value != "BBO"
         or current_best_bid_event.generation_identity != market_data_generation.source_identity
         or current_best_bid_event.symbol != config.symbol
-        or current_best_bid_event.book_ticker is None
+        or current_best_bid_event.best_bid_offer is None
     ):
         raise ValueError("Testnet allocation requires a same-generation public best-bid event")
-    bbo_age = decision_time.value - current_best_bid_event.received_time.value
+    bbo_age = _testnet_quote_age(current_best_bid_event, decision_time)
     if bbo_age < timedelta(0) or bbo_age > timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS):
         raise ValueError("Testnet best bid is missing or stale for allocation valuation")
     try:
-        best_bid = Decimal(current_best_bid_event.book_ticker.bid_price)
-        best_ask = Decimal(current_best_bid_event.book_ticker.ask_price)
+        best_bid = Decimal(current_best_bid_event.best_bid_offer.bid_price)
+        best_ask = Decimal(current_best_bid_event.best_bid_offer.ask_price)
     except (InvalidOperation, TypeError) as exc:
         raise ValueError("Testnet best bid and ask must be exact decimal strings") from exc
     if (
@@ -1158,15 +1173,15 @@ def build_testnet_runtime_seed(
             or event.kind.value != "BBO"
             or event.generation_identity != market_data_generation.source_identity
             or event.symbol not in reserve_symbols
-            or event.book_ticker is None
+            or event.best_bid_offer is None
         ):
             raise ValueError("fee reserve valuation requires its BBO from the active Testnet generation")
-        age = decision_time.value - event.received_time.value
+        age = _testnet_quote_age(event, decision_time)
         if age < timedelta(0) or age > timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS):
             raise ValueError("fee reserve best bid is stale or future-dated")
         if event.symbol in reserve_marks:
             raise ValueError("fee reserve valuation contains a duplicate public BBO")
-        reserve_marks[event.symbol] = Decimal(event.book_ticker.bid_price)
+        reserve_marks[event.symbol] = Decimal(event.best_bid_offer.bid_price)
     if set(reserve_marks) != set(reserve_symbols):
         raise ValueError("fee reserve valuation is incomplete for the configured native assets")
     fee_reserve_quote_equivalent = Decimal("0")
@@ -1758,7 +1773,7 @@ def _derive_testnet_startup_safety_evaluation(
     if rest_evidence.open_orders and safety_accounting_snapshot is None:
         raise ValueError("initial Testnet safety requires a reconciled empty symbol open-order set")
 
-    best_bid = Decimal(current_best_bid_event.book_ticker.bid_price)
+    best_bid = Decimal(current_best_bid_event.best_bid_offer.bid_price)
     allocation = plan.allocation_assumptions
     base_inventory = allocation.base_allocation
     quote_allocation = allocation.quote_allocation
@@ -1850,7 +1865,7 @@ def _derive_testnet_startup_safety_evaluation(
             or accounting.active_bbo_generation_id != current_best_bid_event.generation_identity
             or accounting.active_bbo_bid is None
             or accounting.active_bbo_bid.decimal
-            != Decimal(current_best_bid_event.book_ticker.bid_price)
+            != Decimal(current_best_bid_event.best_bid_offer.bid_price)
             or accounting.account_reconciliation.snapshot_identity is None
             or accounting.allocation_processing_position <= 0
         ):
@@ -1909,8 +1924,8 @@ def _derive_testnet_startup_safety_evaluation(
     evidence_specs = (
         (
             EvidenceClass.VALUATION,
-            current_best_bid_event.received_time,
-            current_best_bid_event.source_payload_sha256,
+            current_best_bid_event.best_bid_offer.event_time,
+            _testnet_quote_identity(current_best_bid_event),
             timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS),
         ),
         (
@@ -2048,7 +2063,7 @@ def _derive_testnet_session_safety_evaluation(
             "VENUE_RULES_CHANGED",
             "current Testnet symbol filters differ from the persisted plan rules",
         )
-    if best_bid_event is None or getattr(best_bid_event, "book_ticker", None) is None:
+    if best_bid_event is None or best_bid_event.best_bid_offer is None:
         raise RuntimeError("current Testnet safety requires a current Testnet best bid")
     if clock_evidence is None or subscribed_at is None:
         raise RuntimeError("current Testnet safety requires observed clock and private-stream evidence")
@@ -2065,7 +2080,7 @@ def _derive_testnet_session_safety_evaluation(
         if (
             not isinstance(symbol, str)
             or getattr(event, "generation_identity", None) != generation_identity
-            or getattr(event, "book_ticker", None) is None
+            or event.best_bid_offer is None
             or symbol in reserve_events
         ):
             raise RuntimeError("current Testnet fee-reserve marks are invalid or cross-generation")
@@ -2078,7 +2093,7 @@ def _derive_testnet_session_safety_evaluation(
     reserve_value = sum(
         (
             reserve.quantity
-            * Decimal(reserve_events[f"{reserve.asset}USDT"].book_ticker.bid_price)
+            * Decimal(reserve_events[f"{reserve.asset}USDT"].best_bid_offer.bid_price)
             for reserve in session.config.fee_reserves
         ),
         Decimal("0"),
@@ -2208,10 +2223,10 @@ def _derive_testnet_session_safety_evaluation(
     if (
         accounting.active_bbo_bid is None
         or accounting.active_bbo_bid.decimal
-        != Decimal(best_bid_event.book_ticker.bid_price)
+        != Decimal(best_bid_event.best_bid_offer.bid_price)
     ):
         accounting_mismatches.append("active_bbo_bid")
-    if accounting.active_bbo_observed_at != best_bid_event.book_ticker.received_time:
+    if accounting.active_bbo_observed_at != best_bid_event.best_bid_offer.event_time:
         accounting_mismatches.append("active_bbo_observed_at")
     if accounting.fee_reserve_quote_equivalent.decimal != reserve_value:
         accounting_mismatches.append("fee_reserve_quote_equivalent")
@@ -2230,12 +2245,12 @@ def _derive_testnet_session_safety_evaluation(
         symbol = f"{reserve.asset}USDT"
         event = reserve_events[symbol]
         valuation = valuations[reserve.asset]
-        bid = Decimal(event.book_ticker.bid_price)
+        bid = Decimal(event.best_bid_offer.bid_price)
         if (
             valuation.quantity.decimal != reserve.quantity
             or valuation.bid_price.decimal != bid
             or valuation.generation_id != generation_identity
-            or valuation.observed_at != event.book_ticker.received_time
+            or valuation.observed_at != event.best_bid_offer.event_time
             or valuation.quote_equivalent.decimal != reserve.quantity * bid
         ):
             raise RuntimeError(
@@ -2655,19 +2670,19 @@ class TestnetMarketDataRuntimeIngress:
         committed_at: DomainTime,
     ) -> object:
         from gridlab.canonical.events import CanonicalEvent, EventSource
-        from gridlab.runtime.market_data import BestBidOffer
 
         generation = self._generation
         if generation is None or event.generation_identity != generation.source_identity:
             raise ValueError("Testnet market observation is outside the active public generation")
+        quote = event.best_bid_offer
         is_reserve_bbo = (
             event.kind.value == "BBO"
-            and event.book_ticker is not None
+            and quote is not None
             and event.symbol in self._config.required_bbo_symbols
         )
         if (
             (event.symbol != self._config.symbol and not is_reserve_bbo)
-            or (event.canonical_event is None and event.book_ticker is None)
+            or (event.canonical_event is None and quote is None)
         ):
             raise ValueError("Testnet decision market admits only configured symbol Klines and BBOs")
         if event.closed_kline is not None and event.kind.value == "KLINE":
@@ -2677,38 +2692,24 @@ class TestnetMarketDataRuntimeIngress:
             market_event = event.closed_kline
             if canonical_event is None:
                 raise ValueError("closed Testnet Kline is missing its canonical source event")
-        elif event.book_ticker is not None and event.kind.value == "BBO":
-            ticker = event.book_ticker
-            market_event = BestBidOffer(
-                schema_version="market-bbo/v1",
-                source_event_key=ticker.source_event_key,
-                source_sequence=ticker.source_sequence,
-                symbol=ticker.symbol,
-                # Binance bookTicker has no exchange event timestamp; its local
-                # receipt time is the observation time used by this typed model.
-                event_time=event.received_time,
-                received_time=event.received_time,
-                bid_price=ticker.bid_price,
-                bid_quantity=ticker.bid_quantity,
-                ask_price=ticker.ask_price,
-                ask_quantity=ticker.ask_quantity,
-            )
-            canonical_event = CanonicalEvent.create(
+        elif quote is not None and event.kind.value == "BBO":
+            market_event = quote
+            canonical_event = event.canonical_event or CanonicalEvent.create(
                 schema="binance-testnet-public-bbo/v1",
                 source=EventSource(_TESTNET_MARKET_SOURCE, event.stream_name),
                 source_event_key=event.source_event_key,
                 source_sequence=event.source_sequence,
-                event_time=event.received_time,
-                received_time=event.received_time,
+                event_time=quote.event_time,
+                received_time=quote.received_time,
                 correlation_id=generation.source_identity,
                 causation_id=event.source_payload_sha256,
                 payload={
                     "kind": "BBO",
                     "symbol": event.symbol,
-                    "bid_price": ticker.bid_price,
-                    "bid_quantity": ticker.bid_quantity,
-                    "ask_price": ticker.ask_price,
-                    "ask_quantity": ticker.ask_quantity,
+                    "bid_price": quote.bid_price,
+                    "bid_quantity": quote.bid_quantity,
+                    "ask_price": quote.ask_price,
+                    "ask_quantity": quote.ask_quantity,
                     "source_payload": event.source_payload,
                     "source_payload_sha256": event.source_payload_sha256,
                 },
@@ -3572,12 +3573,23 @@ class _TestnetMarketRecordPump:
         *,
         wall_clock: Callable[[], DomainTime] | None = None,
         readiness_trace: TestnetReadinessTrace | None = None,
+        rest_api: object | None = None,
     ) -> None:
         from gridlab.runtime.binance_public import BinancePublicMarketDataConnector
+        from gridlab.runtime.testnet_bbo import TestnetBBORefresh
 
         self._stop = threading.Event()
         self._readiness_trace = readiness_trace
         self._monotonic = readiness_trace.monotonic if readiness_trace is not None else time.monotonic
+        fetch_depth = getattr(rest_api, "depth_top", None)
+        self._bbo_refresh = TestnetBBORefresh(
+            fetch=fetch_depth,
+            required_symbols=config.required_bbo_symbols,
+            wall_clock=wall_clock or _utc_now,
+            monotonic=self._monotonic,
+            submit=_start_testnet_read_task,
+            observe=readiness_trace.observe_market if readiness_trace is not None else None,
+        ) if fetch_depth is not None else None
         market_config = config.market_data_config()
         # A one-record handoff lets a synchronous startup REST call stall the
         # connector's consumer. Match the connector's existing frame bound so
@@ -3647,21 +3659,34 @@ class _TestnetMarketRecordPump:
     def poll(self, *, timeout_seconds: float) -> object | None:
         if timeout_seconds < 0:
             raise ValueError("market record poll timeout cannot be negative")
-        try:
-            item, queued_at = self._queue.get(timeout=timeout_seconds)
-        except queue.Empty as exc:
-            if timeout_seconds == 0:
-                return None
-            raise TimeoutError("Testnet startup readiness deadline expired") from exc
-        if self._readiness_trace is not None:
-            self._readiness_trace.observe_market(
-                {"event": "handoff_dequeued", "residence_ms": (self._monotonic() - queued_at) * 1000}
-            )
-        if isinstance(item, BaseException):
-            raise RuntimeError("Testnet public market stream failed during startup") from item
-        if isinstance(item, StopIteration):
-            raise RuntimeError("Testnet public market stream ended during startup")
-        return item
+        deadline = self._monotonic() + timeout_seconds
+        while True:
+            try:
+                # Apply queued market updates and generation boundaries ahead of REST.
+                item, queued_at = self._queue.get_nowait()
+            except queue.Empty:
+                if self._bbo_refresh is not None:
+                    quote = self._bbo_refresh.poll()
+                    if quote is not None:
+                        return quote
+                if timeout_seconds == 0:
+                    return None
+                remaining = deadline - self._monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Testnet startup readiness deadline expired") from None
+                wait = min(remaining, 0.1) if self._bbo_refresh is not None else remaining
+                try:
+                    item, queued_at = self._queue.get(timeout=wait)
+                except queue.Empty:
+                    continue
+            if self._readiness_trace is not None:
+                self._readiness_trace.observe_market(
+                    {"event": "handoff_dequeued", "residence_ms": (self._monotonic() - queued_at) * 1000}
+                )
+            if isinstance(item, BaseException):
+                raise RuntimeError("Testnet public market stream failed during startup") from item
+            if self._bbo_refresh is None or self._bbo_refresh.observe_market(item):
+                return item
 
     def close(self) -> None:
         self._stop.set()
@@ -3993,7 +4018,7 @@ def _retain_testnet_live_market_evidence(
             ]
         )
     elif kind == "BBO":
-        if getattr(event, "book_ticker", None) is None:
+        if event.best_bid_offer is None:
             raise RuntimeError("Testnet BBO observation omitted its typed best quote")
         if event.symbol == session.config.symbol:
             session.current_best_bid_event = event
@@ -4616,9 +4641,9 @@ def _establish_testnet_final_readiness(
         *(
             (
                 f"BBO:{event.symbol}",
-                event.received_time,
+                event.best_bid_offer.event_time,
                 _MAX_TESTNET_BBO_AGE_SECONDS,
-                event.source_payload_sha256,
+                _testnet_quote_identity(event),
             )
             for event in (session.current_best_bid_event, *session.fee_reserve_best_bid_events)
         ),
@@ -4672,9 +4697,9 @@ def _refresh_testnet_startup_market_marks(
             and event.kind.value == "BBO"
             and event.generation_identity == active_generation
             and event.symbol in required_symbols
-            and event.book_ticker is not None
+            and event.best_bid_offer is not None
             and timedelta(0)
-            <= observed_at.value - event.received_time.value
+            <= _testnet_quote_age(event, observed_at)
             <= timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)
         }
 
@@ -4727,11 +4752,11 @@ def _refresh_testnet_startup_market_marks(
                 continue
         elif (
             record.kind.value != "BBO"
-            or record.book_ticker is None
+            or record.best_bid_offer is None
             or record.symbol not in required_symbols
             or not (
                 timedelta(0)
-                <= observed_at.value - record.received_time.value
+                <= _testnet_quote_age(record, observed_at)
                 <= timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)
             )
         ):
@@ -4836,7 +4861,7 @@ def run_testnet_active_session(
             if record.kind.value not in {"KLINE", "BBO"}:
                 return False
             if record.kind.value == "BBO":
-                age = wall_clock().value - record.received_time.value
+                age = _testnet_quote_age(record, wall_clock())
                 if age < timedelta(0) or age > timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS):
                     return False
             receipt = session.market_ingress.admit(record, committed_at=wall_clock())
@@ -5340,7 +5365,8 @@ def start_new_testnet_application(
                 public_record_pump_factory(config)
                 if public_record_pump_factory is not None
                 else _TestnetMarketRecordPump(
-                    config, wall_clock=wall_clock, readiness_trace=readiness_trace
+                    config, wall_clock=wall_clock, readiness_trace=readiness_trace,
+                    rest_api=rest_api,
                 )
             )
             with _testnet_stage(readiness_trace, "public_generation", "market_wait"):
@@ -5393,9 +5419,9 @@ def start_new_testnet_application(
                     and record.kind.value == "BBO"
                     and record.generation_identity == generation.source_identity
                     and record.symbol in config.required_bbo_symbols
-                    and record.book_ticker is not None
+                    and record.best_bid_offer is not None
                 ):
-                    age = wall_clock().value - record.received_time.value
+                    age = _testnet_quote_age(record, wall_clock())
                     if timedelta(0) <= age <= timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS):
                         if record.symbol == config.symbol:
                             best_bid_event = record
@@ -5561,7 +5587,7 @@ def _refresh_testnet_startup_bbo_before_decision(
     marks[config.symbol] = best_bid_event
 
     def is_fresh(event: BinancePublicMarketEvent) -> bool:
-        return timedelta(0) <= wall_clock().value - event.received_time.value <= margin
+        return timedelta(0) <= _testnet_quote_age(event, wall_clock()) <= margin
 
     while not all(
         symbol in marks and is_fresh(marks[symbol]) for symbol in config.required_bbo_symbols
@@ -5588,7 +5614,7 @@ def _refresh_testnet_startup_bbo_before_decision(
             and record.kind.value == "BBO"
             and record.generation_identity == generation.source_identity
             and record.symbol in config.required_bbo_symbols
-            and record.book_ticker is not None
+            and record.best_bid_offer is not None
             and is_fresh(record)
         ):
             marks[record.symbol] = record
@@ -6004,7 +6030,7 @@ def _open_existing_testnet_application_session(
     market_pump = (
         public_record_pump_factory(config)
         if public_record_pump_factory is not None
-        else _TestnetMarketRecordPump(config, wall_clock=wall_clock)
+        else _TestnetMarketRecordPump(config, wall_clock=wall_clock, rest_api=rest_api)
     )
     private_connection = None
     session: TestnetApplicationStartupSession | None = None
@@ -6075,9 +6101,9 @@ def _open_existing_testnet_application_session(
                 and record.kind.value == "BBO"
                 and record.generation_identity == replacement_generation.source_identity
                 and record.symbol in config.required_bbo_symbols
-                and record.book_ticker is not None
+                and record.best_bid_offer is not None
             ):
-                age = wall_clock().value - record.received_time.value
+                age = _testnet_quote_age(record, wall_clock())
                 if timedelta(0) <= age <= timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS):
                     if record.symbol == config.symbol:
                         best_bid_event = record
@@ -6164,7 +6190,7 @@ def _open_local_testnet_runtime(config: TestnetApplicationConfig) -> object:
     )
 
 
-def _read_only_diagnostic_task(work: Callable[[], object]) -> Future:
+def _start_testnet_read_task(work: Callable[[], object]) -> Future:
     """Keep synchronous reads off the market consumer and avoid unbounded joins."""
     future = Future()
 
@@ -6174,7 +6200,7 @@ def _read_only_diagnostic_task(work: Callable[[], object]) -> Future:
         except Exception as error:
             future.set_exception(error)
 
-    threading.Thread(target=run, daemon=True, name="gridlab-testnet-readiness-read").start()
+    threading.Thread(target=run, daemon=True, name="gridlab-testnet-read").start()
     return future
 
 
@@ -6278,7 +6304,9 @@ def _run_testnet_readiness_diagnostic(
         private_thread = threading.Thread(target=watch_private, daemon=True, name="gridlab-readiness-private")
         private_thread.start()
         with trace.stage("public_stream_start", kind="local"):
-            pump = _TestnetMarketRecordPump(config, wall_clock=wall, readiness_trace=trace)
+            pump = _TestnetMarketRecordPump(
+                config, wall_clock=wall, readiness_trace=trace, rest_api=rest,
+            )
 
         def refresh(generation, previous, prior_clock, *, need_klines, need_clock):
             bars = previous
@@ -6341,16 +6369,22 @@ def _run_testnet_readiness_diagnostic(
                 generation = None
                 bbo.clear()
                 last_market_failure = "public_generation_closed"
+                trace.observe_market({
+                    "event": "market_continuity",
+                    "reason": record.generation.closure_reason or last_market_failure,
+                })
             elif isinstance(record, BinanceConnectorIncident) and record.fatal:
                 generation = None
                 bbo.clear()
                 last_market_failure = str(getattr(record.incident, "kind", "public_market_incident"))
+                trace.observe_market({"event": "market_continuity", "reason": last_market_failure})
             elif (
                 isinstance(record, BinancePublicMarketEvent) and generation is not None
                 and record.generation_identity == generation.source_identity
             ):
-                if record.book_ticker is not None and record.symbol in config.required_bbo_symbols:
+                if record.best_bid_offer is not None and record.symbol in config.required_bbo_symbols:
                     bbo[record.symbol] = record
+                    trace.observe_market({"event": "bbo_selected", "source": record.stream_name})
                 if (
                     record.closed_kline is not None and klines
                     and klines[-1].generation_identity == generation.source_identity
@@ -6388,7 +6422,7 @@ def _run_testnet_readiness_diagnostic(
             if not 0 <= account_age <= _MAX_TESTNET_BBO_AGE_SECONDS:
                 reasons.append("account_snapshot_stale")
             ages = {
-                symbol: (now.value - event.received_time.value).total_seconds()
+                symbol: _testnet_quote_age(event, now).total_seconds()
                 for symbol, event in bbo.items()
             }
             if not config.required_bbo_symbols.issubset(ages) or any(
@@ -6411,6 +6445,7 @@ def _run_testnet_readiness_diagnostic(
             trace.sample(tuple(reasons), {
                 "account_age_seconds": account_age,
                 "bbo_age_seconds": ages,
+                "bbo_sources": {symbol: event.stream_name for symbol, event in bbo.items()},
                 "strategy_input_age_seconds": kline_age,
                 "latest_bar_close_age_seconds": close_age,
                 "clock": clock_report,
@@ -6459,7 +6494,7 @@ def _run_testnet_readiness_diagnostic(
                 need_clock = elapsed >= next_clock_check
                 if need_clock:
                     next_clock_check = elapsed + 12.0
-                pending = _read_only_diagnostic_task(
+                pending = _start_testnet_read_task(
                     lambda active=generation, previous=klines, evidence=clock_evidence,
                     refresh_bars=not bars_current or kline_age >= 9.0,
                     validate_clock=need_clock: refresh(

@@ -8175,6 +8175,7 @@ class SQLiteModeIsolatedRuntime:
         if (
             bbo_received.value > previewed_at.value
             or previewed_at.value - bbo_received.value > timedelta(seconds=5)
+            or previewed_at.value - bbo_observed.value > timedelta(seconds=5)
             or bbo_observed.value > previewed_at.value + timedelta(seconds=1)
         ):
             raise TestnetStartRefusal(
@@ -8587,7 +8588,7 @@ class SQLiteModeIsolatedRuntime:
                         "Testnet authorization requires safety evidence current at confirmation",
                     )
                 current_bbo = connection.execute(
-                    "SELECT generation_identity, received_at FROM runtime_testnet_latest_bbo "
+                    "SELECT generation_identity, received_at, observed_at FROM runtime_testnet_latest_bbo "
                     "WHERE singleton = 1"
                 ).fetchone()
                 active_market = connection.execute(
@@ -8599,6 +8600,8 @@ class SQLiteModeIsolatedRuntime:
                     or str(current_bbo[0]) != str(active_market[0])
                     or committed_at.value < _parse_domain_time(str(current_bbo[1])).value
                     or committed_at.value - _parse_domain_time(str(current_bbo[1])).value
+                    > timedelta(seconds=5)
+                    or committed_at.value - _parse_domain_time(str(current_bbo[2])).value
                     > timedelta(seconds=5)
                 ):
                     raise TestnetStartRefusal(
@@ -9559,7 +9562,7 @@ class SQLiteModeIsolatedRuntime:
                     f": {exc}"
                 ) from exc
             current_bbo = connection.execute(
-                "SELECT generation_identity, received_at FROM runtime_testnet_latest_bbo "
+                "SELECT generation_identity, received_at, observed_at FROM runtime_testnet_latest_bbo "
                 "WHERE singleton = 1"
             ).fetchone()
             if (
@@ -9567,6 +9570,8 @@ class SQLiteModeIsolatedRuntime:
                 or str(current_bbo[0]) != market_generation.source_identity
                 or committed_at.value < _parse_domain_time(str(current_bbo[1])).value
                 or committed_at.value - _parse_domain_time(str(current_bbo[1])).value
+                > timedelta(seconds=5)
+                or committed_at.value - _parse_domain_time(str(current_bbo[2])).value
                 > timedelta(seconds=5)
             ):
                 self._latch_testnet_stop("testnet_fill_reaction_active_generation_bbo_unready")
@@ -11150,6 +11155,7 @@ class SQLiteModeIsolatedRuntime:
                 if (
                     received_at.value > at.value
                     or at.value - received_at.value > timedelta(seconds=5)
+                    or at.value - observed_at.value > timedelta(seconds=5)
                     or observed_at.value > at.value + timedelta(seconds=1)
                 ):
                     raise ValueError("Testnet valuation BBO is stale or future-dated")
@@ -11192,6 +11198,7 @@ class SQLiteModeIsolatedRuntime:
             if (
                 received_at.value > at.value
                 or at.value - received_at.value > timedelta(seconds=5)
+                or at.value - observed_at.value > timedelta(seconds=5)
                 or observed_at.value > at.value + timedelta(seconds=1)
             ):
                 raise ValueError("Testnet fee-reserve quote mark is stale or future-dated")
@@ -11398,6 +11405,7 @@ class SQLiteModeIsolatedRuntime:
             or not bool(generation[0])
             or received_at.value > at.value
             or at.value - received_at.value > timedelta(seconds=5)
+            or at.value - observed_at.value > timedelta(seconds=5)
         ):
             return
         quote_total = allocation.balance(context.quote_asset, Account.AVAILABLE) + allocation.balance(
@@ -11492,6 +11500,7 @@ class SQLiteModeIsolatedRuntime:
             or not bool(generation[0])
             or received_at.value > at.value
             or at.value - received_at.value > timedelta(seconds=5)
+            or at.value - observed_at.value > timedelta(seconds=5)
             or observed_at.value > at.value + timedelta(seconds=1)
         ):
             return
@@ -11890,7 +11899,8 @@ class SQLiteModeIsolatedRuntime:
                 and bid_received_at is not None
                 and bid_received_at.value <= at.value
                 and at.value - bid_received_at.value <= timedelta(seconds=5)
-                and (bid_observed_at is None or bid_observed_at.value <= at.value + timedelta(seconds=1))
+                and bid_observed_at is not None
+                and at.value - timedelta(seconds=5) <= bid_observed_at.value <= at.value + timedelta(seconds=1)
             )
             current_mark_identity = (
                 content_identity(
@@ -11949,6 +11959,7 @@ class SQLiteModeIsolatedRuntime:
                     or not bool(fee_generation[0])
                     or fee_received_at.value > at.value
                     or at.value - fee_received_at.value > timedelta(seconds=5)
+                    or at.value - fee_observed_at.value > timedelta(seconds=5)
                     or fee_observed_at.value > at.value + timedelta(seconds=1)
                 ):
                     fee_valuation_error = "testnet_fee_reserve_quote_mark_stale"
@@ -15772,6 +15783,7 @@ class SQLiteModeIsolatedRuntime:
                     "ask_price": observation.ask_price,
                 }
                 payload = item.event.payload
+                source_matches = item.event.source.stream in generation.subscriptions
                 if item.event.schema == "market-bbo/v1":
                     # Preserve the typed internal BBO contract used by direct
                     # deterministic runtime fixtures.
@@ -15797,13 +15809,39 @@ class SQLiteModeIsolatedRuntime:
                         and item.event.causation_id == source_payload_sha256
                         and payload == expected_payload
                     )
+                elif item.event.schema == "binance-testnet-rest-depth-bbo/v1":
+                    from gridlab.runtime.testnet_bbo import (
+                        TESTNET_REST_DEPTH_BBO_STREAM,
+                        testnet_rest_depth_quote,
+                    )
+
+                    source_matches = (
+                        item.event.source.stream == TESTNET_REST_DEPTH_BBO_STREAM
+                        and f"{observation.symbol.lower()}@bookTicker" in generation.subscriptions
+                        and f"{configured_symbol.lower()}@depth@100ms" in generation.subscriptions
+                    )
+                    source_payload = payload.get("source_payload")
+                    payload_matches_observation = False
+                    if isinstance(source_payload, str):
+                        expected = testnet_rest_depth_quote(
+                            symbol=observation.symbol,
+                            generation_identity=generation.source_identity,
+                            request_started_at=observation.event_time,
+                            response_received_at=observation.received_time,
+                            source_payload=source_payload,
+                        )
+                        payload_matches_observation = (
+                            item.event == expected.canonical_event
+                            and observation == expected.best_bid_offer
+                            and observation.event_time.value >= generation.started_at.value
+                        )
                 else:
                     payload_matches_observation = False
                 if (
                     active_generation is None
                     or not bool(active_generation[0])
                     or item.event.source.system != "binance-testnet-public"
-                    or item.event.source.stream not in generation.subscriptions
+                    or not source_matches
                     or observation.symbol not in {configured_symbol, *fee_symbols}
                     or item.event.source_event_key != observation.source_event_key
                     or item.event.source_sequence != observation.source_sequence
@@ -15814,19 +15852,28 @@ class SQLiteModeIsolatedRuntime:
                     raise ValueError("Testnet BBO does not match its registered source observation")
                 if observation.symbol == configured_symbol:
                     current_bbo = connection.execute(
-                        "SELECT received_at FROM runtime_testnet_latest_bbo WHERE singleton = 1"
+                        "SELECT received_at, observed_at, generation_identity "
+                        "FROM runtime_testnet_latest_bbo WHERE singleton = 1"
                     ).fetchone()
-                    should_store = current_bbo is None or _parse_domain_time(
-                        str(current_bbo[0])
-                    ).value <= observation.received_time.value
                 else:
                     current_bbo = connection.execute(
-                        "SELECT received_at FROM runtime_testnet_fee_bbos WHERE symbol = ?",
+                        "SELECT received_at, observed_at, generation_identity "
+                        "FROM runtime_testnet_fee_bbos WHERE symbol = ?",
                         (observation.symbol,),
                     ).fetchone()
-                    should_store = current_bbo is None or _parse_domain_time(
-                        str(current_bbo[0])
-                    ).value <= observation.received_time.value
+                should_store = current_bbo is None or _parse_domain_time(
+                    str(current_bbo[0])
+                ).value <= observation.received_time.value
+                if (
+                    item.event.schema == "binance-testnet-rest-depth-bbo/v1"
+                    and current_bbo is not None
+                    and str(current_bbo[2]) == generation.source_identity
+                    and (
+                        not should_store
+                        or _parse_domain_time(str(current_bbo[1])).value > observation.event_time.value
+                    )
+                ):
+                    raise ValueError("Testnet REST depth quote was superseded by a newer durable mark")
                 if should_store and observation.symbol == configured_symbol:
                     connection.execute(
                         "INSERT INTO runtime_testnet_latest_bbo "

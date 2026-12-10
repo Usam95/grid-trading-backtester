@@ -56,6 +56,7 @@ class TestnetApiError(RuntimeError):
         self.status_code = response.status_code
         self.error_code = error_code if isinstance(error_code, int) else None
         self.api_message = message if isinstance(message, str) else None
+        self.retry_after_seconds = response.retry_after_seconds
         super().__init__(
             f"Binance Spot Testnet REST returned HTTP {self.status_code}"
             + (f" code {self.error_code}" if self.error_code is not None else "")
@@ -126,6 +127,28 @@ class BinanceSpotTestnetRestApi:
             params=(("symbol", symbol),),
         )
 
+    def depth_top(
+        self,
+        *,
+        symbol: str,
+        read_deadline: Callable[[], float] | None = None,
+    ) -> TestnetRestEvidence:
+        """Fetch a bounded public top-five depth snapshot for one symbol."""
+        if not isinstance(symbol, str) or not symbol or symbol != symbol.upper():
+            raise ValueError("depth_top requires an uppercase symbol")
+        return self._get_public(
+            "/api/v3/depth",
+            params=(("symbol", symbol), ("limit", "5")),
+            policy=TestnetReadRetryPolicy(
+                max_attempts=2,
+                attempt_timeout_seconds=1.5,
+                total_deadline_seconds=2.0,
+                initial_backoff_seconds=0.1,
+                max_backoff_seconds=0.25,
+            ),
+            read_deadline=read_deadline,
+        )
+
     def query_order(
         self,
         *,
@@ -180,9 +203,17 @@ class BinanceSpotTestnetRestApi:
         path: str,
         *,
         params: Sequence[tuple[str, str | None]] = (),
+        policy: TestnetReadRetryPolicy | None = None,
+        read_deadline: Callable[[], float] | None = None,
     ) -> TestnetRestEvidence:
         actual = tuple((key, value) for key, value in params if value is not None)
-        return self._get(path, query=lambda: encode_query(actual), api_key=None)
+        return self._get(
+            path,
+            query=lambda: encode_query(actual),
+            api_key=None,
+            policy=policy,
+            read_deadline=read_deadline,
+        )
 
     def _get_signed(
         self,
@@ -206,14 +237,25 @@ class BinanceSpotTestnetRestApi:
         *,
         query: Callable[[], str],
         api_key: str | None,
+        policy: TestnetReadRetryPolicy | None = None,
+        read_deadline: Callable[[], float] | None = None,
     ) -> TestnetRestEvidence:
         kwargs: dict[str, Any] = {}
         if self._monotonic is not None:
             kwargs["monotonic"] = self._monotonic
         if self._sleep is not None:
             kwargs["sleep"] = self._sleep
-        if self._read_deadline is not None:
-            kwargs["read_deadline"] = self._read_deadline
+        deadlines = tuple(
+            deadline
+            for deadline in (self._read_deadline, read_deadline)
+            if deadline is not None
+        )
+        if deadlines:
+            def combined_read_deadline() -> float | None:
+                values = tuple(value for deadline in deadlines if (value := deadline()) is not None)
+                return min(values) if values else None
+
+            kwargs["read_deadline"] = combined_read_deadline
         if self._read_observer is not None:
             kwargs["read_observer"] = self._read_observer
         response = request_safe_get(
@@ -221,7 +263,7 @@ class BinanceSpotTestnetRestApi:
             path,
             query=query,
             api_key=api_key,
-            policy=self._retry_policy,
+            policy=policy or self._retry_policy,
             **kwargs,
         )
         received_at = self._clock()

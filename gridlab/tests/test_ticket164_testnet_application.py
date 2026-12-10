@@ -4001,12 +4001,12 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
     current_btc = SimpleNamespace(
         kind=SimpleNamespace(value="BBO"),
         symbol="BTCUSDT",
-        book_ticker=object(),
+        best_bid_offer=object(),
     )
     current_fee = SimpleNamespace(
         kind=SimpleNamespace(value="BBO"),
         symbol="BNBUSDT",
-        book_ticker=object(),
+        best_bid_offer=object(),
     )
 
     _retain_testnet_live_market_evidence(session, newest_kline)
@@ -4034,6 +4034,7 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
         "frozen_posture_at_start",
         "long_startup_same_bar",
         "fill_restart_stop",
+        "rest_depth_fallback_m3_lifecycle",
     ],
 )
 def test_recorded_strategy_application_previews_starts_and_dispatches_first_canonical_order(
@@ -4078,6 +4079,10 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     monkeypatch.setattr(isolated_runtime, "datetime", _ControlledRuntimeDateTime)
 
     account_calls = 0
+    joined_restart_lifecycle = scenario in {
+        "fill_restart_stop",
+        "rest_depth_fallback_m3_lifecycle",
+    }
 
     def clock() -> DomainTime:
         return DomainTime(app_clock[0])
@@ -4088,7 +4093,12 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             self.open_order_rows: list[dict[str, object]] = []
             self.trade_rows: list[dict[str, object]] = []
             self.balances = {
-                "BTC": {"free": Decimal("0.001"), "locked": Decimal("0")},
+                "BTC": {
+                    "free": Decimal(
+                        "0" if scenario == "rest_depth_fallback_m3_lifecycle" else "0.001"
+                    ),
+                    "locked": Decimal("0"),
+                },
                 "USDT": {"free": Decimal("1000"), "locked": Decimal("0")},
             }
             self.next_order_id = 7010
@@ -4305,9 +4315,18 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     config = TestnetApplicationConfig(
         mode=TestnetMode.STRATEGY,
         database_path=tmp_path / "recorded-strategy.sqlite3",
-        initial_quote_allocation_usdt=Decimal("25"),
-        initial_base_allocation=Decimal("0.001"),
-        grid_quote_principal_usdt=Decimal("6.5"),
+        max_managed_capital_usdt=(
+            Decimal("160") if scenario == "rest_depth_fallback_m3_lifecycle" else None
+        ),
+        initial_quote_allocation_usdt=(
+            Decimal("150") if scenario == "rest_depth_fallback_m3_lifecycle" else Decimal("25")
+        ),
+        initial_base_allocation=(
+            Decimal("0") if scenario == "rest_depth_fallback_m3_lifecycle" else Decimal("0.001")
+        ),
+        grid_quote_principal_usdt=(
+            Decimal("15") if scenario == "rest_depth_fallback_m3_lifecycle" else Decimal("6.5")
+        ),
         credential_provider=_CredentialProvider(),
     )
     market_config = config.market_data_config()
@@ -4343,6 +4362,29 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             config=market_config,
             received_time=received_at,
             generation_identity=generation_identity or generation.source_identity,
+        )
+
+    def rest_depth_bbo(generation_identity: str):
+        from gridlab.runtime.testnet_bbo import testnet_rest_depth_quote
+
+        request_started_at = clock()
+        response_received_at = DomainTime(
+            request_started_at.value + timedelta(milliseconds=300)
+        )
+        app_clock[0] = response_received_at.value
+        return testnet_rest_depth_quote(
+            symbol=config.symbol,
+            generation_identity=generation_identity,
+            request_started_at=request_started_at,
+            response_received_at=response_received_at,
+            source_payload=json.dumps(
+                {
+                    "lastUpdateId": 510,
+                    "bids": [["100.49", "0.5"]],
+                    "asks": [["100.50", "0.5"]],
+                },
+                separators=(",", ":"),
+            ),
         )
 
     stale_bbo = bbo(98, DomainTime(app_start.value - timedelta(seconds=6)))
@@ -4479,9 +4521,18 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                 BinanceGenerationStarted(generation),
                 stale_bbo,
                 *(
+                    [lambda: rest_depth_bbo(generation.source_identity)]
+                    if scenario == "rest_depth_fallback_m3_lifecycle"
+                    else []
+                ),
+                *(
                     [lambda index=index: bbo(100 + index, clock()) for index in range(8)]
                     if scenario == "long_startup_same_bar"
-                    else [current_bbo]
+                    else (
+                        []
+                        if scenario == "rest_depth_fallback_m3_lifecycle"
+                        else [current_bbo]
+                    )
                 ),
             ]
         )
@@ -4523,6 +4574,13 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT="15",
             GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION="0",
         )
+    elif scenario == "rest_depth_fallback_m3_lifecycle":
+        env.update(
+            GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT="150",
+            GRIDLAB_TESTNET_MAX_MANAGED_CAPITAL_USDT="160",
+            GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT="15",
+            GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION="0",
+        )
     assert application_main(
         ["plan-preview"],
         fresh_run_factory=fresh_run,
@@ -4552,6 +4610,19 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             startup_session.current_best_bid_event.received_time,
         ):
             assert timedelta(0) <= final_at - observed_at.value <= timedelta(seconds=5)
+    elif scenario == "rest_depth_fallback_m3_lifecycle":
+        selected = startup_session.current_best_bid_event
+        assert selected is not None
+        assert selected.stream_name == "depth-rest-bbo"
+        assert selected.book_ticker is None
+        assert selected.canonical_event is not None
+        assert selected.canonical_event.schema == "binance-testnet-rest-depth-bbo/v1"
+        assert selected.best_bid_offer is not None
+        assert selected.best_bid_offer.bid_price == "100.49"
+        assert selected.best_bid_offer.event_time.value < selected.best_bid_offer.received_time.value
+        assert startup_session.rest_overlap_evidence.account_state.received_time.value >= (
+            selected.best_bid_offer.received_time.value
+        )
     else:
         assert startup_session.rest_overlap_evidence.account_state.received_time.value - (
             current_bbo.received_time.value
@@ -4653,6 +4724,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             "venue_rules_changed_after_rollover",
             "strategy_trend_after_rollover",
             "fill_restart_stop",
+            "rest_depth_fallback_m3_lifecycle",
         }:
             # Production reopen path: fresh Kline REST window, new generation, and
             # a stale queued BBO that must be skipped in favour of the current one.
@@ -4672,7 +4744,11 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                         DomainTime(session_clock().value - timedelta(seconds=6)),
                         replacement.source_identity,
                     ),
-                    bbo(121, session_clock(), replacement.source_identity),
+                    *(
+                        [lambda: rest_depth_bbo(replacement.source_identity)]
+                        if scenario == "rest_depth_fallback_m3_lifecycle"
+                        else [bbo(121, session_clock(), replacement.source_identity)]
+                    ),
                 ]
             )
             reopened_pumps.append(pump)
@@ -4711,10 +4787,10 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     ):
         assert supplied_adapter is adapter
         runtime = session.runtime
-        if scenario == "fill_restart_stop":
+        if joined_restart_lifecycle:
             api.runtime = runtime
         if action == "restart":
-            assert scenario == "fill_restart_stop"
+            assert joined_restart_lifecycle
             assert stop_command_applied is False
             before_active, before_intents = strategy_budget_before_restart[-1]
             budget = runtime.testnet_budget_snapshot()
@@ -4724,7 +4800,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             resumed_sessions.append(session)
             return {"lifecycle_action": "restart", "restart_recovered": True}
         if action == "stop":
-            assert scenario == "fill_restart_stop"
+            assert joined_restart_lifecycle
             assert stop_command_applied is True
             assert session.market_pump is None
             assert session.current_best_bid_event is None
@@ -4787,7 +4863,20 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         ).venue_order_id == api.venue_order_ids_by_client_id[
             managed_client_order_id(dispatched.intent)
         ]
-        if scenario == "fill_restart_stop":
+        if scenario == "rest_depth_fallback_m3_lifecycle":
+            mark = runtime.testnet_safety_accounting_snapshot(at=clock())
+            selected = session.current_best_bid_event
+            assert selected is not None
+            assert selected.stream_name == "depth-rest-bbo"
+            assert selected.book_ticker is None
+            assert selected.canonical_event is not None
+            assert selected.canonical_event.schema == "binance-testnet-rest-depth-bbo/v1"
+            assert selected.best_bid_offer is not None
+            assert mark.active_bbo_generation_id == selected.generation_identity
+            assert mark.active_bbo_bid is not None
+            assert mark.active_bbo_bid.decimal == Decimal("100.49")
+            assert mark.active_bbo_observed_at == selected.best_bid_offer.event_time
+        if joined_restart_lifecycle:
             from test_ticket164_testnet_runtime import _new_execution, _new_update
 
             buy_state = next(
@@ -5047,7 +5136,8 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     )
     start_report = json.loads(capsys.readouterr().out)
     if scenario not in {
-        "same_bar", "completed_bar_rollover", "long_startup_same_bar", "fill_restart_stop"
+        "same_bar", "completed_bar_rollover", "long_startup_same_bar", "fill_restart_stop",
+        "rest_depth_fallback_m3_lifecycle",
     }:
         expected_codes = {
             "venue_rules_changed_after_rollover": {"VENUE_RULES_CHANGED"},
@@ -5092,7 +5182,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             DomainTime(app_clock[0] - timedelta(seconds=6)),
             DomainTime(app_clock[0]),
         ]
-    if scenario != "fill_restart_stop":
+    if not joined_restart_lifecycle:
         assert len(adapter.commands) == len(preview.order_intents)
         assert [managed_client_order_id(command) for command in adapter.commands] == [
             intent.client_order_id for intent in preview.order_intents
@@ -5111,10 +5201,10 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         ]
         assert adapter.commands[-1].exact_order_intent.role == "paired_sell"
     expected_placement_count = len(preview.order_intents) + (
-        1 if scenario == "fill_restart_stop" else 0
+        1 if joined_restart_lifecycle else 0
     )
     assert startup_session.runtime.testnet_budget_snapshot().placement_intents == expected_placement_count
-    if scenario != "fill_restart_stop":
+    if not joined_restart_lifecycle:
         # Durable quote reservation covers exactly the placed orders: planned BUY
         # rungs may outnumber placed orders (a BUY rung that is the paired target of
         # an earlier initial BUY is not placed), but never the reverse.
@@ -5127,7 +5217,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         )
         assert reserved == placed_notional, (reserved, placed_notional)
 
-    if scenario == "fill_restart_stop":
+    if joined_restart_lifecycle:
         assert strategy_budget_before_restart
         app_clock[0] += timedelta(seconds=1)
         restart_result = application_main(
@@ -6062,7 +6152,10 @@ def _final_readiness_session(monkeypatch, *, strategy_age, account_age, clock_ag
     now = _NOW
     ago = lambda seconds: DomainTime(now.value - timedelta(seconds=seconds))
     bbo = SimpleNamespace(
-        symbol="ETHUSDT", received_time=ago(bbo_age), source_payload_sha256="bbo-id"
+        symbol="ETHUSDT",
+        best_bid_offer=SimpleNamespace(event_time=ago(bbo_age)),
+        source_payload_sha256="bbo-id",
+        rest_depth_quote=None,
     )
     session = SimpleNamespace(
         seed=SimpleNamespace(active_epoch=object()),

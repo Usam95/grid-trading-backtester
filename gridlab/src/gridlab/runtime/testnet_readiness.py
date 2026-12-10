@@ -52,6 +52,9 @@ class TestnetReadinessTrace:
         self._stage_counts: Counter[str] = Counter()
         self._attempts: dict[str, dict[str, object]] = {}
         self._market_frames: Counter[str] = Counter()
+        self._selected_bbo: Counter[str] = Counter()
+        self._market_continuity: Counter[str] = Counter()
+        self._rest_bbo_results: Counter[str] = Counter()
         self._market_last_frame: dict[str, float] = {}
         self._market_frame_gaps: dict[str, Counter[int]] = {}
         self._market_residence: dict[str, Counter[int]] = {
@@ -140,10 +143,20 @@ class TestnetReadinessTrace:
             bucket["backoff_ms"] += backoff
             bucket["max_latency_ms"] = max(bucket["max_latency_ms"], elapsed)
             bucket["status"][str(event.get("status_category", "unknown"))] += 1
+            if path == "/api/v3/depth":
+                # This safe-GET path is the fixed limit=5 confirmation read.
+                # The connector's bootstrap uses a distinct limit=500 client.
+                bucket["estimated_request_weight"] = 5 * bucket["attempts"]
 
     def observe_market(self, event) -> None:
         kind = event["event"]
         with self._lock:
+            if kind == "bbo_selected":
+                self._selected_bbo[str(event["source"])] += 1
+            elif kind == "market_continuity":
+                self._market_continuity[str(event["reason"])] += 1
+            elif kind == "rest_bbo_result":
+                self._rest_bbo_results[str(event["outcome"])] += 1
             if kind == "raw_frame_received":
                 label = str(event["stream"])
                 self._market_frames[label] += 1
@@ -190,6 +203,9 @@ class TestnetReadinessTrace:
                 signals[name]["max_ms"] = self._market_peaks[f"{name}_max_residence_ms"]
         return {
             "frames_by_stream": dict(self._market_frames),
+            "selected_bbo_observations_by_source": dict(self._selected_bbo),
+            "continuity_events": dict(self._market_continuity),
+            "rest_bbo_results": dict(self._rest_bbo_results),
             "interarrival_by_stream": {
                 stream: self._distribution(histogram)
                 for stream, histogram in self._market_frame_gaps.items()

@@ -185,6 +185,121 @@ The dominant measured readiness loss is infrequent current Testnet BBO observati
 
 Both observations finished without starting an operator session, creating a database, persisting a preview, or sending an order request. The follow-up shows that the longest gaps occurred between public quote observations, while both queues remained nearly empty. The small number of observed intervals and volatile Testnet liquidity limit generalization. The readiness evidence supports keeping the existing quote freshness limit and qualifying a source that can supply observations within it.
 
+## Market-data architecture inspection
+
+The Testnet market subscription already contains both `symbol@bookTicker` and `symbol@depth@100ms`. `TestnetApplicationConfig.market_data_config()` disables raw and aggregate trades, leaves the aggregate reconciliation policy unset, and retains the depth stream. The follow-up diagnostic observed 15 bookTicker frames and 19 incremental depth frames. The earlier redacted aggregates cannot align individual depth or Kline frames with each ticker silence or prove top-of-book agreement. The connector checks the snapshot bridge and subsequent diff ranges, but Testnet does not instantiate the optional book reconstruction that emits `DepthDerivedBBOObservation`.
+
+`_BinanceGenerationObservationPipeline` constructs `BinanceDepthDerivedBBOBook` only when an explicit `aggregate_trade_reconciliation_policy` is present. Testnet has aggregate-trade reconciliation disabled. Its connector still retrieves and bridges a REST snapshot, but the optional pipeline never installs it into a maintained price-level book or emits `DepthDerivedBBOObservation`. That reusable book validates snapshot identity and age, requires contiguous diff coverage, retains original exchange event and local receive times, and invalidates on gaps, stale evidence, crossed quotes, or coverage failures. Its durable processing path is Engineering Paper.
+
+The prior 75 seconds came from the selected CLI observation window, which starts at technical synchronization. Startup and cleanup run on separate clocks from that sampling window.
+
+The official documentation to validate against is [Binance Spot Testnet WebSocket streams](https://developers.binance.com/en/docs/products/spot/testnet/web-socket-streams) and [Binance Spot Testnet REST API](https://developers.binance.com/en/docs/products/spot/testnet/rest-api). In particular, bookTicker is change-driven; silence alone does not distinguish an unchanged book from a delivery/connection problem. Incremental depth is also event-driven and requires its snapshot bridge and update-ID continuity rules before it can serve as locally reconstructed book evidence. A REST snapshot independently observes a book at its response time but does not establish WebSocket continuity. A partial-depth stream is a distinct shallow-book observation and does not provide diff-depth sequence continuity.
+
+### Alternatives for resolving the five-second BBO evidence gap
+
+| Alternative | Correctness and source semantics | Provenance, continuity and freshness | Request weight, latency and runtime/recovery implications | Preliminary assessment |
+|---|---|---|---|---|
+| **A. Reuse synchronized depth-derived BBO** | Reuses the existing exact-decimal local book with snapshot bridge, ordered absolute-quantity diffs, and fail-closed sequence-gap handling. It can provide current best bid/ask while bookTicker is quiet, provided depth remains valid. Snapshot coverage remains bounded; it cannot assert knowledge beyond the snapshot boundary. | The derived observation already carries symbol, transport/depth generation, snapshot identity and update IDs, exchange event time, local receive time, policy identity, and source payload identity. Each diff creates its own BBO identity. A socket generation change, stale data, or sequence gap must invalidate the book and require a new snapshot/bridge. This proves continuity only for this depth source after the bridge, not for bookTicker. | Requires one bounded depth snapshot on initial synchronization/recovery and bounded local book maintenance; no periodic REST polling while sequence-validated updates remain current. Snapshot request weight depends on requested depth. Snapshot/bridge adds startup and recovery latency; rebuilding can be delayed by sparse depth events. Runtime code can reuse `BinanceDepthDerivedBBOBook`, but Testnet needs a configuration/ownership path and a common validated quote interface. | Highest existing implementation reuse for a continuously maintained quote, but it does not make the *depth stream* periodic: if depth is silent too, its last observation ages and must fail closed under the unchanged policy. |
+| **B. Partial depth5 as an independent periodic BBO source** | Supplies shallow top levels periodically and can independently observe the top quote. It avoids inferring continuity from bookTicker silence, but does not have the same snapshot-plus-diff update-ID bridge contract as the local diff book. Treat it as its own sampled source, not a continuity proof. | Every partial-depth message needs its own generation, receipt time, payload identity, and source-specific observation identity. Freshness can be bounded by local receipt and (where supplied) event time; reconnect must begin a new source generation. Agreement with a prior quote confirms values at that instant only. | WebSocket avoids a REST request per sample; message cadence and interval availability must follow the documented Testnet stream behavior. Adds another stream, parser/event variant, provenance path and independent health state. Recovery is a resubscription/reconnection, without local diff-book reconstruction. | Simpler than diff reconstruction only if the required Testnet cadence and message semantics are confirmed; it offers shallow sampled evidence rather than sequence continuity. |
+| **C. On-demand REST order-book snapshot** | An exact snapshot can independently confirm current bid/ask at response time. It cannot prove WebSocket delivery continuity, nor should it be used to rewrite a newer observation. | Requires request-start and response-receipt times, endpoint/method/status, response hash, symbol, environment, and a distinct identity. Late responses must lose to newer admitted market evidence; conflicting observations need an explicit fail-closed policy. Snapshot time is the observation boundary, not a WebSocket event timestamp. | A single bounded request only when evidence approaches expiry limits traffic; avoid polling while a valid current source already satisfies freshness. Weight depends on requested depth, and request latency plus timeout/rate-limit backoff can leave no current evidence before a five-second deadline. Keep the request on a worker so it cannot block market ingestion. Recovery is straightforward but repeated Testnet lag/rate limits may cause readiness loss. | Useful independent confirmation or fallback fact, but alone it is not evidence that the event-driven stream remained connected and does not guarantee a response inside the existing freshness window. |
+| **D. Hybrid: validated WebSocket evidence with bounded REST confirmation** | Retains a validated WebSocket source as primary and asks REST for a separate, bounded confirmation only when needed. It can detect disagreement and avoid needless polling while evidence remains fresh. REST does not patch or re-time a WebSocket stream. | Preserve source-specific event/receipt/request/response times, identities, symbols, and generation bindings. Select only a response that is current at its receipt and not older than a newer admitted observation; conflicting live facts fail closed. REST confirms the snapshot values, not the WebSocket's continuity. | Conditional requests bound request frequency and weight; one in-flight request plus cooldown/backoff bounds load. Latency and rate limiting remain a readiness risk. Requires request scheduling, race handling and conflict policy in addition to the selected WS source. | Adds independent confirmation but more runtime state and failure modes. Whether it is justified depends on the live diagnostic and the chosen WS source's continuity contract. |
+
+Accounting, strategy, and safety require the same validated quote for a decision. A REST response, direct bookTicker event, and depth-derived observation each have separate provenance.
+
+### Selected design
+
+The application previously required the `book_ticker` representation in seed funding, fee-reserve marks, Kline and BBO ingress, final readiness, restart, the active loop, and the diagnostic. `isolated.py` additionally required the canonical BBO source stream to appear in the generation subscriptions. That requirement is appropriate for a WebSocket frame. The new durable admission exception is limited to the exact REST depth schema, an active Testnet generation subscribed to the configured diff and quote streams, and a byte-exact reconstruction of the quote and canonical request/response provenance. Engineering Paper's separate reconstructed-depth contract remains in place.
+
+Select **D**, keeping validated WebSocket BBO primary and requesting a small REST snapshot only near quote expiry or when a bridged generation has no current quote. The previous observed 10.406-second depth gap shows why option A alone cannot meet this five-second policy. Option B's documented cadence remains unverified on this environment. One 300-second credential-free observation attempted to capture the three streams and REST comparisons, but writing its final artifact to the feature checkout failed with Windows permission denial. The measurements were held in memory and could not be recovered. The observation was not repeated. The lack of updates in the historical artifact therefore cannot be attributed to an unchanged book, transport loss, subscription fault, or missing observations for each interval.
+
+The hybrid reuses the bounded connector and its diff bridge, the existing depth snapshot parser, `BestBidOffer`, safe-GET timing and backoff, the typed ingress path, and the existing accounting mark projection. A quote that approaches three seconds can trigger one public `GET /api/v3/depth` with `limit=5`. The process permits one in-flight request, at least one second between requests globally, and at least three seconds per symbol. Each read has a two-second total bound. HTTP 418 or 429 pauses future quote reads according to Retry-After or a conservative default. Each attempted read costs five request-weight units under the documented schedule. The larger connector bootstrap read is separate.
+
+The application considers pending WebSocket records before a completed REST read. It refuses to refresh across a closed or replaced generation, below the latest accepted diff update, or after a competing quote displaced the request's original mark. Source equality on an update ID is checked with exact decimal bid, ask and quantities. A conflict fails closed. From a REST receipt we know the exact local request interval and update ID, while the exchange snapshot omits an exchange timestamp. The five-second test therefore uses request start as the conservative observation time and retains actual response receipt separately. A same-update, unchanged REST book is a new observation with a distinct identity. The diff stream continues to prove its own continuity and never uses a REST quote to patch a gap.
+
+#### UML component diagram
+
+```mermaid
+flowchart LR
+    venue["Binance Spot Testnet public market"]
+    connector["«component» Public connector<br/>queue and diff continuity"]
+    selector["«component» BBO selector<br/>generation and update validation"]
+    worker["«component» Single safe-GET worker"]
+    typed["«component» BestBidOffer and canonical record"]
+    accounting["Accounting, strategy, and safety"]
+    diagnostic["Read-only readiness diagnostic"]
+    venue -->|WebSocket| connector
+    connector --> selector
+    selector -->|near expiry| worker
+    worker -->|public depth, limit 5| venue
+    worker -->|timestamped snapshot| selector
+    selector --> typed
+    typed --> accounting
+    typed --> diagnostic
+```
+
+#### UML sequence diagram
+
+```mermaid
+sequenceDiagram
+    participant WS as Testnet WebSocket
+    participant P as Bounded market pump
+    participant Q as BBO selector
+    participant R as Safe REST worker
+    participant A as Accounting, strategy, and safety
+    WS->>P: Generation and bridged depth diff
+    WS->>P: bookTicker update
+    P->>Q: Validate generation and retain ticker
+    Q->>A: Deliver selected BBO
+    Q->>R: Current quote approaches expiry
+    par
+        R->>R: Bound GET depth and record request/receipt
+    and
+        WS->>P: Continue consuming market records
+        P->>Q: Apply newer evidence and generation changes
+    end
+    R-->>Q: Snapshot, update ID and receipt
+    alt Current generation and valid unsuperseded evidence
+        Q->>A: Deliver independently identified REST BBO
+    else Expired, superseded or invalid
+        Q->>Q: Discard response and retain freshness limits
+    end
+```
+
+### Before and after the quote change
+
+Both observations used the same ETHUSDT Testnet allocation of 150 USDT quote and zero ETH, with 15 USDT principal, 5 USDT fee headroom and the 160 USDT managed-capital ceiling. Individual orders, open orders and placement intents remained capped at 25 USDT, 4 and 8. The startup and active limits remained 300 seconds. The after observation ran `readiness-diagnostic --observe-seconds 300` once. The read-only diagnostic uses the same market-pump selection code as the strategy application. It has no trading journal, order adapter, or command authority.
+
+| Metric | Before at `864fa67` | After |
+|---|---:|---:|
+| Startup to first technical readiness | 14.968 s | 12.296 s |
+| Observation after synchronization | 75.000 s | 300.000 s |
+| Technical readiness | 36.359 s / 48.48% | 282.279 s / 94.09% |
+| Longest uninterrupted readiness | 9.641 s | 66.609 s |
+| Ready-to-unready interruptions | 6 | 6 |
+| Interruption durations | 5.204, 0.922, 5.921, 11.687, 11.282, and 3.625 s through cutoff | 0.422, 0.219, 14.735, 0.438, 0.438, and 1.469 s |
+| Interruptions attributed to BBO freshness | 6, one coinciding with clock revalidation | 1, lasting 1.469 s |
+| Selected quote sources | WebSocket bookTicker only | 83 WebSocket bookTicker and 70 REST depth observations |
+| bookTicker frames, p50/p95/max gaps | 15, 93 / 16,781 / 16,781 ms | 83, 594 / 16,360 / 16,656 ms |
+| Incremental depth frames, p50/p95/max gaps | 19, 718 / 10,406 / 10,406 ms | 116, 907 / 10,735 / 16,563 ms |
+| Kline frames and last receipt/close age | 5, 10.047 / 57.114 s | 39, 6.719 / 43.148 s |
+| REST quote confirmations | 0 | 77 attempts, all 2xx. 70 selected and 7 superseded or expired. Mean 418 ms, maximum 657 ms, no retries |
+| Estimated REST quote weight | 0 | 385 units, plus 25 for the separate startup-depth snapshot |
+| Estimated total REST weight over each capture | 1,485 units | 5,403 units |
+| Account and trade overlap | 30 completed overlap stages, 41.832 s cumulative. Account GET mean/max 542 / 781 ms | 105 completed overlaps, account GET mean/max 528 / 1,687 ms |
+| Last authenticated account age | 1.093 s | 0.187 s. One 0.219 s stale-account interruption |
+| Last selected BBO age | 8.718 s | 1.594 s, REST depth |
+| Queue residence p50/p95/max | Raw 0/0/16 ms, handoff 0/16/16 ms | Raw 0/0/16 ms, handoff 0/0/0 ms |
+| Independent clock validations | 7 healthy | 23 healthy and 1 `corrected_clock_offset_exceeds_500ms` |
+| Last clock validation RTT/uncertainty/residual | 453 / 443 / +14.5 ms | 437 / 436 / +13 ms |
+| Market continuity failures | None reported during the window, no event-by-event correlation available | No generation closures or fatal connector incidents during observation. One successful snapshot bridge |
+| Canonical strategy eligibility | Eligible at a technically ready observation | Eligible at the last classified technically ready observation |
+
+The 14.735-second clock loss began with 12.829 seconds of `corrected_clock_offset_exceeds_500ms`, followed by 0.437 seconds without a current validation and 1.469 seconds of `clock_observation_unhealthy`. The three additional brief clock interruptions were `clock_not_validated`. No post-sync interruption was attributed to closed Klines. The seven unselected REST results share the `superseded_or_expired` category, so the specific subtype for the remaining quote interruption is unavailable. The observed 94.09% misses the 99% engineering target. A comparison across two market windows measures operational improvement without assigning all of the difference solely to the implementation.
+
+Weight estimates use the documented weights and observed endpoint or completed-stage counts, including the public Kline and connector bootstrap snapshot requests. They cover different capture lengths and include startup. They are distinct from Binance's IP-wide used-weight headers. The Testnet scope of the selector and journal schema is explicit. A production integration would need separate endpoint, weight, cadence, and continuity qualification before reuse. [Spot Testnet REST request weights](https://developers.binance.com/en/docs/products/spot/testnet/rest-api)
+
+The after artifact is `.studio/testnet/m3-eth-15-150-20261210-bbo-stability.json` in the canonical workspace, where output permissions were preflighted. SHA-256 `975e10974de61dff3b55f677d9f529d362e04010e2cd12178364ec055a688807`. The CLI exited 0 with `OBSERVED`, `order_actions: none` and no journal created. The artifact records no quote HTTP retry, no surviving authenticated refresh worker and no credential fields. The durable late-mark guard was finalized after diagnostic launch and executes only in journal processing. It was checked with the recorded application and runtime regressions.
+
 ## Source and deterministic verification
 
 - `gridlab/src/gridlab/runtime/testnet_readiness.py` records bounded redacted stages, REST attempts, stream counts, queue timings, and elapsed readiness intervals. `testnet_application.py` composes the shared origin validation, optional preview instrumentation and the read-only diagnostic.
@@ -194,8 +309,25 @@ Both observations finished without starting an operator session, creating a data
 - The final readiness-only run passed 5 tests, including a real preview entry-point regression that consumes 11 s across simulated calibration and authenticated reads against a shared 10 s budget. It records `origin_account` as the expired stage before any market pump or database opens. `tools/verify.py` selected `fast`. The version contract passed and the previously recorded runtime dependency cycle still stopped the architecture check. No new failing focused tests were observed.
 - The joined recorded fixture is BTCUSDT with 25 USDT quote, 0.001 BTC initial base, 6.5 USDT rung principal, 5 USDT headroom and the 100 USDT default strategy cap. Its separate long-startup case overrides 150 USDT quote, 160 USDT cap, 15 USDT principal, and zero initial BTC. Neither is the external ETHUSDT run.
 
+The hybrid's final focused selection passed **168 tests** across the seven `gridlab/tests/test_ticket164_testnet_{application,bbo,clock,public_market,readiness,runtime,transport}.py` modules using `python -B -m pytest -p no:cacheprovider -o addopts= -q --tb=short`. The separate `test_ticket108_binance_public.py -k 'depth_book or depth_derived_bbo or reconnect_starts_a_new_identity'` selection passed **41 tests**. This includes fresh synchronized depth-derived BBO and depth gap recovery in the existing depth book. The hybrid tests use controlled clocks for unchanged and changed REST quotes, 17 seconds of WebSocket quote silence, a competing quote, a stale response, a depth sequence gap, a disconnected and replaced generation, conflict, timeout and rate limiting. The joined recorded REST-source BTCUSDT lifecycle uses 150 USDT allocated, 160 USDT managed-capital ceiling, 15 USDT principal and zero initial base. It passes preview, START, fill, explicit restart, and stale-market STOP, and checks that safety reads the persisted selected bid and its observation time. That is local regression evidence. Neither recorded fixture represents an authenticated ETHUSDT strategy order.
+
+Files changed in the hybrid continuation:
+
+- `gridlab/src/gridlab/runtime/binance_public.py`
+- `gridlab/src/gridlab/runtime/isolated.py`
+- `gridlab/src/gridlab/runtime/testnet_application.py`
+- `gridlab/src/gridlab/runtime/testnet_bbo.py`
+- `gridlab/src/gridlab/runtime/testnet_private_api.py`
+- `gridlab/src/gridlab/runtime/testnet_readiness.py`
+- `gridlab/tests/test_ticket164_testnet_application.py`
+- `gridlab/tests/test_ticket164_testnet_bbo.py`
+- `gridlab/tests/test_ticket164_testnet_transport.py`
+- `analysis-reports/testnet/ticket-164-runtime-readiness-analysis.md`
+- `analysis-reports/testnet/ticket-164-execution-report.md`
+- `.scratch/grid-trading-mvp-implementation/issues/164-binance-spot-testnet-strategy-execution.md`
+
 ## Recommendation
 
-Keep the next order session unapproved. External synchronization worked and the regime could qualify, but readiness was intermittent under the unchanged BBO age condition. Preserving the five-second bound requires a sustained same-generation executable quote source. If further work considers depth-derived or bounded REST quote evidence, it needs an explicit provenance, freshness and continuity contract, followed by separate validation. Preserve the current clock, capital, queue-age, STOP and reconciliation gates.
+Keep external M3 blocked. The hybrid improved observed quote readiness, and the five-minute result still had material clock downtime, a brief account freshness loss, and one quote freshness loss. Preserve the existing gates. Partial-depth cadence and independently comparable frame-by-frame public delivery remain unverified. A REST timeout, rate limit, stale snapshot, or public generation failure can still remove decision readiness. The run exercises the actual read-only connectors and market selection, while the trading lifecycle, order consequences and STOP remain recorded-fixture evidence for this change.
 
 Initial diagnostic evidence is `.studio/testnet/m3-eth-15-150-20261210-readiness-initial.json`. Follow-up evidence is `.studio/testnet/m3-eth-15-150-20261210-readiness-follow-up.json`. Their SHA-256 hashes are respectively `99581519d62fb75a18063128949dc00cd9ca462fe680f05bb94b7d4de554b6fb` and `afc5579bb007a650f9dec62dcf1fb359857ea5b7a03c9fd95899f719bbb87069`. Both diagnostics exercise read-only inputs. Neither establishes live M3 PASS.

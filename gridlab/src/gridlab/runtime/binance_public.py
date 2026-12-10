@@ -23,6 +23,7 @@ from urllib.parse import urlencode, urlsplit
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
 from gridlab.runtime.market_data import (
+    BestBidOffer,
     CaptureQuality,
     DepthDecision,
     DepthDerivedBBOObservation,
@@ -283,6 +284,7 @@ class BinancePublicMarketEvent:
     depth_update_range: tuple[int, int] | None
     aggregate_trade: MarketAggregateTrade | None = None
     closed_kline: MarketKline | None = None
+    rest_depth_quote: BestBidOffer | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != "binance-public-market-event/v1":
@@ -299,6 +301,7 @@ class BinancePublicMarketEvent:
                 self.depth_diff,
                 self.aggregate_trade,
                 self.closed_kline,
+                self.rest_depth_quote,
             )
         )
         if representations != 1:
@@ -321,8 +324,38 @@ class BinancePublicMarketEvent:
         if self.kind is MarketEventKind.KLINE and self.closed_kline is None:
             raise ValueError("Kline events require a fully closed adaptation bar")
         if self.kind is MarketEventKind.BBO:
-            if self.exchange_event_time_ms is not None or self.canonical_event is not None:
-                raise ValueError("Binance book ticker has no exchange event time")
+            if self.exchange_event_time_ms is not None or (
+                self.book_ticker is not None and self.canonical_event is not None
+            ):
+                raise ValueError("direct Binance BBO has no exchange event time")
+        if self.rest_depth_quote is not None and (
+            self.kind is not MarketEventKind.BBO
+            or self.canonical_event is None
+            or self.rest_depth_quote.source_event_key != self.source_event_key
+            or self.rest_depth_quote.source_sequence != self.source_sequence
+            or self.rest_depth_quote.symbol != self.symbol
+            or self.rest_depth_quote.received_time != self.received_time
+        ):
+            raise ValueError("REST depth quote requires its exact BBO and canonical provenance")
+
+    @property
+    def best_bid_offer(self) -> BestBidOffer | None:
+        ticker = self.book_ticker
+        if ticker is None:
+            return self.rest_depth_quote
+        return BestBidOffer(
+            schema_version="market-bbo/v1",
+            source_event_key=ticker.source_event_key,
+            source_sequence=ticker.source_sequence,
+            symbol=ticker.symbol,
+            # bookTicker has no exchange timestamp.
+            event_time=self.received_time,
+            received_time=self.received_time,
+            bid_price=ticker.bid_price,
+            bid_quantity=ticker.bid_quantity,
+            ask_price=ticker.ask_price,
+            ask_quantity=ticker.ask_quantity,
+        )
 
 
 def _validate_exchange_timestamps(
@@ -3090,7 +3123,7 @@ def _stale_frame_diagnostic(
     )
 
 
-def _parse_depth_snapshot(
+def parse_binance_depth_snapshot(
     response: BinanceHttpResponse,
     *,
     symbol: str,
@@ -6553,7 +6586,7 @@ class BinancePublicMarketDataConnector:
                     )
                     bootstrap_timing["frames_at_snapshot_return"] = len(depth_frames)
                     bootstrap_timing["reader_frames_observed"] = buffer.stats()[0]
-                    snapshot = _parse_depth_snapshot(
+                    snapshot = parse_binance_depth_snapshot(
                         response,
                         symbol=config.symbol,
                         limit=config.depth_snapshot_limit,
