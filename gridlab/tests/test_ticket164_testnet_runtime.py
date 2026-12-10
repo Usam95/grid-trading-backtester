@@ -551,6 +551,7 @@ def _started_testnet_strategy_runtime(
         seed=seed,
         ingress_policy=f.ingress_policy(max_freshness=timedelta(minutes=5)),
         testnet_context=context,
+        testnet_readiness_started_at=boundary,
     )
     runtime.admit_testnet_market_generation(generation, committed_at=boundary)
     for sequence, kline in enumerate(klines, start=1):
@@ -895,6 +896,7 @@ def test_ticket164_rest_bootstrap_kline_is_admitted_to_testnet_runtime(tmp_path)
         seed=seed,
         ingress_policy=testnet_ingress_capacity_policy(),
         testnet_context=context,
+        testnet_readiness_started_at=committed_at,
     )
     runtime.admit_testnet_market_generation(
         generation,
@@ -1509,6 +1511,7 @@ def test_ticket164_authenticated_partial_fills_are_atomic_exact_and_idempotent(
         seed=seed,
         ingress_policy=f.ingress_policy(),
         testnet_context=context,
+        testnet_readiness_started_at=boundary,
     )
     generation = MarketDataGeneration(
         schema_version="market-data-generation/v1",
@@ -2324,6 +2327,7 @@ def test_ticket164_unmanaged_balance_drift_blocks_new_exposure(tmp_path) -> None
         seed=seed,
         ingress_policy=f.ingress_policy(),
         testnet_context=context,
+        testnet_readiness_started_at=boundary,
     )
     baseline = TestnetAccountState(
         schema_version="testnet-account-state/v1",
@@ -2398,10 +2402,139 @@ def test_ticket164_saved_plan_preview_is_available_offline_before_runtime_reopen
         seed=seed,
         ingress_policy=f.ingress_policy(),
         testnet_context=context,
+        testnet_readiness_started_at=boundary,
     )
 
     assert runtime.testnet_plan_preview is None
     assert SQLiteModeIsolatedRuntime.load_testnet_plan_preview(path) is None
+
+
+_READINESS_ANCHOR = DomainTime(datetime(2026, 12, 10, 8, 0, 0, tzinfo=timezone.utc))
+
+
+def _readiness_runtime(tmp_path, *, anchor: DomainTime = _READINESS_ANCHOR):
+    seed = _seed(anchor)
+    marker = _origin_marker(anchor)
+    generation = _testnet_generation(marker)
+    context = TestnetRuntimeContextV1(
+        schema_version="testnet-runtime-context/v1",
+        account_scope_id="account-scope:ticket164-readiness",
+        generation_id=generation.generation_id,
+        allocation_id=content_identity("ticket164-allocation/v1", {"case": "readiness"}),
+        base_asset="BTC",
+        quote_asset="USDT",
+        limits=_limits(),
+        testnet_generation=generation,
+        origin_account_marker=marker,
+    )
+    path = tmp_path / "ticket164-readiness.db"
+
+    def open_runtime(started_at: DomainTime | None):
+        return SQLiteModeIsolatedRuntime(
+            path,
+            seed=seed,
+            ingress_policy=f.ingress_policy(),
+            testnet_context=context,
+            testnet_readiness_started_at=started_at,
+        )
+
+    return path, open_runtime
+
+
+def _stored_readiness_anchor(path) -> str:
+    connection = sqlite3.connect(path)
+    try:
+        return str(
+            connection.execute(
+                "SELECT readiness_started_at FROM runtime_testnet_budget WHERE singleton = 1"
+            ).fetchone()[0]
+        )
+    finally:
+        connection.close()
+
+
+def _confirm_start_at(runtime, at: DomainTime, label: str):
+    request = OperatorCommandRequest(
+        schema_version="operator-command-request/v1",
+        kind=OperatorCommandKind.START,
+        operator_id="ticket164-readiness",
+        environment="testnet",
+        run_id=runtime.projection().run_id,
+        idempotency_key=f"ticket164-readiness:{label}",
+        nonce=f"ticket164-readiness:{label}:nonce",
+        requested_at=at,
+        expires_at=DomainTime(at.value + timedelta(seconds=30)),
+    )
+    runtime.admit_operator_command(request, admitted_at=at)
+    return runtime.confirm_operator_command(request.command_id, confirmed_at=at)
+
+
+def test_ticket164_readiness_anchor_is_the_supplied_clock_and_survives_reopen(tmp_path) -> None:
+    path, open_runtime = _readiness_runtime(tmp_path)
+    open_runtime(_READINESS_ANCHOR)
+    assert _stored_readiness_anchor(path) == _READINESS_ANCHOR.identity_payload()
+
+    # A host wall clock far from the injected clock cannot move the anchor on reopen.
+    open_runtime(DomainTime(datetime.now(timezone.utc)))
+    open_runtime(None)
+    assert _stored_readiness_anchor(path) == _READINESS_ANCHOR.identity_payload()
+
+
+def test_ticket164_new_testnet_runtime_requires_authoritative_readiness_time(tmp_path) -> None:
+    _path, open_runtime = _readiness_runtime(tmp_path)
+    with pytest.raises(ValueError, match="authoritative readiness start time"):
+        open_runtime(None)
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "expired"),
+    (
+        (timedelta(0), False),
+        (timedelta(seconds=299, milliseconds=999), False),
+        (timedelta(seconds=300), True),
+        (timedelta(seconds=300, milliseconds=1), True),
+        (timedelta(milliseconds=-1), True),
+    ),
+)
+def test_ticket164_start_readiness_deadline_boundary_uses_injected_clock(
+    tmp_path, elapsed: timedelta, expired: bool
+) -> None:
+    _path, open_runtime = _readiness_runtime(tmp_path)
+    runtime = open_runtime(_READINESS_ANCHOR)
+
+    receipt = _confirm_start_at(
+        runtime, DomainTime(_READINESS_ANCHOR.value + elapsed), "boundary"
+    )
+
+    assert (receipt.refusal_reason == "testnet_readiness_deadline_expired") is expired
+
+
+def test_ticket164_stop_remains_available_after_readiness_expiry(tmp_path) -> None:
+    from gridlab.canonical.operator_controls import StopDisposition
+
+    _path, open_runtime = _readiness_runtime(tmp_path)
+    runtime = open_runtime(_READINESS_ANCHOR)
+    late = DomainTime(_READINESS_ANCHOR.value + timedelta(seconds=301))
+    refused = _confirm_start_at(runtime, late, "late-start")
+    assert refused.refusal_reason == "testnet_readiness_deadline_expired"
+
+    stop = OperatorCommandRequest(
+        schema_version="operator-command-request/v1",
+        kind=OperatorCommandKind.OPERATOR_STOP,
+        operator_id="ticket164-readiness",
+        environment="testnet",
+        run_id=runtime.projection().run_id,
+        idempotency_key="ticket164-readiness:stop",
+        nonce="ticket164-readiness:stop-nonce",
+        requested_at=late,
+        expires_at=DomainTime(late.value + timedelta(seconds=30)),
+        disposition=StopDisposition.RETAIN_HOLDING,
+    )
+    admitted = runtime.admit_operator_command(stop, admitted_at=late)
+    assert admitted.admitted
+    applied = runtime.confirm_operator_command(stop.command_id, confirmed_at=late)
+    assert applied.admitted
+    assert applied.refusal_reason is None
 
 
 def test_ticket164_diagnostic_order_preview_start_and_durable_dispatch(tmp_path) -> None:
@@ -2509,6 +2642,7 @@ def test_ticket164_diagnostic_order_preview_start_and_durable_dispatch(tmp_path)
         seed=seed,
         ingress_policy=f.ingress_policy(),
         testnet_context=context,
+        testnet_readiness_started_at=boundary,
     )
     account_receipt = runtime.admit_testnet_observation(
         account_state=account_state,
@@ -2870,6 +3004,7 @@ def test_ticket164_canonical_strategy_preview_persists_exact_terms_and_reuses_di
         seed=seed,
         ingress_policy=f.ingress_policy(),
         testnet_context=context,
+        testnet_readiness_started_at=boundary,
     )
     market_generation = MarketDataGeneration(
         schema_version="market-data-generation/v1",
@@ -3137,6 +3272,7 @@ def test_ticket164_no_fill_high_water_mark_tracks_rising_then_falling_active_bbo
         seed=seed,
         ingress_policy=f.ingress_policy(),
         testnet_context=context,
+        testnet_readiness_started_at=boundary,
     )
     generation = MarketDataGeneration(
         schema_version="market-data-generation/v1",
@@ -3243,6 +3379,7 @@ def test_ticket164_high_water_evidence_accepts_only_reconciled_generation_overla
         seed=seed,
         ingress_policy=f.ingress_policy(),
         testnet_context=context,
+        testnet_readiness_started_at=boundary,
     )
     initial_generation = MarketDataGeneration(
         schema_version="market-data-generation/v1",

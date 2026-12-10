@@ -369,3 +369,89 @@ The historical 6.50/25 canonical economics refusal remains as recorded in Sectio
 - The implementation, issue/map, report, and redacted attempt record are committed as `e6942cf` (`feat(testnet): expose M3 canonical economic diagnostics`). The preview ran against the same source bytes before commit; no code changed between the preview and this commit. `git diff --check` passed for these files with only LF-to-CRLF notices; the connector-attempt JSON parsed, and the post-attempt DB/preview/rejection paths are absent.
 - The focused M3 patch is [ticket-164-m3-implementation.patch](ticket-164-m3-implementation.patch), generated from `ba93ca0e712b869dd84f5f02e0d23ecb942926ba..e6942cf`. The cumulative patch is [ticket-164-implementation.patch](ticket-164-implementation.patch), generated from `8f63c6aecdf29522578ea772313dffefae9b4edf..e6942cf`. Both exclude the issue-tracker scratch tree, execution reports, run evidence, and patch files; they include implementation, tests, and operational/architecture docs. `git apply --reverse --check` passed for each patch against the current committed source. `git diff --check` reports preserved trailing-space blank lines embedded in these generated patch artifacts, matching the existing cumulative patch convention noted in Section U; no source or report whitespace failure was found.
 - The patch artifacts and this final report-provenance update are staged for a documentation/review-artifact follow-up commit. No merge to `main` was performed.
+
+## X. M3 connection, offline economics, and readiness-test diagnosis — 2026-12-10
+
+**Report update:** 2026-12-10 08:58 CET (Europe/Berlin). This continuation started from commit `77468f12e1bbd669e16bdf98998209b11b99f687`. No strategy preview or Testnet order action was performed.
+
+### One bounded public WebSocket diagnostic
+
+- The first-run connector path is `BinancePublicMarketDataConnector.records` → `WebsocketsBinancePublicTransport.connect` → `websockets.sync.client.connect`. `TestnetApplicationConfig.market_data_config()` fixes the market-data environment to Binance Spot Testnet; for Strategy/ETHUSDT the effective URL was `wss://stream.testnet.binance.vision/stream?streams=ethusdt@bookTicker/ethusdt@depth@100ms/ethusdt@kline_1m`. GridLab supplies its existing 10.0-second open timeout, 5.0-second close timeout, and `proxy=None`; none were changed.
+- One direct call to that same GridLab transport was made using the repository `.venv` Python 3.12.10, worktree `gridlab/src`, and installed `websockets` 16.1.1. It used the existing open/close timeouts and a separate 20-second process watchdog; no credential provider was loaded and no REST, account, private-stream, or order endpoint was called.
+- The call failed during **DNS resolution**. The root exception was `socket.gaierror`, Windows `errno=11001`, safe detail `[Errno 11001] getaddrinfo failed`; it had no nested cause or context. DNS resolution failed after 21.258 ms and the complete call returned in 83.549 ms. No address was returned, so TCP connection, TLS handshake, and WebSocket handshake were not reached. The diagnostic therefore reproduced the same `CONNECT_FAILED` class at DNS, but the original preview attempt did not retain its exception and cannot be proven to have failed for the identical transient cause.
+- The connector's broad exception branch records only `CONNECT_FAILED` and the exception type. This attempt supplies the missing layer diagnosis. It is not evidence that the configured endpoint or GridLab's deadlines are defective; the fixed Testnet endpoint, freshness policy, and deadlines remain unchanged.
+
+### Whether 15/50 economics can be evaluated from retained evidence
+
+- The canonical `derive_initial_epoch_with_economic_diagnostic` function can calculate the diagnostic without starting the complete Testnet runtime when given the actual typed strategy observation, venue rules, and 15/50 configuration. The retained evidence is insufficient to run that calculation for this ETHUSDT configuration.
+- The 15/50 attempt record says venue discovery and the 120-candle public Kline bootstrap completed before `CONNECT_FAILED`, but it persisted neither the exact current Kline/BBO values nor the `PRICE_FILTER`, `LOT_SIZE`, minimum/maximum filter operands. Its database, plan preview, and canonical rejection artifact are absent. The earlier 6.50/25 economics refusal retained the pass/fail reason but not cycle prices, quantities, tick/step sizes, or exact margins. The 15/25 attempt stopped at quote-capital coverage before cycle economics. Older M2 ETH order-smoke previews retain a single diagnostic order and a venue-rules identity, not the current strategy evidence bundle.
+- Result: the evaluator is technically usable offline, but it **cannot determine the actual 15/50 economic or venue-filter outcome from the evidence currently on disk**. No surrogate quote, rescaled 6.50/25 result, order authorization, preview digest, or START digest was generated. M3 remains blocked.
+
+### `testnet_readiness_deadline_expired` stability finding
+
+- The previously failing parameter pair was rerun together in test order (`[False]`, then `[True]`) with the repository Python 3.12.10 and worktree source: `python -B -m pytest gridlab/tests/test_ticket164_testnet_application.py::test_order_smoke_main_builds_epoch_free_plan_from_recorded_rest_evidence[False] gridlab/tests/test_ticket164_testnet_application.py::test_order_smoke_main_builds_epoch_free_plan_from_recorded_rest_evidence[True] -q -p no:cacheprovider --tb=short --show-capture=all` — **2 passed**, exit 0. The test uses recorded REST responses, a fake private stream, a fake adapter, and per-test temporary SQLite files; it does not contact Binance. Its `[True]` case simulates the CLI START boundary with the fake adapter; no exchange-facing START or real order was performed. The earlier 89-pass/1-fail suite result was not reproduced.
+- There is no shared database or monkeypatch fixture state between the two parameter cases. Source inspection found a time-source mismatch: `SQLiteModeIsolatedRuntime` initializes durable `readiness_started_at` using `datetime.now(timezone.utc)` (`gridlab/src/gridlab/runtime/isolated.py` near line 4758), while the test and `TestnetApplicationControl` supply an injected clock that advances by 10 ms per read. START admission compares the injected `confirmed_at` to that persisted timestamp and maps either a timestamp-before-anchor or elapsed-deadline condition to the same `testnet_readiness_deadline_expired` reason (near line 14795). Under slow suite scheduling, the synthetic clock can lag the system-clock anchor, making the refusal order-dependent. The report from the failing run did not retain both timestamps, so the specific side of the combined predicate cannot be reconstructed, but the clock-domain mismatch is confirmed and the 300-second deadline itself was not changed.
+- Finding: this is a **time-handling defect in the injected-clock path**, not shared fixture state. Normal production calls use real UTC time, but the durable anchor bypassing the supplied clock makes startup nondeterministic for controlled-clock callers and tests.
+
+### Exact next actions
+
+1. Change Testnet runtime initialization to persist the same typed `decision_time`/`seed.active_epoch_started_at` used by the application, rather than sampling `datetime.now()` inside `SQLiteModeIsolatedRuntime`; add a deterministic regression with an intentionally offset injected clock. Keep all existing deadline values unchanged, then rerun the parameter pair and the focused START/readiness tests.
+2. Resolve or otherwise verify host DNS for the already configured `stream.testnet.binance.vision` through a separately authorized bounded diagnostic; do not change the endpoint, proxy policy, or timeouts based on this single DNS failure.
+3. Before any future 15/50 economic conclusion, retain a redacted, identity-bound bundle of the actual ETHUSDT strategy Klines/BBO and current venue filters, then call the canonical diagnostic evaluator offline. The current artifacts do not support that conclusion, and a fresh preview was outside this task.
+
+This task made exactly one public WebSocket connection attempt and ran only the two focused local test cases above. It made no source/deadline/endpoint changes and performed no exchange-facing Testnet START, order, cancel, or amend action; the local fake-adapter START simulation is described above.
+
+## Y. Readiness-clock correction, DNS re-check, and offline 15/50 economics — 2026-12-10
+
+**Report update:** 2026-12-10 (Europe/Berlin), continuing branch `codex/ticket-164-binance-spot-testnet` in `C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester` from `77468f12e1bbd669e16bdf98998209b11b99f687`. Python: `C:\Users\W4TV5V8\AppData\Local\Programs\Python\Python312\python.exe` with `PYTHONPATH=<worktree>\gridlab\src`; `gridlab` imported from `<worktree>\gridlab\src\gridlab\__init__.py`. Section X was preserved unchanged. The final commit hash is reported in the handoff message (a commit cannot cite its own hash). No Testnet order, START confirmation, strategy preview, or authenticated request was made.
+
+### A. Executive result
+
+- **Fixed:** the durable Testnet readiness anchor no longer samples the host wall clock inside `SQLiteModeIsolatedRuntime`; it is the application's injected decision time.
+- **Demonstrated:** with real, public, read-only Testnet inputs, the canonical evaluator gives **PASS** for ETHUSDT 15/50 (mathematical viability only).
+- **DNS:** resolution now succeeds on Windows and Python; the earlier failure is not reproducible and its root cause is **unconfirmed**.
+- **M3 readiness:** still not demonstrated (market-stream revalidation, authenticated free balance and full admission are untested). No order action occurred because none was authorized.
+
+### B. Readiness-clock defect (Confirmed and fixed)
+
+- **Original path:** `SQLiteModeIsolatedRuntime.__init__` inserted `runtime_testnet_budget.readiness_started_at` with `DomainTime(datetime.now(timezone.utc))`, while START confirmation compared an injected `confirmed_at` against it (`testnet_readiness_deadline_expired` is raised if `confirmed_at < anchor` or elapsed `>= readiness_deadline_seconds`). The failing test's injected clock starts at wall-now and advances only 10 ms per read, so a later wall-clock anchor could lie ahead of it. This is a source-confirmed mismatch; the original intermittent failure was not retained with timestamps.
+- **Correction:** new keyword `testnet_readiness_started_at: DomainTime | None` on `SQLiteModeIsolatedRuntime`. It is required (fail-closed `ValueError`) when a new Testnet journal creates its budget row and is persisted exactly once; reopening an existing journal ignores it, so restart never resets or extends the 300-second window. `initialize_testnet_runtime` passes `build.seed.active_epoch_started_at` (the injected `decision_time`). Authoritative clock: the application's injected clock; monotonic and server-time uses are unchanged.
+- **Legacy migration:** the column back-fill for pre-existing rows used the wall clock (a fresh window). It now uses the stored seed's original `active_epoch_started_at`, so legacy rows are not granted a new window and fail closed once expired. No existing database was touched.
+- **Boundary:** elapsed `< 300 s` eligible; exactly 300 s and later refused; a confirmation before the anchor is refused (not clamped). Deadline values unchanged. STOP is not subject to the readiness check and stays available.
+
+### C. Tests (source: working tree on top of `77468f1`)
+
+- `python -B -m pytest gridlab/tests/test_ticket164_testnet_application.py gridlab/tests/test_ticket164_testnet_clock.py gridlab/tests/test_ticket164_testnet_runtime.py gridlab/tests/test_initial_epoch.py -p no:cacheprovider --tb=short` — **130 passed**, 0 failed, exit 0. This includes both parameters of `test_order_smoke_main_builds_epoch_free_plan_from_recorded_rest_evidence` in the combined run.
+- New deterministic tests (fixed injected clock, no sleeps) in `test_ticket164_testnet_runtime.py`: anchor equals supplied time and survives reopen (including a differing host-time argument and `None`); new journal without an anchor is refused; START at +0 s, +299.999 s (eligible by readiness) and +300 s, +300.001 s, −1 ms (refused); STOP remains admitted after expiry. Eligible cases assert only that the readiness reason is absent.
+- `gridlab/tests/test_ticket21_online_runtime.py` and `test_ticket108_paper_epoch_transition.py` — passed (Paper/online runtime unaffected). `git diff --check`: clean apart from LF/CRLF notices. The repository architecture-cycle and v1 fingerprint-golden issues were not touched and the complete baseline gate was not run.
+- Limitation: the test-fixture constructors now pass an explicit anchor; the earlier 89/1 failure was not deterministically reproduced before the fix.
+
+### D. DNS diagnosis (new measurements, 2026-12-10 ~09:15)
+
+- Hosts: market `stream.testnet.binance.vision` (official), REST `testnet.binance.vision`, `ws-api.testnet.binance.vision`.
+- `Resolve-DnsName`: all three resolved (stream: `3.112.179.125`, `52.194.13.174`). Python `socket.getaddrinfo`: all OK (stream 211.7 ms). One TCP + TLS test to `stream.testnet.binance.vision:443`: TCP 117 ms, TLS 1.3 handshake OK 652 ms (no WebSocket upgrade attempted).
+- Environment: DNS servers differ per adapter (WLAN `192.168.0.1`; Ethernet two corporate resolvers); WinHTTP proxy `127.0.0.1:9000`, PAC URL set, `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` environment variables set (values not recorded). The public WebSocket transport passes `proxy=None` (`binance_public.py` ~2469) and is therefore direct; the private transport is also `proxy=None` (`testnet_transport.py` ~275). Direct reachability to the host works from this machine now.
+- Historical observation preserved: earlier `socket.gaierror` 11001, DNS 21.258 ms, total 83.549 ms. **Classification:** transient/adapter-dependent resolver failure at the DNS stage; root cause **unconfirmed** (no evidence to attribute it to Binance, VPN, DNS provider, or code). No network setting, host file, endpoint, or proxy policy was changed. If it recurs: check which adapter/resolver was active (`Resolve-DnsName stream.testnet.binance.vision -Server <each resolver>`) and, if one corporate resolver fails, report it to network administration.
+
+### E. Offline economics, ETHUSDT 15/50 — non-actionable research evidence
+
+- Inputs (all public Testnet REST GETs, no authentication; artifact [ticket-164-m3-offline-economics-15-50-20261210.json](ticket-164-m3-offline-economics-15-50-20261210.json)): `/api/v3/time`, `/api/v3/exchangeInfo?symbol=ETHUSDT` (venue filters), and 120 closed 1m ETHUSDT klines via `TestnetKlineBootstrap` (last close 2026-12-10T09:21:59.999+01:00). The requests were sequential, not an atomic snapshot. The BBO was not used (the canonical evaluator takes the candle-derived reference price). The scratch script is not committed; the same strategy configuration constants as `build_testnet_runtime_seed` were used (3 rungs, geometric, 0.1% maker/taker, 0.025 width, bounds ±20%), and the calculation is `derive_initial_epoch_with_economic_diagnostic` itself.
+- Result: reference 1477.23; grid 1440.29925–1514.16075 (width 0.025); 3 rungs; initial role BUY. Tick 0.01, step 0.0001, min notional 5. Adjacent cycle: BUY 1476.76 × 0.0101 = 14.915276; paired SELL 1514.17 × 0.0100 net quantity = 15.1417; fees 0.0149 + 0.0151; allowance 0.0002, margin requirement 0.0001; **net cycle margin +0.19607 USDT > 0 → PASS**. Total quote reservation 49.7723 vs envelope 50 → `quote_envelope_passes = true`; evaluation reasons: none; epoch created and ladder placement allowed.
+- Not established: authenticated free USDT, actual order reservation against the live account, live BBO/market-stream and depth-bridge validity, safety-evaluation readiness, or full application admission. The pass is margin-thin and market-price dependent (~0.2 USDT per 15 USDT cycle); it does not guarantee profit. It did not create a START digest, intent, or authorization.
+
+### F. Changed files
+
+| File | Symbol | Change | Reason | Evidence |
+|---|---|---|---|---|
+| `gridlab/src/gridlab/runtime/isolated.py` | `SQLiteModeIsolatedRuntime.__init__`, budget insert, legacy back-fill | injected readiness anchor, fail-closed when missing, legacy uses seed time | single authoritative clock | Section C |
+| `gridlab/src/gridlab/runtime/testnet_application.py` | `initialize_testnet_runtime` | pass `seed.active_epoch_started_at` | same decision clock | Section C |
+| `gridlab/tests/test_ticket164_testnet_runtime.py` | readiness tests, fixture anchors | deterministic boundary/reopen/STOP tests | regression coverage | 130 passed |
+| `analysis-reports/testnet/ticket-164-m3-offline-economics-15-50-20261210.json` | new | offline evidence | Section E | — |
+
+### G. Milestones
+
+M0/M1/M2: PASS (unchanged). M3 local implementation: present, focused tests pass. M3 market connectivity: DNS and direct TCP/TLS now succeed; the market WebSocket and depth bridge are **not revalidated**. M3 economic viability: PASS offline (mathematical only). M3 full startup readiness and live strategy execution: **not demonstrated**.
+
+### H. Next action
+
+The system is eligible for one future read-only M3 preview (it requires separate authorization, a fresh authenticated free-balance check, and a first-run market WebSocket revalidation). Do not confirm START without reviewing that preview.

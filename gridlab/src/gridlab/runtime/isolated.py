@@ -3575,9 +3575,13 @@ class SQLiteModeIsolatedRuntime:
         market_data_generation_identity: str | None = None,
         paper_market_freshness_policy: BinanceAggregateTradeReconciliationPolicy | None = None,
         testnet_context: TestnetRuntimeContextV1 | None = None,
+        testnet_readiness_started_at: DomainTime | None = None,
     ) -> None:
         self._path = Path(path)
         self._seed = seed
+        # Authoritative decision-clock anchor, used only when a new Testnet
+        # journal is created; an existing journal keeps its persisted anchor.
+        self._testnet_readiness_started_at = testnet_readiness_started_at
         self._ingress_policy = ingress_policy
         if testnet_context is not None:
             if type(testnet_context) is not TestnetRuntimeContextV1:
@@ -4451,7 +4455,9 @@ class SQLiteModeIsolatedRuntime:
                 connection.execute(
                     "UPDATE runtime_testnet_budget SET readiness_started_at = ? "
                     "WHERE readiness_started_at IS NULL",
-                    (DomainTime(datetime.now(timezone.utc)).identity_payload(),),
+                    # Legacy rows keep the original seed evidence; an old anchor
+                    # fails closed rather than receiving a fresh window.
+                    (self._seed.active_epoch_started_at.identity_payload(),),
                 )
             testnet_trade_columns = {
                 str(row[1])
@@ -4748,6 +4754,11 @@ class SQLiteModeIsolatedRuntime:
                     "WHERE singleton = 1"
                 ).fetchone()
                 if stored_context is None:
+                    anchor = self._testnet_readiness_started_at
+                    if type(anchor) is not DomainTime:
+                        raise ValueError(
+                            "new Testnet runtime requires an authoritative readiness start time"
+                        )
                     connection.execute(
                         "INSERT INTO runtime_testnet_context VALUES (1, ?, ?)",
                         (context.identity, _json(context_payload)),
@@ -4755,9 +4766,8 @@ class SQLiteModeIsolatedRuntime:
                     connection.execute(
                         "INSERT INTO runtime_testnet_budget "
                         "(singleton, placement_intents, cumulative_submitted_quote_notional, "
-                        "readiness_started_at) VALUES (1, 0, '0', ?)"
-                        ,
-                        (DomainTime(datetime.now(timezone.utc)).identity_payload(),),
+                        "readiness_started_at) VALUES (1, 0, '0', ?)",
+                        (anchor.identity_payload(),),
                     )
                 elif (str(stored_context[0]), str(stored_context[1])) != (
                     context.identity,

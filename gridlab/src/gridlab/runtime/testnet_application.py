@@ -2563,6 +2563,8 @@ def initialize_testnet_runtime(
         seed=build.seed,
         ingress_policy=policy,
         testnet_context=build.context,
+        # The seed decision time is the injected application clock reading.
+        testnet_readiness_started_at=build.seed.active_epoch_started_at,
     )
     generation = build.market_data_generation
     if build.seed.active_epoch is None:
