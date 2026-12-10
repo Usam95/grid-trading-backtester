@@ -202,3 +202,6 @@ First-run preview refused SAFETY_POSTURE_REFUSED (strategy_input_missing_or_stal
 
 ### Note 2026-12-10 — final readiness orchestration (`82b2c14`)
 Root cause: seed-time strategy-input evaluation on ~16 s-old Kline evidence. Fixed with a pre-seed Kline re-observation and a bounded final readiness boundary (`STARTUP_EVIDENCE_STALE` refusal). Read-only attempt 11 produced a valid preview (digest `sha256:022fad0c…3271`, expired). M3 live strategy START remains unobserved; see report section AH.
+
+### Note 2026-12-10 — attempt 12
+One authorized attempt: preview refused at startup (STALE_MARKET_EVENT, kline_1m queue age 4453 ms > 2000 ms). No START/order. M3 remains BLOCKED; see report section AI.

@@ -631,3 +631,13 @@ Base baf28c; code commit 82b2c14. M0/M1/M2 PASS preserved. No START, order, can
 - Evidence: `.studio/testnet/m3-eth-15-50-20261210-final-readiness.{json,out.txt}`.
 
 **Remaining limits.** Strategy-input freshness during long live sessions is not addressed (startup/preview/START boundary only). Grid terms are not re-derived at START. Canonical strategy order placement and a full grid cycle remain unobserved. The preview has expired; a new bounded attempt needs separate authorization and a new preview.
+
+## AI. M3 attempt 12 (live Testnet, one bounded attempt) — 2026-12-10 — M3 BLOCKED, preview refused, no order action
+
+Source `4d66723` (clean worktree). Preflight: focused M2/safety/stale/reopen/stop/reconcile selection (43 tests) passed; existing tests cover stale-input refusal, restart and budget continuity. Config verified (testnet, strategy, ETHUSDT, grid 15, allocation 50, fee headroom 5, order 25, open 4, intents 8, managed capital 100, 300 s limits) on a new database `.studio/testnet/m3-eth-15-50-20261210-attempt12.sqlite3`.
+
+**Outcome.** The single fresh `plan-preview` exited 3 `PREVIEW BLOCKED` (`ticket-164-m3-startup-incident/v1`): `failed_condition` `STALE_MARKET_EVENT`, phase `startup_bbo_refresh`, stream `ethusdt@kline_1m`, `queue_age_ms` 4453 against the 2000 ms limit (monotonic domain). The market-data connector rejected a queued frame that sat >2 s before delivery (Testnet network/connector latency); the two-second queue-residence policy was not relaxed. No preview digest, START, order, acknowledgement, fill or commission exists; `order_actions` none; no STOP/reconciliation obligation. The authorization covered one preview, so no second database or rerun was made.
+
+Classification: successful preview — no; canonical Testnet order execution — no; observed grid cycle — no; deterministic local behavior — unchanged (129 + 43 focused tests pass). **M3 BLOCKED.**
+
+**Remaining gaps.** Live Testnet market-data delivery can exceed the 2 s queue-age limit intermittently (earlier previews passed; the cause — host scheduling vs. Testnet feed bursts — is not established). Any change to this gate or connector needs a separate decision. Evidence: `.studio/testnet/m3-eth-15-50-20261210-attempt12*`.
