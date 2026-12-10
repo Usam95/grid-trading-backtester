@@ -16984,6 +16984,23 @@ class SQLiteModeIsolatedRuntime:
             (format(cumulative_after, "f"),),
         )
 
+    def _testnet_dispatch_quote_is_current(
+        self, connection: sqlite3.Connection, *, at: DomainTime,
+    ) -> bool:
+        context = self.testnet_context
+        mark = connection.execute(
+            "SELECT bbo.observed_at, bbo.received_at "
+            "FROM runtime_testnet_latest_bbo AS bbo "
+            "JOIN runtime_testnet_market_generations AS generation "
+            "ON generation.source_identity = bbo.generation_identity "
+            "WHERE bbo.singleton = 1 AND bbo.symbol = ? AND generation.active = 1",
+            (f"{context.base_asset}{context.quote_asset}",),
+        ).fetchone()
+        return mark is not None and all(
+            timedelta(0) <= at.value - _parse_domain_time(str(timestamp)).value <= timedelta(seconds=5)
+            for timestamp in mark
+        )
+
     def dispatch_next(
         self,
         adapter: ModeAdapter,
@@ -17086,6 +17103,16 @@ class SQLiteModeIsolatedRuntime:
                 return None
             command_id = str(row[0])
             intent = _decode_intent(json.loads(row[1]))
+            if (
+                is_testnet
+                and intent.exact_order_intent is not None
+                and intent.command_kind is not CommandIntentKind.CANCEL_MANAGED_ORDER
+                and not self._testnet_dispatch_quote_is_current(connection, at=dispatched_at)
+            ):
+                # The reviewed quote can expire after admission but before
+                # dispatch. Leave the intent queued while the stream refreshes.
+                connection.commit()
+                return None
             self._require_engineering_paper_dispatch(adapter, intent)
             if is_testnet:
                 follow_on_authorization = self._testnet_follow_on_authorization(

@@ -4970,6 +4970,13 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             state.intent.exact_order_intent.cause_id for state in initial_states
         )
         assert initial.intent.exact_order_intent is not None
+        if joined_restart_lifecycle:
+            expired_at = DomainTime(clock().value + timedelta(seconds=6))
+            capital_before = runtime.allocation_projection()
+            assert runtime.dispatch_next(supplied_adapter, dispatched_at=expired_at) is None
+            assert runtime.allocation_projection() == capital_before
+            assert not recorded_transport.requests
+            assert runtime.testnet_budget_snapshot().stop_reason is None
         dispatched_count = testnet_application._dispatch_testnet_outbox_until_idle(
             session,
             supplied_adapter,
