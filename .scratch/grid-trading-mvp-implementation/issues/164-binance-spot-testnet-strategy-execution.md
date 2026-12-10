@@ -253,3 +253,17 @@ Policy `binance-spot-testnet-clock/v2` applies inclusive 800 ms effective and co
 **External M3 did not qualify.** Confirmed START submitted one canonical ETHUSDT maker BUY and Binance accepted it. The acknowledgement stored the client ID as the venue order ID, so authenticated reconciliation and standard STOP reopen failed closed. STOP latched, and targeted cancellation and authenticated follow-up verified zero fills, zero commissions, zero managed orders open at the venue, and unchanged ETH and USDT balances. The original journal still contains the mismatched binding and a 14.889056 USDT reservation.
 
 Placement and cancellation now persist the native exchange order ID and verify the corresponding client identity. Focused offline and joined recorded tests passed. External restart and continuation remain unqualified. The one-hour phase remains blocked. [Consolidated execution report](../../../analysis-reports/testnet/ticket-164-extended-strategy-execution-report.md)
+
+## Answer — Audited terminal order identity recovery — 2026-12-10
+
+The application repaired the prior journal after authenticating the canceled,
+unfilled order by both its client ID and Binance order ID. It released
+14.889056 USDT exactly once, retained the STOP latch, and settled the unsent
+cancel request as no effect. The read-only original backup and all prior
+journal entries remain available. No further cancellation was sent.
+
+The recorded lifecycle exercises the production Binance adapter with realistic
+REST acknowledgements and authenticated private order updates. Controlled
+restart uses the same durable plan, active deadline and placement counters.
+External qualification is tracked separately in the [consolidated execution
+report](../../../analysis-reports/testnet/ticket-164-extended-strategy-execution-report.md).

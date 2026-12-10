@@ -74,3 +74,29 @@ The artifacts are under `.studio/testnet/` in the canonical workspace and are ex
 | `.sqlite3` | Original isolated journal, retained with STOP latched |
 
 Terminal evidence SHA-256 `48cd9333e29fab07344b0dcc7a348db6f88a576d03694e4d71bf9950a2d54f00`. Account evidence SHA-256 `c14593a78a1df3ffd3b202e64f463ab028eaec91d8b7d32f38b633b698577756`. Original journal SHA-256 `2e1dd0803682304f173bc2e6f0f0eb46bf276e382d1a504edf0fb98c450d962f`.
+
+## Audited recovery of the previous journal
+
+The continuation began at `da32687`. The original bytes were copied to
+`.immutable-original.sqlite3`, marked read-only and verified against the
+original SHA-256 above. The new `recover-terminal-identity` action verified
+both authenticated lookup paths for order `1995199`, an empty scoped trade
+page, absence from open orders and a fresh account snapshot. On an independent
+`.recovery-test.sqlite3` copy, it released 14.889056 USDT. Repeating the
+command returned the same audit identity with `applied: false`.
+
+The affected journal then recovered through the same command using fresh
+authenticated evidence. The 21 previous runtime journal entries and their
+ingress payloads remained intact. Four normal ingress transitions extended
+the history to 25 entries. The binding is `1995199 / CANCELED`, the allocation
+has 150 USDT available and zero reserved, and the STOP interlock remains
+latched. There are zero fills, zero unprocessed items, one identity correction
+record, and no outstanding exchange order or local cancellation. The queued
+cancel was accounted for as `PROVEN_NO_EFFECT` with zero dispatch attempts.
+SQLite integrity check returned `ok`.
+
+The recovery proof is `.affected-journal-recovered.json`, SHA-256
+`b29ce532b8b03e6db62fbfbfcd8d9d36073f3453e66c42e616111303fca9c1c5`.
+The repaired journal SHA-256 was
+`2e20f7f4f3fe991927a288c6b5b8da2e4b9a3f32a1fe35d641128a64ee70a1f2`
+after verification. This recovery made no exchange write or history rewrite.

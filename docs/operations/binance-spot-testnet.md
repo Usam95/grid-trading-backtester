@@ -283,6 +283,19 @@ incomplete acknowledgement evidence stay ambiguous until authenticated
 reconciliation. Preserve an affected journal and the authenticated order and
 trade evidence when a binding mismatch blocks STOP.
 
+For the legacy client-ID-as-venue-ID defect, take a read-only backup and verify
+recovery on a separate copy before running `recover-terminal-identity
+--client-order-id <placement-client-id> --native-order-id <binance-order-id>`
+against the affected database. This strategy-only command requires an existing
+STOP latch, two matching authenticated order lookups, an unfilled canceled
+order, an empty order-scoped trade history and a matching full account
+snapshot. The SQLite transaction records the correction, consumes the
+authenticated terminal state through normal ingress, and releases only the
+previous reservation. A queued, unsent cancel becomes a documented no-effect
+command. Repetition returns the existing audit record and posts no new release.
+Any discrepancy rolls back the transaction. This command has no exchange write
+path and cannot continue the stopped run.
+
 After a process restart, use `restart` with the exact saved preview digest and
 current authenticated REST overlap. The application preserves the original
 active deadline and all durable counters; it does not replay the initial plan.
@@ -290,6 +303,11 @@ Any already admitted, undispatched fill consequence must still match its
 reconciled source execution and saved order terms before the runtime rebinds
 its proof to the renewed continuation authorization. If any fact is missing or
 conflicts, continuation fails closed and leaves the run stopped for recovery.
+For a planned process restart, `start --checkpoint-after-first-reconciled-order`
+exits after a native order binding and fresh authenticated reconciliation are
+durable. A checkpoint leaves the original active deadline and working managed
+orders in place. Reopen using explicit `restart` with the saved digest or use
+standard confirmed STOP if continuation fails.
 
 Strategy STOP latches the exposure interlock first, queues cancellations only
 for registry-bound managed strategy orders, then performs authenticated REST

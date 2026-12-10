@@ -2845,7 +2845,7 @@ def testnet_application_evidence_report(
     context = runtime.testnet_context
     budget = (
         _testnet_stop_budget_snapshot(runtime)
-        if lifecycle_action in {"stop", "active-session-stopped"}
+        if lifecycle_action in {"stop", "active-session-stopped", "controlled-restart-checkpoint"}
         else runtime.testnet_budget_snapshot()
     )
     limits = budget.effective_limits
@@ -4805,6 +4805,7 @@ def run_testnet_active_session(
     sleep: Callable[[float], None] = time.sleep,
     stop_requested: Callable[[], bool] = lambda: False,
     stop_command_applied: bool = False,
+    checkpoint_after_first_reconciled_order: bool = False,
 ) -> dict[str, object]:
     """Consume only runtime-durable Testnet commands for the bounded session."""
     from gridlab.runtime.binance_public import (
@@ -4818,6 +4819,10 @@ def run_testnet_active_session(
         raise TypeError("Testnet session runner requires retained startup resources")
     if action not in {"start", "restart", "stop"}:
         raise ValueError("Testnet active session supports start, restart, or stop")
+    if checkpoint_after_first_reconciled_order and (
+        action != "start" or session.config.mode is not TestnetMode.STRATEGY
+    ):
+        raise ValueError("Testnet restart checkpoint requires initial strategy START")
     wall_clock = _session_testnet_clock(session, clock)
     if action != "stop":
         budget = session.runtime.testnet_budget_snapshot()
@@ -4936,6 +4941,10 @@ def run_testnet_active_session(
                 if stop_requested():
                     stop_reason = "operator_interrupt"
                     break
+                if checkpoint_after_first_reconciled_order:
+                    checkpoint = _testnet_restart_checkpoint(session, clock=wall_clock)
+                    if checkpoint is not None:
+                        return checkpoint
                 if not did_work:
                     remaining = (active_deadline - wall_clock().value).total_seconds()
                     if remaining > 0:
@@ -5075,8 +5084,51 @@ def run_testnet_active_session(
     )
     report["stop_reason"] = stop_reason
     report["stop_reconciliation"] = reconciliation
+    if action == "restart":
+        report["restart_recovered"] = True
     if session.clock_discipline is not None:
         report["clock_sync"] = session.clock_discipline.report()
+    return report
+
+
+def _testnet_restart_checkpoint(
+    session: TestnetApplicationStartupSession, *, clock: Callable[[], DomainTime]
+) -> dict[str, object] | None:
+    """Exit after authenticated durable placement so explicit continuation can reopen."""
+    runtime = session.runtime
+    at = clock()
+    budget = _testnet_stop_budget_snapshot(runtime)
+    if budget.active_since is None or budget.stop_reason is not None:
+        return None
+    remaining = (
+        budget.active_since.value
+        + timedelta(seconds=budget.effective_limits.active_duration_seconds)
+        - at.value
+    )
+    order_ids = runtime.testnet_bound_venue_order_ids
+    if (
+        remaining <= timedelta(0)
+        or not order_ids
+        or any(not item.isascii() or not item.isdecimal() for item in order_ids)
+        or runtime.pending_ingress()
+    ):
+        return None
+    status = runtime.testnet_recovery_status(at=at)
+    if (
+        not status.account_reconciliation.ready
+        or status.unresolved_command_ids
+        or any(state.lifecycle.value in {"DISPATCH_READY", "DISPATCHING"}
+               for state in runtime.command_states())
+    ):
+        return None
+    report = testnet_application_evidence_report(
+        session.config, runtime, lifecycle_action="controlled-restart-checkpoint",
+    )
+    report["checkpoint"] = {
+        "venue_order_ids": sorted(order_ids),
+        "account_snapshot_identity": status.account_reconciliation.snapshot_identity,
+        "active_seconds_remaining": remaining.total_seconds(),
+    }
     return report
 
 
@@ -5771,7 +5823,11 @@ def reopen_testnet_application(
             received_at=order_evidence.received_at,
             source_payload=order_evidence.raw_payload,
         )
-        if update.order_status not in {"FILLED", "CANCELED", "EXPIRED"}:
+        if (
+            update.venue_order_id != missing_order_id
+            or update.symbol != symbol
+            or update.order_status not in {"FILLED", "CANCELED", "EXPIRED"}
+        ):
             raise RuntimeError("a disappeared Testnet open order lacks authenticated terminal status")
         recovery_observations.append(update)
 
@@ -5824,6 +5880,121 @@ def reopen_testnet_application(
     if evidence_sink is not None:
         evidence_sink(rest_overlap)
     return runtime
+
+
+def recover_testnet_terminal_identity(
+    config: TestnetApplicationConfig,
+    *,
+    client_order_id: str,
+    native_order_id: int,
+    operator_id: str,
+    clock: Callable[[], DomainTime] | None = None,
+    rest_api_factory: Callable[[object], object] | None = None,
+) -> dict[str, object]:
+    """Run the narrowly scoped, read-only exchange repair for an older journal."""
+    from hashlib import sha256
+
+    from gridlab.runtime.testnet import (
+        decode_testnet_account_state,
+        decode_testnet_order_response,
+        testnet_account_marker_from_rest_snapshot,
+    )
+
+    if not client_order_id or type(native_order_id) is not int or native_order_id < 0:
+        raise ValueError("terminal Testnet recovery requires explicit client and native order IDs")
+    if not config.database_path.expanduser().is_file():
+        raise FileNotFoundError("terminal Testnet recovery requires an existing database")
+    runtime = _open_local_testnet_runtime(config)
+    if config.mode is not TestnetMode.STRATEGY or runtime.is_testnet_diagnostic_order:
+        raise ValueError("legacy terminal Testnet recovery requires the persisted strategy mode")
+    scope = runtime.testnet_context
+    symbol = config.symbol
+    if symbol != f"{scope.base_asset}{scope.quote_asset}":
+        raise ValueError("terminal Testnet recovery symbol differs from the persisted scope")
+    binding = runtime.testnet_order_binding(client_order_id)
+    if binding.venue_order_id not in {client_order_id, str(native_order_id)}:
+        raise ValueError("terminal Testnet recovery conflicts with the persisted order identity")
+    credential = config.credential_provider.load().for_adapter()
+    if (
+        credential.environment != "testnet"
+        or credential.credential_fingerprint != scope.testnet_generation.credential_fingerprint
+        or credential.key_vault_version != scope.testnet_generation.key_vault_version
+    ):
+        raise ValueError("terminal Testnet recovery requires the persisted credential generation")
+    api, _, _ = _create_testnet_rest_api(
+        credential, local_clock=clock or _utc_now, monotonic=time.monotonic,
+        rest_api_factory=rest_api_factory,
+    )
+    client_evidence = api.query_order(symbol=symbol, orig_client_order_id=client_order_id)
+    native_evidence = api.query_order(symbol=symbol, order_id=native_order_id)
+    order_updates = []
+    for evidence in (client_evidence, native_evidence):
+        body = evidence.body
+        if not isinstance(body, Mapping):
+            raise ValueError("terminal Testnet order query returned no order object")
+        update = decode_testnet_order_response(
+            body, account_scope_id=scope.account_scope_id, generation_id=scope.generation_id,
+            received_at=evidence.received_at, source_payload=evidence.raw_payload,
+        )
+        if (
+            update.client_order_id != client_order_id
+            or update.venue_order_id != str(native_order_id)
+            or update.symbol != symbol
+            or update.order_status != "CANCELED"
+            or update.cumulative_base_quantity.decimal != 0
+            or update.cumulative_quote_quantity.decimal != 0
+        ):
+            raise ValueError("terminal Testnet order query did not verify both identities and zero-fill cancellation")
+        order_updates.append(update)
+    first, second = client_evidence.body, native_evidence.body
+    side, price = first.get("side"), first.get("price")
+    if (
+        side not in {"BUY", "SELL"}
+        or not isinstance(price, str)
+        or second.get("side") != side
+        or not isinstance(second.get("price"), str)
+        or Decimal(second["price"]) != Decimal(price)
+    ):
+        raise ValueError("terminal Testnet order queries disagree on order terms")
+    trades = api.my_trades(symbol=symbol, order_id=native_order_id, limit=1000)
+    if trades.body != []:
+        raise ValueError("terminal Testnet identity recovery requires an empty order-scoped trade history")
+    open_orders = api.open_orders(symbol=symbol)
+    if not isinstance(open_orders.body, list):
+        raise ValueError("terminal Testnet identity recovery requires a complete open order observation")
+    open_updates = tuple(
+        decode_testnet_order_response(
+            row, account_scope_id=scope.account_scope_id, generation_id=scope.generation_id,
+            received_at=open_orders.received_at, source_payload=open_orders.raw_payload,
+        )
+        for row in open_orders.body
+    )
+    if any(item.client_order_id == client_order_id or item.venue_order_id == str(native_order_id)
+           for item in open_updates):
+        raise ValueError("terminal Testnet identity recovery target is still present in open orders")
+    account = api.account()
+    if not isinstance(account.body, Mapping):
+        raise ValueError("terminal Testnet identity recovery requires a complete account snapshot")
+    account_state = decode_testnet_account_state(
+        account.body, account_scope_id=scope.account_scope_id, generation_id=scope.generation_id,
+        received_at=account.received_at, source_channel="binance-testnet-rest-account",
+        source_payload=account.raw_payload,
+    )
+    marker = testnet_account_marker_from_rest_snapshot(account.body, open_updates)
+    recovery = runtime.recover_testnet_terminal_identity(
+        credential=credential, order_by_client=order_updates[0], order_by_native=order_updates[1],
+        side=side, price=Decimal(price), empty_trades_sha256=sha256(trades.raw_payload.encode()).hexdigest(),
+        account_state=account_state, account_marker=marker, operator_id=operator_id,
+    )
+    return {
+        "status": "RECONCILED",
+        "environment": "testnet",
+        "action": "recover-terminal-identity",
+        "order_actions": "none",
+        "stop_interlock": True,
+        "financial_executions": 0,
+        "recovery": recovery,
+    }
 
 
 def _open_existing_testnet_runtime(config: TestnetApplicationConfig) -> object:
@@ -6624,8 +6795,14 @@ def main(
     diagnostic = subparsers.add_parser("readiness-diagnostic", help="observe Testnet without order authority")
     diagnostic.add_argument("--observe-seconds", type=int, default=75, choices=range(1, 301), metavar="1..300")
     diagnostic.add_argument("--evidence-file", type=Path, required=True)
-    for name in ("status", "plan-preview", "start", "stop", "restart", "smoke-second"):
+    for name in (
+        "status", "plan-preview", "start", "stop", "restart", "smoke-second",
+        "recover-terminal-identity",
+    ):
         command = subparsers.add_parser(name)
+        if name == "recover-terminal-identity":
+            command.add_argument("--client-order-id", required=True)
+            command.add_argument("--native-order-id", type=int, required=True)
         if name == "plan-preview":
             command.add_argument(
                 "--refresh",
@@ -6639,6 +6816,11 @@ def main(
             )
         if name == "start" or name == "restart":
             command.add_argument("--confirm-start", action="store_true")
+        if name == "start":
+            command.add_argument(
+                "--checkpoint-after-first-reconciled-order", action="store_true",
+                help="exit after a reconciled placement for explicit continuation of this same run",
+            )
         elif name == "stop":
             command.add_argument("--confirm-stop", action="store_true")
         elif name == "smoke-second":
@@ -6654,8 +6836,22 @@ def main(
         command.add_argument("--evidence-file", type=Path)
     args = parser.parse_args(list(argv) if argv is not None else None)
     config = TestnetApplicationConfig.from_environment(environ)
+    if getattr(args, "checkpoint_after_first_reconciled_order", False) and (
+        config.mode is not TestnetMode.STRATEGY
+    ):
+        parser.error("restart checkpoint requires Testnet strategy mode")
     if args.action == "config":
         payload = _public_configuration_report(config)
+    elif args.action == "recover-terminal-identity":
+        if args.evidence_file is not None and args.evidence_file.expanduser().exists():
+            raise FileExistsError("Testnet identity recovery evidence path already exists")
+        payload = recover_testnet_terminal_identity(
+            config,
+            client_order_id=args.client_order_id,
+            native_order_id=args.native_order_id,
+            operator_id=args.operator_id,
+            clock=clock,
+        )
     elif args.action == "readiness-diagnostic":
         if args.evidence_file.expanduser().exists():
             raise FileExistsError("Testnet diagnostic evidence path already exists")
@@ -7000,6 +7196,9 @@ def main(
                         operator_id=args.operator_id,
                         clock=operator_clock,
                         stop_command_applied=args.action == "stop",
+                        **({"checkpoint_after_first_reconciled_order": True}
+                           if getattr(args, "checkpoint_after_first_reconciled_order", False)
+                           else {}),
                     )
             except Exception as start_error:
                 stop_latched = False

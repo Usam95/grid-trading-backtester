@@ -4286,6 +4286,11 @@ class SQLiteModeIsolatedRuntime:
                     update_json TEXT NOT NULL,
                     processed_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS runtime_testnet_order_identity_recoveries (
+                    client_order_id TEXT PRIMARY KEY,
+                    recovery_identity TEXT NOT NULL UNIQUE,
+                    recovery_json TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS runtime_testnet_account_states (
                     state_identity TEXT PRIMARY KEY,
                     observation_kind TEXT NOT NULL,
@@ -12755,6 +12760,24 @@ class SQLiteModeIsolatedRuntime:
             last_event_id=item.event.event_id,
         )
         commands = _replace_command(prior.command_states, command.command_id, changed)
+        superseded_cancels = tuple(
+            replace(
+                state,
+                lifecycle=CommandLifecycle.PROVEN_NO_EFFECT,
+                venue_order_id=changed.venue_order_id,
+                venue_order_state=venue_order_state,
+                last_reason="authenticated_testnet_cancel_target_already_terminal",
+                last_event_id=item.event.event_id,
+            )
+            for state in commands
+            if venue_order_state in {VenueOrderState.CANCELLED, VenueOrderState.FILLED}
+            and state.intent.command_kind is CommandIntentKind.CANCEL_MANAGED_ORDER
+            and state.intent.managed_order_id == command.intent.managed_order_id
+            and state.lifecycle is CommandLifecycle.DISPATCH_READY
+            and state.dispatch_attempts == 0
+        )
+        for cancel in superseded_cancels:
+            commands = _replace_command(commands, cancel.command_id, cancel)
         transition_payload = {
             "kind": "testnet-authenticated-order-state/v1",
             "ingress_item_id": item.item_id,
@@ -12765,6 +12788,10 @@ class SQLiteModeIsolatedRuntime:
             "order_status": binding["order_status"],
             "venue_order_state": venue_order_state.value,
         }
+        if superseded_cancels:
+            transition_payload["superseded_cancel_commands"] = [
+                cancel.command_id for cancel in superseded_cancels
+            ]
         transition_fingerprint = content_identity(
             "testnet-authenticated-order-state-transition/v1", transition_payload
         )
@@ -12807,7 +12834,7 @@ class SQLiteModeIsolatedRuntime:
             entry,
             transition_payload=transition_payload,
             transition_fingerprint=transition_fingerprint,
-            changed_commands=(changed,),
+            changed_commands=(changed, *superseded_cancels),
             projection=projection,
             fingerprint=journal_fingerprint,
         )
@@ -13397,6 +13424,224 @@ class SQLiteModeIsolatedRuntime:
             raise
         finally:
             connection.close()
+
+    def recover_testnet_terminal_identity(
+        self,
+        *,
+        credential: Any,
+        order_by_client: TestnetOrderUpdate,
+        order_by_native: TestnetOrderUpdate,
+        side: str,
+        price: Decimal,
+        empty_trades_sha256: str,
+        account_state: TestnetAccountState,
+        account_marker: Any,
+        operator_id: str,
+    ) -> dict[str, Any]:
+        """Repair the old client-as-venue binding for one stopped, unfilled order."""
+        from gridlab.runtime.testnet import (
+            TestnetGenerationLedger,
+            managed_client_order_id,
+        )
+
+        context = self.testnet_context
+        terminal = order_by_client
+        observed_at = account_state.received_time
+        client_id = terminal.client_order_id
+        native_id = terminal.venue_order_id
+        if (
+            not operator_id.strip()
+            or not native_id.isascii()
+            or not native_id.isdecimal()
+            or native_id == client_id
+            or len(empty_trades_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in empty_trades_sha256)
+            or terminal.update_identity != order_by_native.update_identity
+            or order_by_native.client_order_id != client_id
+            or terminal.order_status != "CANCELED"
+            or terminal.cumulative_base_quantity.decimal != 0
+            or terminal.cumulative_quote_quantity.decimal != 0
+            or native_id in account_marker.known_order_ids
+            or account_state.observation_kind != "account_snapshot"
+        ):
+            raise ValueError("legacy Testnet identity recovery needs matching unfilled terminal evidence")
+        for observation in (terminal, order_by_native, account_state):
+            if (
+                observation.environment != "testnet"
+                or observation.account_scope_id != context.account_scope_id
+                or observation.generation_id != context.generation_id
+                or not timedelta(0) <= observed_at.value - observation.received_time.value <= timedelta(seconds=15)
+            ):
+                raise ValueError("legacy Testnet identity recovery evidence has invalid scope or receipt time")
+        if any(
+            order.source_channel != "binance-testnet-rest-order-query"
+            for order in (terminal, order_by_native)
+        ):
+            raise ValueError("legacy Testnet identity recovery requires authenticated REST order queries")
+
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            projection = self._projection(connection)
+            budget = connection.execute(
+                "SELECT stop_reason FROM runtime_testnet_budget WHERE singleton = 1"
+            ).fetchone()
+            if not projection.dispatch_interlock_active or budget != ("operator_stop",):
+                raise ValueError("legacy Testnet identity recovery requires latched operator STOP")
+            prior_audit = connection.execute(
+                "SELECT recovery_identity, recovery_json FROM runtime_testnet_order_identity_recoveries "
+                "WHERE client_order_id = ?", (client_id,),
+            ).fetchone()
+            if prior_audit is not None:
+                record = json.loads(prior_audit[1])
+                persisted = self._testnet_binding_row(
+                    connection, client_order_id=client_id, venue_order_id=native_id,
+                )
+                if (
+                    record["venue_order_id"] != native_id
+                    or record["terminal_update_identity"] != terminal.update_identity
+                    or persisted["order_status"] != "CANCELED"
+                ):
+                    raise ValueError("legacy Testnet recovery conflicts with its existing audit")
+                return {**record, "recovery_identity": prior_audit[0], "applied": False}
+
+            ledger = TestnetGenerationLedger.restore(
+                credential,
+                generation=context.testnet_generation,
+                origin_marker=context.origin_account_marker,
+                latest_marker=self.latest_testnet_account_marker,
+            )
+            account_proof = ledger.observe_with_result(
+                account_marker, at=observed_at, reconciled_terminal_order_ids=(native_id,),
+            )
+            if account_proof.reset_detected or account_proof.reconciliation_required:
+                raise ValueError("legacy Testnet recovery account marker does not reconcile with the generation")
+            binding = self._testnet_binding_row(
+                connection, client_order_id=client_id, venue_order_id=client_id,
+            )
+            placement = next(
+                (state for state in projection.command_states if state.command_id == binding["command_id"]),
+                None,
+            )
+            if (
+                placement is None
+                or placement.lifecycle is not CommandLifecycle.CONFIRMED_ACCEPTED
+                or placement.venue_order_id != client_id
+                or placement.dispatch_attempts != 1
+                or placement.intent.environment != "testnet"
+                or placement.intent.managed_order_id != binding["managed_order_id"]
+                or managed_client_order_id(placement.intent) != client_id
+                or placement.intent.command_kind not in {
+                    CommandIntentKind.BOOTSTRAP_BUY, CommandIntentKind.PLACE_RUNG_ORDER,
+                }
+                or placement.intent.side != side
+                or placement.intent.price is None
+                or placement.intent.price.decimal != price
+                or placement.intent.quantity.decimal != terminal.original_base_quantity.decimal
+                or binding["symbol"] != terminal.symbol
+                or binding["order_status"] != "NEW"
+                or binding["reconciliation_required"]
+                or any(Decimal(binding[key]) != 0 for key in (
+                    "cumulative_base_quantity", "cumulative_quote_quantity",
+                    "reported_cumulative_base_quantity", "reported_cumulative_quote_quantity",
+                ))
+            ):
+                raise ValueError("legacy Testnet identity recovery does not match the durable placement")
+            if connection.execute(
+                "SELECT 1 FROM runtime_testnet_order_bindings WHERE client_order_id != ? "
+                "AND (venue_order_id = ? OR order_status NOT IN ('FILLED','CANCELED','EXPIRED','REJECTED'))",
+                (client_id, native_id),
+            ).fetchone() is not None:
+                raise ValueError("legacy Testnet identity recovery found a conflicting or additional open order")
+            allocation_before = self._allocation_journal._projection(connection)
+            if any(fill.order_id == binding["managed_order_id"] for fill in allocation_before.fills):
+                raise ValueError("legacy Testnet identity recovery cannot repair an order with recorded fills")
+            reservation_before = allocation_before.reservation(binding["reservation_id"])
+
+            binding["venue_order_id"] = native_id
+            self._write_testnet_binding(connection, binding)
+            for _ in range(self._ingress_policy.max_items):
+                if self.process_next(committed_at=observed_at, _connection=connection) is None:
+                    break
+            for item in (
+                make_testnet_ingress_item(order_update=terminal),
+                make_testnet_ingress_item(account_state=account_state),
+            ):
+                receipt = self.admit_transport_observation(
+                    item, committed_at=observed_at, _connection=connection,
+                )
+                if not (receipt.admitted or receipt.duplicate):
+                    raise ValueError("legacy Testnet recovery evidence was refused by ingress")
+            for _ in range(self._ingress_policy.max_items):
+                if self.process_next(committed_at=observed_at, _connection=connection) is None:
+                    break
+            if connection.execute("SELECT 1 FROM runtime_ingress WHERE processed = 0").fetchone():
+                raise ValueError("legacy Testnet identity recovery could not drain its bounded ingress")
+            final_binding = self._testnet_binding_row(
+                connection, client_order_id=client_id, venue_order_id=native_id,
+            )
+            reason = self._testnet_account_reconciliation_reason(connection, at=observed_at)
+            projection_after = self._projection(connection)
+            if (
+                final_binding["order_status"] != "CANCELED"
+                or final_binding["reconciliation_required"]
+                or reason is not None
+                or not projection_after.dispatch_interlock_active
+                or any(state.lifecycle in {
+                    CommandLifecycle.DISPATCH_READY, CommandLifecycle.DISPATCHING,
+                    CommandLifecycle.OUTCOME_UNKNOWN, CommandLifecycle.RECONCILING,
+                    CommandLifecycle.UNRESOLVED,
+                } for state in projection_after.command_states)
+            ):
+                raise ValueError(
+                    "legacy Testnet identity recovery did not reconcile terminal state: "
+                    + (reason or "unsettled_order_or_command")
+                )
+            allocation_after = self._allocation_journal._projection(connection)
+            reservation_after = allocation_after.reservation(binding["reservation_id"])
+            if (
+                reservation_after.state is not ReservationState.RECONCILED_TERMINAL
+                or reservation_after.quantity != 0
+                or reservation_before.quantity <= 0
+                or allocation_before.fills != allocation_after.fills
+            ):
+                raise ValueError("legacy Testnet identity recovery did not release only the outstanding reservation")
+            record = {
+                "schema_version": "testnet-terminal-identity-recovery/v1",
+                "operator_id": operator_id,
+                "client_order_id": client_id,
+                "old_venue_order_id": client_id,
+                "venue_order_id": native_id,
+                "managed_order_id": binding["managed_order_id"],
+                "placement_command_id": binding["command_id"],
+                "symbol": terminal.symbol,
+                "terminal_status": terminal.order_status,
+                "terminal_update_identity": terminal.update_identity,
+                "client_query_sha256": terminal.source_payload_sha256,
+                "native_query_sha256": order_by_native.source_payload_sha256,
+                "empty_trades_sha256": empty_trades_sha256,
+                "account_state_identity": account_state.state_identity,
+                "account_marker_identity": account_marker.marker_id,
+                "allocation_before": allocation_before.replay_fingerprint,
+                "allocation_after": allocation_after.replay_fingerprint,
+                "released_asset": reservation_before.native_asset,
+                "released_quantity": format(reservation_before.quantity, "f"),
+                "recorded_at": observed_at.identity_payload(),
+            }
+            identity = content_identity(record["schema_version"], record)
+            marker_payload = _json(_encode_testnet_account_marker(account_marker))
+            connection.execute(
+                "INSERT OR IGNORE INTO runtime_testnet_account_markers VALUES (?, ?, ?)",
+                (account_marker.marker_id, marker_payload, observed_at.identity_payload()),
+            )
+            connection.execute(
+                "INSERT OR REPLACE INTO runtime_testnet_latest_account_marker VALUES (1, ?, ?, ?)",
+                (account_marker.marker_id, marker_payload, observed_at.identity_payload()),
+            )
+            connection.execute(
+                "INSERT INTO runtime_testnet_order_identity_recoveries VALUES (?, ?, ?)",
+                (client_id, identity, _json(record)),
+            )
+            return {**record, "recovery_identity": identity, "applied": True}
 
     def queue_testnet_cancel_for_managed_order(
         self,
@@ -15386,6 +15631,15 @@ class SQLiteModeIsolatedRuntime:
             # whether the observation is fresh; retain exchange time on the
             # authenticated state for provenance and reconciliation.
             candidate_freshness_time = item.testnet_account_state.received_time
+        elif (
+            item.kind is IngressItemKind.TESTNET_AUTHENTICATED_OBSERVATION
+            and item.testnet_order_update is not None
+            and item.testnet_execution is None
+            and item.testnet_order_update.source_channel.startswith("binance-testnet-rest-")
+        ):
+            # An authenticated lookup can confirm an earlier terminal order.
+            # Keep its exchange timestamp while checking the delivery receipt.
+            candidate_freshness_time = item.testnet_order_update.received_time
         elif (
             item.kind is IngressItemKind.TESTNET_AUTHENTICATED_OBSERVATION
             and item.testnet_execution is not None

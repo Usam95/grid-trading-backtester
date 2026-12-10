@@ -4046,26 +4046,23 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     from dataclasses import replace
 
     from gridlab.accounting.allocation import Account
-    from gridlab.canonical.events import CanonicalEvent, EventSource
     from gridlab.runtime.binance_public import BinanceGenerationStarted
-    from gridlab.runtime.contracts import (
-        AdapterDispatchResult,
-        CommandAcknowledgement,
-        CommandDispatchObservation,
-        IngressItemKind,
-        RuntimeIngressItem,
-        TestnetAccountState,
-        TestnetAssetBalance,
-    )
     from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
     from gridlab.runtime.testnet_application import TestnetApplicationStartupSession
     from gridlab.runtime.testnet import (
-        _classify_cancel_response,
-        _classify_order_response,
+        BinanceTestnetAdapter,
+        BinanceTestnetCredential,
+        TestnetPlanAuthorization,
         managed_client_order_id,
     )
     from gridlab.runtime.testnet_private_api import TestnetRestEvidence
-    from gridlab.runtime.testnet_transport import TestnetHttpResponse
+    from gridlab.runtime.testnet_transport import (
+        RecordedTestnetUserStreamTransport,
+        RecordedTestnetWebSocketSession,
+        TestnetHttpResponse,
+    )
+    from gridlab.runtime.testnet_user_stream import BinanceSpotTestnetUserDataStreamClient
+    from urllib.parse import parse_qs
 
     # Pin the wall clock to :20 of a minute so a completed 1m bar can roll over
     # deterministically between preview and START.
@@ -4110,6 +4107,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             self.account_update_time_ms: int | None = None
             self.reconciled_order_counts: list[int] = []
             self.venue_order_ids_by_client_id: dict[str, str] = {}
+            self.query_order_selectors: list[tuple[int | None, str | None]] = []
             self.runtime = None
 
         def accept_order(self, command) -> str:
@@ -4194,11 +4192,23 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                 ],
             )
 
-        def query_order(self, *, symbol: str, orig_client_order_id: str):
+        def query_order(
+            self,
+            *,
+            symbol: str,
+            order_id: int | None = None,
+            orig_client_order_id: str | None = None,
+        ):
             assert symbol == "BTCUSDT"
+            assert (order_id is None) != (orig_client_order_id is None)
+            self.query_order_selectors.append((order_id, orig_client_order_id))
             row = next(
                 item for item in self.open_order_rows
-                if item["clientOrderId"] == orig_client_order_id
+                if (
+                    item["orderId"] == order_id
+                    if order_id is not None
+                    else item["clientOrderId"] == orig_client_order_id
+                )
             )
             return self.evidence("/api/v3/order", dict(row))
 
@@ -4643,85 +4653,162 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         for intent in preview.order_intents
     )
 
-    class _AcknowledgingAdapter:
-        environment = "testnet"
+    active_sessions: list[TestnetApplicationStartupSession] = []
+    private_events: list[dict[str, object]] = []
+    private_event_ack_counts: list[int] = []
+    duplicate_terminal_frame: list[object] = []
+
+    def admit_recorded_private_event(event: dict[str, object]) -> object:
+        assert active_sessions
+        request_id = f"recorded-private-{len(private_events) + 1}"
+        subscription_id = 17
+        socket = RecordedTestnetWebSocketSession(
+            [
+                json.dumps({"id": request_id, "status": 200, "result": {"subscriptionId": subscription_id}}),
+                json.dumps({"subscriptionId": subscription_id, "event": event}),
+            ]
+        )
+        ws_transport = RecordedTestnetUserStreamTransport([socket])
+        credential = BinanceTestnetCredential(
+            api_key="recorded-strategy-key",
+            api_secret="recorded-strategy-secret",
+            key_vault_version="recorded-strategy-testnet-v1",
+        )
+        connection = BinanceSpotTestnetUserDataStreamClient(
+            ws_transport,
+            credential,
+            clock=clock,
+            timestamp_clock=clock,
+            request_id=lambda: request_id,
+        ).connect()
+        assert ws_transport.calls == ["wss://ws-api.testnet.binance.vision/ws-api/v3"]
+        sent = json.loads(socket.sent[0])
+        assert sent["method"] == "userDataStream.subscribe.signature"
+        assert sent["params"]["apiKey"] == credential.api_key
+        assert sent["params"]["signature"]
+        frame = connection.receive()
+        private_events.append(dict(event))
+        private_event_ack_counts.append(adapter.dispatch_count)
+        from gridlab.runtime.testnet_application import _admit_testnet_private_frame
+
+        _admit_testnet_private_frame(active_sessions[-1], frame, clock=clock)
+        connection.close()
+        return frame
+
+    def execution_report_for_order(command, order_id: str, *, status: str) -> dict[str, object]:
+        client_id = managed_client_order_id(command)
+        row = next(item for item in api.open_order_rows if item["clientOrderId"] == client_id)
+        event_at = int(clock().value.timestamp() * 1000)
+        return {
+            "e": "executionReport",
+            "E": event_at,
+            "s": config.symbol,
+            "c": f"cancel-{order_id}" if status == "CANCELED" else client_id,
+            "C": client_id if status == "CANCELED" else "",
+            "S": command.side,
+            "o": "LIMIT_MAKER",
+            "f": "GTC",
+            "q": str(row["origQty"]),
+            "p": format(command.price.decimal, "f"),
+            "x": status,
+            "X": status,
+            "i": int(order_id),
+            "l": "0",
+            "z": str(row["executedQty"]),
+            "L": "0",
+            "n": "0",
+            "N": "USDT",
+            "T": event_at,
+            "t": -1,
+            "I": 1,
+            "Z": str(row["cummulativeQuoteQty"]),
+            "Y": "0",
+        }
+
+    class _RecordedOrderTransport:
+        base_url = "https://testnet.binance.vision"
 
         def __init__(self) -> None:
+            self.requests: list[tuple[str, str, dict[str, list[str]]]] = []
             self.commands: list[object] = []
+            self.responses: list[dict[str, object]] = []
 
-        def dispatch(
-            self,
-            command,
-            *,
-            attempt_number,
-            dispatched_at,
-            follow_on_authorization=None,
-        ):
+        def request(self, method, path, *, query="", api_key=None, timeout_seconds=10.0):
+            assert api_key == "recorded-strategy-key"
+            assert timeout_seconds > 0
+            params = parse_qs(query, keep_blank_values=True)
+            self.requests.append((method, path, params))
+            client_id = params.get("newClientOrderId", params.get("origClientOrderId", [None]))[0]
+            assert client_id is not None
+            runtime = api.runtime
+            command = next(
+                state.intent
+                for state in runtime.command_states()
+                if managed_client_order_id(state.intent) == client_id
+            )
             self.commands.append(command)
-            client_id = managed_client_order_id(command)
-            if command.command_kind.value == "CANCEL_MANAGED_ORDER":
+            if method == "POST" and path == "/api/v3/order":
+                venue_id = api.accept_order(command)
+                if not any(item["x"] == "NEW" for item in private_events):
+                    # The authenticated user stream may establish the venue
+                    # identity before the REST submission acknowledgement.
+                    admit_recorded_private_event(
+                        execution_report_for_order(command, venue_id, status="NEW")
+                    )
                 body = {
-                    "status": "CANCELED",
-                    "orderId": int(api.cancel_order(command)),
-                    "origClientOrderId": client_id,
-                    "clientOrderId": "distinct-recorded-cancel-id",
-                }
-                classifier = _classify_cancel_response
-            else:
-                body = {
-                    "status": "NEW",
-                    "orderId": int(api.accept_order(command)),
+                    "symbol": "BTCUSDT",
+                    "orderId": int(venue_id),
                     "clientOrderId": client_id,
+                    "status": "NEW",
+                    "transactTime": int(clock().value.timestamp() * 1000),
                 }
-                classifier = _classify_order_response
-            classification = classifier(
-                TestnetHttpResponse(200, {}, body, json.dumps(body)),
-                client_order_id=client_id,
-            )
-            assert classification.outcome.value == "ACCEPTED"
-            observation = CommandDispatchObservation(
-                schema_version="runtime-command-dispatch-observation/v1",
-                command_id=command.command_id,
-                managed_order_id=command.managed_order_id,
-                acknowledgement=CommandAcknowledgement.ACCEPTED,
-                venue_order_id=classification.venue_order_id,
-                venue_order_state=classification.venue_order_state,
-                observed_at=dispatched_at,
-                reason="recorded_strategy_initial_order_acknowledgement",
-                attempt_number=attempt_number,
-            )
-            event = CanonicalEvent.create(
-                schema=observation.schema_version,
-                source=EventSource("binance-testnet", "order-acknowledgement"),
-                source_event_key=f"{command.command_id}:{attempt_number}",
-                source_sequence=attempt_number,
-                event_time=dispatched_at,
-                received_time=dispatched_at,
-                correlation_id=command.correlation_id,
-                causation_id=command.command_id,
-                payload={
-                    "command_id": observation.command_id,
-                    "managed_order_id": observation.managed_order_id,
-                    "acknowledgement": observation.acknowledgement.value,
-                    "venue_order_id": observation.venue_order_id,
-                    "venue_order_state": observation.venue_order_state.value,
-                    "reason": observation.reason,
-                },
-            )
-            return AdapterDispatchResult(
-                schema_version="runtime-adapter-dispatch-result/v1",
-                command_id=command.command_id,
-                transmitted=True,
-                ingress_item=RuntimeIngressItem(
-                    schema_version="runtime-ingress-item/v1",
-                    kind=IngressItemKind.COMMAND_ACKNOWLEDGEMENT,
-                    event=event,
-                    command_observation=observation,
-                ),
-                reason=observation.reason,
-            )
+            else:
+                assert method == "DELETE" and path == "/api/v3/order"
+                order_command = next(
+                    state.intent
+                    for state in runtime.command_states()
+                    if managed_client_order_id(state.intent) == client_id
+                    and state.intent.command_kind.value != "CANCEL_MANAGED_ORDER"
+                )
+                venue_id = api.cancel_order(order_command)
+                terminal_event = execution_report_for_order(
+                    order_command, venue_id, status="CANCELED"
+                )
+                duplicate_terminal_frame[:] = [
+                    admit_recorded_private_event(terminal_event)
+                ]
+                body = {
+                    "symbol": "BTCUSDT",
+                    "orderId": int(venue_id),
+                    "origClientOrderId": client_id,
+                    "clientOrderId": f"cancel-{venue_id}",
+                    "status": "CANCELED",
+                    "transactTime": int(clock().value.timestamp() * 1000),
+            }
+            raw = json.dumps(body, separators=(",", ":"))
+            self.responses.append(body)
+            return TestnetHttpResponse(200, {}, body, raw)
 
-    adapter = _AcknowledgingAdapter()
+    recorded_transport = _RecordedOrderTransport()
+    authorization = TestnetPlanAuthorization.authorize(
+        preview,
+        operator_id="recorded-strategy-operator",
+        confirmed_at=clock(),
+        expires_at=preview.expires_at,
+    )
+    adapter = BinanceTestnetAdapter(
+        transport=recorded_transport,
+        credential=BinanceTestnetCredential(
+            api_key="recorded-strategy-key",
+            api_secret="recorded-strategy-secret",
+            key_vault_version="recorded-strategy-testnet-v1",
+        ),
+        symbol=config.symbol,
+        rules=startup_session.venue_rules,
+        generation=startup_session.runtime.testnet_context.testnet_generation,
+        authorization=authorization,
+        clock=None,
+    )
 
     original_open = testnet_application._open_existing_testnet_application_session
     session_clock = lambda: DomainTime(app_clock[0])  # noqa: E731
@@ -4805,6 +4892,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         stop_command_applied,
     ):
         assert supplied_adapter is adapter
+        active_sessions.append(session)
         runtime = session.runtime
         if joined_restart_lifecycle:
             api.runtime = runtime
@@ -4872,6 +4960,20 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             )!r}"
         )
         assert runtime.testnet_budget_snapshot().placement_intents == dispatched_count
+        if joined_restart_lifecycle:
+            from gridlab.runtime.testnet_application import _testnet_restart_checkpoint
+
+            checkpoint = _testnet_restart_checkpoint(session, clock=clock)
+            assert checkpoint is not None, "reconciled open order should permit restart checkpoint"
+            assert checkpoint["lifecycle_action"] == "controlled-restart-checkpoint"
+            assert checkpoint["checkpoint"]["venue_order_ids"] == sorted(
+                runtime.testnet_bound_venue_order_ids
+            )
+            # The first order's authenticated NEW report was admitted while its
+            # REST request was still in flight; follow-on NEW arrives after ACK.
+            assert [item["c"] for item in private_events if item["x"] == "NEW"] == [
+                managed_client_order_id(recorded_transport.commands[0]),
+            ]
         dispatched = next(
             state
             for state in runtime.projection().command_states
@@ -5053,12 +5155,26 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             paired_state = paired_states[0]
             paired = paired_state.intent
             app_clock[0] += timedelta(milliseconds=10)
+            # START persists its confirmed authorization in the runtime. Reuse
+            # that exact authorization for the production adapter's follow-on
+            # placement after the authenticated fill consequence was admitted.
+            supplied_adapter._authorization = runtime.testnet_plan_authorization
             assert testnet_application._dispatch_testnet_outbox_until_idle(
                 session,
                 supplied_adapter,
                 clock=clock,
                 max_commands=4,
             ) >= 1
+            paired_order_id = api.venue_order_ids_by_client_id[managed_client_order_id(paired)]
+            admit_recorded_private_event(
+                execution_report_for_order(paired, paired_order_id, status="NEW")
+            )
+            assert private_events[-1]["c"] == managed_client_order_id(paired)
+            assert private_events[-1]["x"] == "NEW"
+            assert private_event_ack_counts[:2] == [
+                0,
+                len(preview.order_intents) + 1,
+            ]
             assert runtime.testnet_order_binding(
                 managed_client_order_id(paired)
             ).venue_order_id == api.venue_order_ids_by_client_id[
@@ -5181,7 +5297,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         assert start_report["order_actions"] == "none"
         assert json.loads(evidence_file.read_text(encoding="utf-8")) == start_report
         # No refusal may place, queue, or dispatch an order.
-        assert adapter.commands == []
+        assert recorded_transport.commands == []
         assert not any(
             state.intent.command_kind.value in {"BOOTSTRAP_BUY", "PLACE_RUNG_ORDER"}
             for state in startup_session.runtime.projection().command_states
@@ -5202,23 +5318,23 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             DomainTime(app_clock[0]),
         ]
     if not joined_restart_lifecycle:
-        assert len(adapter.commands) == len(preview.order_intents)
-        assert [managed_client_order_id(command) for command in adapter.commands] == [
+        assert len(recorded_transport.commands) == len(preview.order_intents)
+        assert [managed_client_order_id(command) for command in recorded_transport.commands] == [
             intent.client_order_id for intent in preview.order_intents
         ]
-        assert api.reconciled_order_counts[-len(adapter.commands):] == list(
-            range(1, len(adapter.commands) + 1)
+        assert api.reconciled_order_counts[-len(recorded_transport.commands):] == list(
+            range(1, len(recorded_transport.commands) + 1)
         )
         assert all(command.command_kind.value in {
             "BOOTSTRAP_BUY",
             "PLACE_RUNG_ORDER",
-        } for command in adapter.commands)
+        } for command in recorded_transport.commands)
     else:
-        assert len(adapter.commands) == len(preview.order_intents) + 1
-        assert [managed_client_order_id(command) for command in adapter.commands[:len(preview.order_intents)]] == [
+        assert len(recorded_transport.commands) == len(preview.order_intents) + 1
+        assert [managed_client_order_id(command) for command in recorded_transport.commands[:len(preview.order_intents)]] == [
             intent.client_order_id for intent in preview.order_intents
         ]
-        assert adapter.commands[-1].exact_order_intent.role == "paired_sell"
+        assert recorded_transport.commands[-1].exact_order_intent.role == "paired_sell"
     expected_placement_count = len(preview.order_intents) + (
         1 if joined_restart_lifecycle else 0
     )
@@ -5278,13 +5394,49 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         stop_report = json.loads(capsys.readouterr().out)
         assert stop_result == 0, stop_report
         assert stop_report["lifecycle_action"] == "active-session-stopped"
-        assert stop_report["stop_reconciliation"]["complete"] is True, stop_report
+        assert stop_report["stop_reconciliation"]["complete"] is True, stop_report["stop_reconciliation"]
         assert stop_report["stop_reconciliation"]["open_managed_orders"] == 0
         final_session = resumed_sessions[-1]
         final_runtime = final_session.runtime
         final_budget = final_runtime.testnet_stop_budget_snapshot()
         assert final_budget.open_managed_orders == 0
         assert api.open_orders(symbol="BTCUSDT").body == []
+        assert duplicate_terminal_frame
+        before_duplicate = final_runtime.allocation_projection()
+        from gridlab.runtime.testnet_application import _admit_testnet_private_frame
+
+        assert _admit_testnet_private_frame(
+            final_session, duplicate_terminal_frame[0], clock=clock
+        ) is True
+        assert final_runtime.allocation_projection() == before_duplicate
+        assert private_events[-1]["x"] == "CANCELED"
+        order_requests = [
+            params
+            for method, path, params in recorded_transport.requests
+            if method == "POST" and path == "/api/v3/order"
+        ]
+        cancel_requests = [
+            params
+            for method, path, params in recorded_transport.requests
+            if method == "DELETE" and path == "/api/v3/order"
+        ]
+        placement_client_ids = [params["newClientOrderId"][0] for params in order_requests]
+        placement_order_ids = [api.venue_order_ids_by_client_id[item] for item in placement_client_ids]
+        assert len(placement_client_ids) == len(set(placement_client_ids))
+        assert len(placement_order_ids) == len(set(placement_order_ids))
+        assert all(order_id.isdecimal() for order_id in placement_order_ids)
+        assert len(cancel_requests) == 1
+        assert cancel_requests[0]["origClientOrderId"][0] == placement_client_ids[-1]
+        assert cancel_requests[0]["origClientOrderId"][0] in placement_client_ids
+        cancel_ack = recorded_transport.responses[-1]
+        assert cancel_ack["origClientOrderId"] == cancel_requests[0]["origClientOrderId"][0]
+        assert cancel_ack["clientOrderId"] == f"cancel-{cancel_ack['orderId']}"
+        assert cancel_ack["clientOrderId"] != cancel_ack["origClientOrderId"]
+        assert any(order_id is not None for order_id, _client_id in api.query_order_selectors)
+        assert private_events[-1]["c"] == cancel_ack["clientOrderId"]
+        assert private_events[-1]["C"] == cancel_ack["origClientOrderId"]
+        assert private_event_ack_counts[-1] == len(order_requests)
+        assert adapter.dispatch_count == len(recorded_transport.requests)
         assert final_runtime.allocation_projection().balance("USDT", Account.RESERVED) == Decimal("0")
         assert final_runtime.allocation_projection().balance("BTC", Account.RESERVED) == Decimal("0")
         assert not any(
