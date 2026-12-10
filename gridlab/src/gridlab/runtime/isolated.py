@@ -8079,15 +8079,21 @@ class SQLiteModeIsolatedRuntime:
         expires_at: DomainTime,
         readiness_at: DomainTime | None = None,
         safety_evaluation: SafetyEvaluation | None = None,
+        cause_event_key: str | None = None,
     ):
-        """Derive exact initial intents through the canonical decision function."""
+        """Derive exact initial intents through the canonical decision function.
+
+        ``cause_event_key`` binds the decision to the preview's closed Kline
+        instead of whichever Kline closed most recently, so START re-derives
+        the reviewed terms deterministically.
+        """
         from gridlab.canonical.order_decisions import (
             DecisionCause,
             DecisionKind,
             OrderDecisionInput,
             decide_initial_orders,
         )
-        from gridlab.runtime.testnet import preview_plan
+        from gridlab.runtime.testnet import TestnetStartRefusal, preview_plan
 
         context = self.testnet_context
         if context.limits.purpose not in {"strategy_run", "order_lifecycle_smoke"}:
@@ -8124,9 +8130,16 @@ class SQLiteModeIsolatedRuntime:
                 and item.market_event.interval == "1m"
                 and self._seed.active_epoch is not None
                 and item.market_event.symbol == self._seed.active_epoch.configuration.symbol
+                and (cause_event_key is None or item.market_event.source_event_key == cause_event_key)
             ):
                 latest_kline = item.market_event
                 break
+        if latest_kline is None and cause_event_key is not None:
+            raise TestnetStartRefusal(
+                "MARKET_EVIDENCE_CHANGED",
+                "the previewed closed Kline is no longer available in the active generation",
+                details={"cause_event_key": cause_event_key},
+            )
         if latest_kline is None:
             raise ValueError("Testnet initial plan requires an admitted closed Kline in the active generation")
         if (
@@ -8156,7 +8169,15 @@ class SQLiteModeIsolatedRuntime:
             or previewed_at.value - bbo_received.value > timedelta(seconds=5)
             or bbo_observed.value > previewed_at.value + timedelta(seconds=1)
         ):
-            raise ValueError("Testnet initial plan requires a current active-generation BBO")
+            raise TestnetStartRefusal(
+                "MARKET_EVIDENCE_STALE",
+                "Testnet initial plan requires a current active-generation BBO",
+                details={
+                    "bbo_received_at": bbo_received.value.isoformat(),
+                    "decision_at": previewed_at.value.isoformat(),
+                    "maximum_age_seconds": 5,
+                },
+            )
 
         if connection.execute(
             "SELECT 1 FROM runtime_testnet_account_states "
@@ -8181,19 +8202,38 @@ class SQLiteModeIsolatedRuntime:
         if safety.decision_time.value > previewed_at.value or (
             previewed_at.value - safety.decision_time.value > timedelta(seconds=5)
         ):
-            raise ValueError("Testnet initial plan requires a current formal safety evaluation")
+            raise TestnetStartRefusal(
+                "CLOCK_OR_FRESHNESS_FAILURE",
+                "Testnet initial plan requires a current formal safety evaluation",
+                details={
+                    "safety_decision_at": safety.decision_time.value.isoformat(),
+                    "decision_at": previewed_at.value.isoformat(),
+                    "maximum_age_seconds": 5,
+                },
+            )
         if not safety.placement_allowed or safety.posture is not SafetyPosture.NORMAL:
             unhealthy_evidence = ",".join(
                 evidence.evidence_class.value
                 for evidence in safety.freshness
                 if evidence.condition is not EvidenceCondition.HEALTHY
             )
-            raise ValueError(
+            raise TestnetStartRefusal(
+                "SAFETY_POSTURE_REFUSED",
                 "Testnet formal safety evaluation does not allow placement: "
                 f"posture={safety.posture.value}; "
                 f"placement_allowed={safety.placement_allowed}; "
                 f"reason_codes={','.join(safety.reason_codes) or 'none'}; "
-                f"non_healthy_evidence={unhealthy_evidence or 'none'}"
+                f"non_healthy_evidence={unhealthy_evidence or 'none'}",
+                details={
+                    "posture": safety.posture.value,
+                    "placement_allowed": safety.placement_allowed,
+                    "safety_reason_codes": list(safety.reason_codes),
+                    "non_healthy_evidence": [
+                        evidence.evidence_class.value
+                        for evidence in safety.freshness
+                        if evidence.condition is not EvidenceCondition.HEALTHY
+                    ],
+                },
             )
         if any(
             evidence.condition is not EvidenceCondition.HEALTHY
@@ -8201,7 +8241,10 @@ class SQLiteModeIsolatedRuntime:
             or evidence.observed_at.value > previewed_at.value
             for evidence in safety.freshness
         ):
-            raise ValueError("Testnet formal safety evidence is missing, stale, or future-dated")
+            raise TestnetStartRefusal(
+                "CLOCK_OR_FRESHNESS_FAILURE",
+                "Testnet formal safety evidence is missing, stale, or future-dated",
+            )
         if safety.decision_time.value < latest_kline.event_time.value:
             raise ValueError("Testnet safety evaluation predates its active closed Kline")
 
@@ -8408,6 +8451,7 @@ class SQLiteModeIsolatedRuntime:
         from gridlab.runtime.testnet import (
             TestnetPlanAuthorization,
             TestnetPlanPreview,
+            TestnetStartRefusal,
         )
 
         context = self.testnet_context
@@ -8429,7 +8473,10 @@ class SQLiteModeIsolatedRuntime:
             if preview.schema_version != "testnet-plan-preview/v2":
                 raise ValueError("legacy v1 previews cannot authorize canonical Testnet placements")
             if preview.preview_digest != preview_digest:
-                raise ValueError("Testnet plan digest does not match the saved preview")
+                raise TestnetStartRefusal(
+                    "PREVIEW_DIGEST_MISMATCH",
+                    "Testnet plan digest does not match the saved preview",
+                )
             intent_payload = json.loads(str(row[3]))
             saved_intents = tuple(_decode_intent(item) for item in intent_payload["intents"])
             if row[5] is not None:
@@ -8438,7 +8485,14 @@ class SQLiteModeIsolatedRuntime:
                 connection.commit()
                 return saved_intents
             if committed_at.value >= preview.expires_at.value:
-                raise ValueError("saved Testnet plan preview expired before confirmation")
+                raise TestnetStartRefusal(
+                    "PREVIEW_EXPIRED",
+                    "saved Testnet plan preview expired before confirmation",
+                    details={
+                        "expires_at": preview.expires_at.value.isoformat(),
+                        "confirmed_at": committed_at.value.isoformat(),
+                    },
+                )
             if not operator_id.strip():
                 raise ValueError("Testnet plan confirmation requires a non-empty operator identity")
             projection = self._projection(connection)
@@ -8452,7 +8506,14 @@ class SQLiteModeIsolatedRuntime:
                 or budget[1] is not None
                 or budget[0] is None
             ):
-                raise ValueError("Testnet initial plan requires an explicitly started, safe runtime")
+                raise TestnetStartRefusal(
+                    "RUNTIME_NOT_STARTABLE",
+                    "Testnet initial plan requires an explicitly started, safe runtime",
+                    details={
+                        "runtime_phase": projection.runtime_phase.value,
+                        "dispatch_interlock_active": bool(projection.dispatch_interlock_active),
+                    },
+                )
             if self.is_testnet_diagnostic_order:
                 if safety_evaluation is not None or type(diagnostic_readiness) is not TestnetDiagnosticReadinessV1:
                     raise ValueError("diagnostic Testnet START requires current typed readiness only")
@@ -8499,6 +8560,9 @@ class SQLiteModeIsolatedRuntime:
                     expires_at=fresh_preview_expiry,
                     readiness_at=committed_at,
                     safety_evaluation=safety_evaluation,
+                    cause_event_key=(
+                        saved_intents[0].exact_order_intent.cause_id if saved_intents else None
+                    ),
                 )
                 if (
                     safety.decision_time.value > committed_at.value
@@ -8510,7 +8574,10 @@ class SQLiteModeIsolatedRuntime:
                         for evidence in safety.freshness
                     )
                 ):
-                    raise ValueError("Testnet authorization requires safety evidence current at confirmation")
+                    raise TestnetStartRefusal(
+                        "CLOCK_OR_FRESHNESS_FAILURE",
+                        "Testnet authorization requires safety evidence current at confirmation",
+                    )
                 current_bbo = connection.execute(
                     "SELECT generation_identity, received_at FROM runtime_testnet_latest_bbo "
                     "WHERE singleton = 1"
@@ -8526,12 +8593,32 @@ class SQLiteModeIsolatedRuntime:
                     or committed_at.value - _parse_domain_time(str(current_bbo[1])).value
                     > timedelta(seconds=5)
                 ):
-                    raise ValueError("Testnet authorization requires a fresh BBO from the active generation")
+                    raise TestnetStartRefusal(
+                        "MARKET_EVIDENCE_STALE",
+                        "Testnet authorization requires a fresh BBO from the active generation",
+                        details={"maximum_age_seconds": 5},
+                    )
                 decision_fingerprint = decision.decision_id
                 safety_fingerprint = safety.fingerprint
                 configuration_id = self._seed.active_epoch.configuration.configuration_id
+            if current_preview.venue_rules_id != preview.venue_rules_id:
+                raise TestnetStartRefusal(
+                    "VENUE_RULES_CHANGED",
+                    "Testnet venue rules changed after preview",
+                    details={
+                        "previewed": preview.venue_rules_id,
+                        "current": current_preview.venue_rules_id,
+                    },
+                )
             if len(current_preview.order_intents) != len(preview.order_intents):
-                raise ValueError("Testnet exact canonical order count changed after preview")
+                raise TestnetStartRefusal(
+                    "PLAN_TERMS_CHANGED",
+                    "Testnet exact canonical order count changed after preview",
+                    details={
+                        "previewed_orders": len(preview.order_intents),
+                        "current_orders": len(current_preview.order_intents),
+                    },
+                )
             for current_terms, reviewed_terms in zip(
                 current_preview.order_intents,
                 preview.order_intents,
@@ -8545,9 +8632,22 @@ class SQLiteModeIsolatedRuntime:
                     intent_fingerprint=reviewed_terms.intent_fingerprint,
                 )
                 if reviewed_fingerprint_terms != reviewed_terms:
-                    raise ValueError("Testnet exact canonical order terms changed after preview")
+                    changed = tuple(
+                        name
+                        for name in reviewed_terms.__dataclass_fields__
+                        if getattr(reviewed_fingerprint_terms, name) != getattr(reviewed_terms, name)
+                    )
+                    raise TestnetStartRefusal(
+                        "PLAN_TERMS_CHANGED",
+                        "Testnet exact canonical order terms changed after preview: "
+                        + ", ".join(changed),
+                        details={"changed_fields": list(changed)},
+                    )
             if len(current_intents) != len(saved_intents):
-                raise ValueError("Testnet exact canonical command count changed after preview")
+                raise TestnetStartRefusal(
+                    "PLAN_TERMS_CHANGED",
+                    "Testnet exact canonical command count changed after preview",
+                )
             for current_intent, saved_intent in zip(current_intents, saved_intents, strict=True):
                 reviewed_correlation = replace(
                     current_intent,
@@ -8559,9 +8659,11 @@ class SQLiteModeIsolatedRuntime:
                         for name in current_intent.__dataclass_fields__
                         if getattr(reviewed_correlation, name) != getattr(saved_intent, name)
                     )
-                    raise ValueError(
+                    raise TestnetStartRefusal(
+                        "PLAN_TERMS_CHANGED",
                         "Testnet exact canonical command fields changed after preview: "
-                        + ", ".join(changed_fields)
+                        + ", ".join(changed_fields),
+                        details={"changed_fields": list(changed_fields)},
                     )
             # A fresh SafetyEvaluation changes the canonical decision ID and
             # its derived correlation ID. The reviewed preview remains the
@@ -8584,16 +8686,26 @@ class SQLiteModeIsolatedRuntime:
                 or _json({"intents": [_encode_intent(intent) for intent in current_intents]})
                 != str(row[3])
             ):
-                raise ValueError("Testnet exact canonical order terms changed after preview")
+                raise TestnetStartRefusal(
+                    "PLAN_TERMS_CHANGED",
+                    "Testnet exact canonical order terms changed after preview",
+                )
             if committed_at.value >= preview.expires_at.value:
-                raise ValueError("saved Testnet plan preview expired before confirmation")
+                raise TestnetStartRefusal(
+                    "PREVIEW_EXPIRED",
+                    "saved Testnet plan preview expired before confirmation",
+                )
             self._testnet_managed_capital(connection, at=committed_at)
             reconciliation_reason = self._testnet_account_reconciliation_reason(
                 connection,
                 at=committed_at,
             )
             if reconciliation_reason is not None:
-                raise ValueError("Testnet initial plan account state drifted: " + reconciliation_reason)
+                raise TestnetStartRefusal(
+                    "ACCOUNT_STATE_CHANGED",
+                    "Testnet initial plan account state drifted: " + reconciliation_reason,
+                    details={"reconciliation_reason": reconciliation_reason},
+                )
             active_since = _parse_domain_time(str(budget[0]))
             active_until = DomainTime(
                 active_since.value + timedelta(seconds=context.limits.active_duration_seconds)

@@ -186,7 +186,13 @@ recurs. The 2026-12-10 strategy startup passed this bridge and later refused its
 canonical plan on adjacent-cycle economics; see the Ticket 164 execution
 report.
 
-A START runs in a fresh process and must reproduce the exact canonical order terms of the preview; these derive from the latest closed 1m Kline, so a START that crosses a minute boundary after the preview is refused ("exact canonical order terms changed after preview") before any order action. Start within the same minute as the preview. Startup also refreshes BBO marks that aged past 4.5 s during REST reconciliation; the 5 s valuation limit is unchanged.
+The 30 s bridge deadline is a Testnet-specific availability policy only. It does not change Paper or production, the 2 s queue-age check, depth continuity, or the 5 s decision freshness limit.
+
+A START runs in a fresh process and re-derives the canonical order terms from the preview's own bound inputs. The preview binds the decision cause (the source event key of the 1m Kline used), the epoch, venue-rules identity, and the exact order terms; START selects that same Kline even if a newer completed 1m bar has since arrived, so a bar rollover alone does not refuse an economically identical plan. The preview digest, the 120 s expiry, and exact term comparison still apply; the plan is never repriced, and the adaptation/regime state is not re-derived at START (the persisted epoch is the immutable input). A materially different plan, venue rules, BBO/safety posture, or account state is refused.
+
+Startup also refreshes BBO marks that aged past 4.5 s during REST reconciliation; the 5 s valuation limit is unchanged.
+
+Refused plan-preview/START attempts exit with code 4 and a JSON report (`schema_version` `testnet-start-refusal/v1`, `status` `REFUSED`, `order_actions` `none`, `reason_code`, `details`) instead of a traceback; `--evidence-file` receives the same report. Reason codes: `PREVIEW_DIGEST_MISMATCH`, `PREVIEW_EXPIRED`, `PLAN_TERMS_CHANGED`, `VENUE_RULES_CHANGED`, `MARKET_EVIDENCE_CHANGED`, `MARKET_EVIDENCE_STALE`, `ACCOUNT_STATE_CHANGED`, `SAFETY_POSTURE_REFUSED`, `CLOCK_OR_FRESHNESS_FAILURE`, `RUNTIME_NOT_STARTABLE`, `CLASSIFICATION_UNCONFIRMED`, `START_PRECONDITION_FAILED`. A refused START latches STOP for that run (conservative, including digest mismatch and expiry); create a new plan-preview run to retry. Exit 2 remains the canonical economic/classification rejection (for example `unconfirmed_classification`) and exit 3 a market startup incident.
 
 Strategy startup also depends on DNS and WebSocket connectivity to the
 configured public market stream host, `stream.testnet.binance.vision`. If name

@@ -661,6 +661,26 @@ def _startup_incident_report(config: "TestnetApplicationConfig", error: TestnetM
     }
 
 
+def _start_refusal_from(
+    error: Exception,
+    *,
+    action: str,
+    dispatch_started: bool,
+):
+    """Map a pre-dispatch START failure to a structured, fail-closed refusal."""
+    from gridlab.runtime.testnet import TestnetStartRefusal
+
+    if isinstance(error, TestnetStartRefusal):
+        return error
+    if action in {"start", "restart"} and not dispatch_started and isinstance(error, ValueError):
+        return TestnetStartRefusal(
+            "START_PRECONDITION_FAILED",
+            str(error),
+            details={"exception_type": type(error).__name__},
+        )
+    return None
+
+
 class TestnetCanonicalPlanRejected(ValueError):
     """A canonical strategy plan was refused with its non-actionable operands."""
 
@@ -834,7 +854,11 @@ def build_testnet_runtime_seed(
         TestnetRuntimeContextV1,
     )
     from gridlab.runtime.market_data import MarketDataGeneration
-    from gridlab.runtime.testnet import TestnetAccountMarker, TestnetGeneration
+    from gridlab.runtime.testnet import (
+        TestnetAccountMarker,
+        TestnetGeneration,
+        TestnetStartRefusal,
+    )
     from gridlab.runtime.testnet_reconciliation import TestnetRestOverlapEvidence
 
     if not isinstance(config, TestnetApplicationConfig):
@@ -1291,7 +1315,8 @@ def build_testnet_runtime_seed(
             for item in freshness_by_class.values()
         )
     ):
-        raise ValueError(
+        raise TestnetStartRefusal(
+            "SAFETY_POSTURE_REFUSED",
             "current Testnet safety evaluation is incomplete or does not permit placement: "
             f"posture={safety_evaluation.posture.value}; "
             f"placement_allowed={safety_evaluation.placement_allowed}; "
@@ -1301,7 +1326,23 @@ def build_testnet_runtime_seed(
                 f"{key}:{item.condition.value}:"
                 f"age_s={(decision_time.value - item.observed_at.value).total_seconds() if item.observed_at else 'none'}"
                 for key, item in sorted(freshness_by_class.items())
-            )
+            ),
+            details={
+                "posture": safety_evaluation.posture.value,
+                "placement_allowed": safety_evaluation.placement_allowed,
+                "safety_reason_codes": list(safety_evaluation.reason_codes),
+                "evidence": {
+                    key: {
+                        "condition": item.condition.value,
+                        "age_seconds": (
+                            None
+                            if item.observed_at is None
+                            else (decision_time.value - item.observed_at.value).total_seconds()
+                        ),
+                    }
+                    for key, item in sorted(freshness_by_class.items())
+                },
+            },
         )
 
     limits = config.runtime_limits()
@@ -2808,9 +2849,20 @@ class TestnetApplicationControl:
             if type(preview) is not TestnetPlanPreview:
                 raise RuntimeError("runtime has no persisted typed Testnet plan preview")
             if confirmed_plan_digest != preview.preview_digest:
-                raise ValueError("confirmed plan digest does not match the persisted Testnet preview")
+                from gridlab.runtime.testnet import TestnetStartRefusal
+
+                raise TestnetStartRefusal(
+                    "PREVIEW_DIGEST_MISMATCH",
+                    "confirmed plan digest does not match the persisted Testnet preview",
+                )
             if action != "restart" and self._clock().value >= preview.expires_at.value:
-                raise ValueError("persisted Testnet plan preview expired before confirmation")
+                from gridlab.runtime.testnet import TestnetStartRefusal
+
+                raise TestnetStartRefusal(
+                    "PREVIEW_EXPIRED",
+                    "persisted Testnet plan preview expired before confirmation",
+                    details={"expires_at": preview.expires_at.value.isoformat()},
+                )
         else:
             preview = None
 
@@ -2896,9 +2948,23 @@ class TestnetApplicationControl:
                 confirmed_at=self._clock(),
             )
             if not receipt.admitted or receipt.lifecycle is not OperatorCommandLifecycle.APPLIED:
+                refusal_reason = receipt.refusal_reason or receipt.lifecycle.value
+                if action in {"start", "restart"}:
+                    from gridlab.runtime.testnet import TestnetStartRefusal
+
+                    if "stop" in refusal_reason or "frozen" in refusal_reason:
+                        refusal_code = "RUNTIME_NOT_STARTABLE"
+                    elif "account" in refusal_reason or "snapshot" in refusal_reason:
+                        refusal_code = "ACCOUNT_STATE_CHANGED"
+                    else:
+                        refusal_code = "START_PRECONDITION_FAILED"
+                    raise TestnetStartRefusal(
+                        refusal_code,
+                        "Testnet operator confirmation did not apply: " + refusal_reason,
+                        details={"operator_refusal_reason": refusal_reason},
+                    )
                 raise RuntimeError(
-                    "Testnet operator confirmation did not apply: "
-                    + (receipt.refusal_reason or receipt.lifecycle.value)
+                    "Testnet operator confirmation did not apply: " + refusal_reason
                 )
         if action == "start":
             admit_initial_orders = getattr(runtime, "admit_testnet_initial_orders", None)
@@ -5417,7 +5483,16 @@ def _open_existing_testnet_application_session(
         clock_discipline=clock_discipline,
     )
     if not _venue_rules_materially_match(saved_rules, discovery.venue_rules):
-        raise RuntimeError("current Testnet symbol filters differ from the persisted plan rules")
+        from gridlab.runtime.testnet import TestnetStartRefusal
+
+        raise TestnetStartRefusal(
+            "VENUE_RULES_CHANGED",
+            "current Testnet symbol filters differ from the persisted plan rules",
+            details={
+                "persisted_evidence_id": saved_rules.evidence_id,
+                "current_evidence_id": discovery.venue_rules.evidence_id,
+            },
+        )
     _discover_testnet_fee_reserve_rules(config, rest_api)
     if snapshot.seed.active_epoch is None:
         if config.mode is not TestnetMode.ORDER_SMOKE:
@@ -5650,6 +5725,8 @@ def main(
     Credential resolution occurs only after an operator requests a runtime
     command. `config` is secret-free and does not open the database or exchange.
     """
+    from gridlab.runtime.testnet import TestnetStartRefusal
+
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
     subparsers.add_parser("config", help="print redacted effective Testnet settings")
@@ -5732,8 +5809,18 @@ def main(
                 _write_exclusive_json(destination, payload)
                 print(json.dumps(payload, sort_keys=True, indent=2))
                 return 2
-        else:
-            opened = _open_local_testnet_runtime(config)
+            except TestnetStartRefusal as refusal:
+                payload = refusal.report()
+                payload["action"] = "plan-preview"
+                destination = getattr(args, "evidence_file", None)
+                if destination is not None:
+                    destination = destination.expanduser()
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_text(
+                        json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+                    )
+                print(json.dumps(payload, sort_keys=True, indent=2))
+                return 4
         if not (database_exists and runtime_factory is None and not refresh_preview):
             session = opened if isinstance(opened, TestnetApplicationStartupSession) else None
             runtime = session.runtime if session is not None else opened
@@ -5785,6 +5872,18 @@ def main(
                 )
                 if session is not None and session.clock_discipline is not None:
                     payload["clock_sync"] = session.clock_discipline.report()
+            except TestnetStartRefusal as refusal:
+                payload = refusal.report()
+                payload["action"] = "plan-preview"
+                destination = getattr(args, "evidence_file", None)
+                if destination is not None:
+                    destination = destination.expanduser()
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_text(
+                        json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+                    )
+                print(json.dumps(payload, sort_keys=True, indent=2))
+                return 4
             finally:
                 if session is not None:
                     session.close()
@@ -5829,10 +5928,33 @@ def main(
             elif args.action == "status":
                 opened = _open_local_testnet_runtime(config)
             elif args.action in {"start", "stop", "restart", "smoke-second"}:
-                opened = _open_existing_testnet_application_session(
-                    config,
-                    clock=clock,
-                )
+                try:
+                    opened = _open_existing_testnet_application_session(
+                        config,
+                        clock=clock,
+                    )
+                except (TestnetStartRefusal, TestnetMarketStartupIncident) as reopen_refusal:
+                    if args.action not in {"start", "restart"}:
+                        raise
+                    if isinstance(reopen_refusal, TestnetMarketStartupIncident):
+                        refusal_payload = _startup_incident_report(config, reopen_refusal)
+                        refusal_payload["action"] = args.action
+                        refusal_code = 3
+                    else:
+                        refusal_payload = reopen_refusal.report()
+                        refusal_payload["action"] = args.action
+                        refusal_code = 4
+                    refusal_payload["stop_latched_after_refusal"] = False
+                    destination = getattr(args, "evidence_file", None)
+                    if destination is not None:
+                        destination = destination.expanduser()
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        destination.write_text(
+                            json.dumps(refusal_payload, sort_keys=True, indent=2) + "\n",
+                            encoding="utf-8",
+                        )
+                    print(json.dumps(refusal_payload, sort_keys=True, indent=2))
+                    return refusal_code
             else:
                 opened = _open_existing_testnet_runtime(config)
             session = (
@@ -5840,6 +5962,7 @@ def main(
             )
             runtime = session.runtime if session is not None else opened
             operator_clock = _session_testnet_clock(session, clock)
+            dispatch_started = False
             try:
                 safety_evaluation_factory = None
                 diagnostic_readiness_factory = None
@@ -5908,6 +6031,7 @@ def main(
                             continued_plan=args.action == "restart",
                         )
                     runner = session_runner or run_testnet_active_session
+                    dispatch_started = True
                     payload = runner(
                         session,
                         adapter,
@@ -5916,7 +6040,8 @@ def main(
                         clock=operator_clock,
                         stop_command_applied=args.action == "stop",
                     )
-            except Exception:
+            except Exception as start_error:
+                stop_latched = False
                 if session is not None and args.action in {"start", "restart"}:
                     try:
                         TestnetApplicationControl(
@@ -5928,9 +6053,33 @@ def main(
                             operator_id=args.operator_id,
                             confirmed=True,
                         )
+                        stop_latched = True
                     except Exception:
                         pass
-                raise
+                refusal = _start_refusal_from(
+                    start_error,
+                    action=args.action,
+                    dispatch_started=dispatch_started,
+                )
+                if refusal is None:
+                    raise
+                refusal_payload = refusal.report()
+                refusal_payload["action"] = args.action
+                refusal_payload["stop_latched_after_refusal"] = stop_latched
+                refusal_payload["next_step"] = (
+                    "A refused START latches STOP for this run; review the reason, then "
+                    "create a new plan-preview run if the condition is legitimate to retry."
+                )
+                destination = getattr(args, "evidence_file", None)
+                if destination is not None:
+                    destination = destination.expanduser()
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_text(
+                        json.dumps(refusal_payload, sort_keys=True, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                print(json.dumps(refusal_payload, sort_keys=True, indent=2))
+                return 4
             finally:
                 if session is not None:
                     session.close()

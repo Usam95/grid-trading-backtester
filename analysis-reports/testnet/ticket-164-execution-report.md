@@ -561,3 +561,23 @@ Source revisions: `98dceec`, `ef24637` (bridge), `9641ae9` (START refusal detail
 **Milestones.** M2 PASS. M3 BLOCKED.
 
 **Recommended next action:** the preview-9 refusal is a market-dependent regime classification (`unconfirmed_classification`), not a code defect; the next authorized attempt should be one preview + same-minute START when the regime classifier confirms (check the economic-rejection file first, no limit changes). Also make START refusals clean CLI errors rather than tracebacks.
+
+
+## AE. Preview-to-START stabilization (offline) — 2026-12-10 — M2 PASS, M3 BLOCKED
+
+Base `5388a87`; no live preview, START or order action in this task.
+
+**Confirmed causes.**
+- **Preview 6 (real defect, fixed).** The completed 1m kline rolled over between preview (10:52:11) and START (10:53:39). The canonical plan used the *latest* admitted 1m kline as `DecisionCause.event_id`; the strategy intent id hashes that cause. Changed fields: `strategy_intent_id`/`managed_order_id`, `client_order_id`, wire parameters (via cause_id). Unchanged: epoch, rung price 1429.26, quantity 0.0104. START refused an economically identical plan. Fix: the preview-bound cause (kline source_event_key) is reused at START; a missing kline raises `MARKET_EVIDENCE_CHANGED`. Digest, expiry and exact term comparison are unchanged; no repricing.
+- **Preview 7 (missing diagnostic).** No kline rollover; BBO about 3.9 s old at a START refusal. The safety evaluation was not persisted, so the exact reason cannot be reconstructed. It is not shown to be a missing safety input.
+- **Preview 8 (missing diagnostic).** Startup safety refusal without surfaced reasons; BBO aging during REST reconciliation is a hypothesis only (`abc9458` already refreshes the BBO). Reasons are now reported per evidence with ages.
+- **Preview 9 (legitimate refusal).** `decide_adaptation` returned `unconfirmed_classification` (the last `confirmation_count` confirmations did not equal the derived state), so `quality_approved_past_only_evidence` failed. Not forced.
+- Unexplained: the Preview 6 summary `initial_buy_order_count` 2 vs one BUY in exact terms.
+
+**Changes.** `TestnetStartRefusal` with the structured reason codes (see docs/operations/binance-spot-testnet.md); CLI exit 4 with JSON report and `--evidence-file`; venue-rules id comparison at START; structured digest/expiry/safety/freshness/account refusals. A refusal still latches STOP. The 30 s bridge is documented as Testnet-only; the 2 s queue age, depth continuity and 5 s decision freshness are unchanged.
+
+**Tests.** `test_recorded_strategy_application_previews_starts_and_dispatches_first_canonical_order` (public `application_main` path, recorded inputs, controlled clocks) is parametrized: same_bar, completed_bar_rollover (plan-preserving rollover; fails with the old latest-kline behavior, verified by removing the fix), venue_rules_changed_after_rollover, digest_mismatch, expired_preview, bbo_aged_past_five_seconds, operator_stopped_before_start. Success cases traverse startup, classification, canonical economics, preview, START, durable admission and recorded adapter dispatch; refusals assert exit 4, reason code, evidence file and no adapter commands or order commands. Existing tests cover BBO refresh, frozen/STOP/restart, conflicting acknowledgement and partial-fill accounting (`test_stop_during_placement_dispatch_cancels_the_late_acknowledgement`, `test_authenticated_active_fill_refreshes_rest_and_only_full_fill_resolves_consequence`, `test_testnet_restart_*`, `test_testnet_startup_replaces_bbo_that_aged_during_reconciliation`). Command: `pytest gridlab/tests/test_ticket164_testnet_application.py gridlab/tests/test_ticket164_testnet_runtime.py gridlab/tests/test_ticket164_testnet_public_market.py gridlab/tests/test_ticket164_testnet_transport.py` — all passed. One earlier combined run saw a transient runtime-test failure (BBO currency) that did not recur in two isolated reruns or the final combined run; treat it as a possible wall-clock-sensitive test.
+
+**Gaps/risks.** The epoch/regime is the persisted preview input and is not re-derived at START (genuine plan changes are caught by term comparison only). A same-session BBO aging test hits the account-snapshot staleness check first. Unconfirmed-classification and FROZEN refusals are covered by existing tests, not a new application-level case. The Preview 7/8 causes remain unproven.
+
+**Recommendation.** One new bounded M3 attempt is technically justified, with explicit user authorization: a single new-DB preview then START within 120 s; check for an economic-rejection file first; no limit changes.

@@ -647,6 +647,52 @@ def _exact_decimal_from_payload(value: object, *, field_name: str) -> ExactDecim
     return ExactDecimal.from_payload(dict(value))
 
 
+class TestnetStartRefusal(ValueError):
+    """Fail-closed refusal of a Testnet START with a stable, secret-free reason code."""
+
+    __test__ = False
+
+    REASON_CODES = frozenset(
+        {
+            "PREVIEW_DIGEST_MISMATCH",
+            "PREVIEW_EXPIRED",
+            "PLAN_TERMS_CHANGED",
+            "VENUE_RULES_CHANGED",
+            "MARKET_EVIDENCE_CHANGED",
+            "MARKET_EVIDENCE_STALE",
+            "ACCOUNT_STATE_CHANGED",
+            "SAFETY_POSTURE_REFUSED",
+            "CLOCK_OR_FRESHNESS_FAILURE",
+            "RUNTIME_NOT_STARTABLE",
+            "CLASSIFICATION_UNCONFIRMED",
+            "START_PRECONDITION_FAILED",
+        }
+    )
+
+    def __init__(
+        self,
+        reason_code: str,
+        message: str,
+        *,
+        details: Mapping[str, object] | None = None,
+    ) -> None:
+        if reason_code not in self.REASON_CODES:
+            raise ValueError("unsupported Testnet START refusal reason code")
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.details = dict(details or {})
+
+    def report(self) -> dict[str, object]:
+        return {
+            "schema_version": "testnet-start-refusal/v1",
+            "status": "REFUSED",
+            "reason_code": self.reason_code,
+            "message": str(self),
+            "details": self.details,
+            "order_actions": "none",
+            "credentials_included": False,
+        }
+
 @dataclass(frozen=True, slots=True)
 class TestnetPlanOrderTerms:
     """Secret-free exact order terms shown in a Testnet plan preview."""
@@ -2935,6 +2981,7 @@ def _utc_from_ms(milliseconds: int) -> datetime:
 # Re-exported for callers that assemble their own reconciliation facts.
 __all__ = [
     "BinanceTestnetAdapter",
+    "TestnetStartRefusal",
     "BinanceTestnetCredential",
     "TestnetAccountMarker",
     "TestnetAdmissionError",

@@ -183,3 +183,9 @@ At `54162b4`, startup-incident diagnostics now reach a redacted artifact (applic
 ## Previews 6-9 and 30 s Testnet bridge profile - 2026-12-10 - M3 BLOCKED
 
 Bridge fix (30 s Testnet deadline) live-validated by preview 6 (economic PASS, margin +0.19784 USDT, reservation 49.6745). Subsequent START attempts refused before dispatch (minute-boundary terms change; safety refusal; startup safety; then market regime unconfirmed_classification). Refusal details and a BBO refresh before the startup decision were added (9641ae9, abc9458). No order action occurred; no accepted canonical order yet. M2 PASS; M3 BLOCKED. See analysis-reports/testnet/ticket-164-execution-report.md section AD.
+
+
+## Preview-to-START stabilization - 2026-12-10 - M3 BLOCKED
+
+Offline: preview-bound cause fix for the preview 6 mismatch, structured START refusals (exit 4), and application-level scenario matrix. No live action. See execution report section AE. Next M3 attempt requires user authorization.
+

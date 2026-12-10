@@ -2172,20 +2172,20 @@ def test_failed_start_confirmation_never_admits_or_dispatches_initial_orders(
     )
     adapter_calls = []
 
-    with pytest.raises(RuntimeError, match="confirmation did not apply"):
-        application_main(
-            [
-                "start",
-                "--confirm-start",
-                "--confirm-plan-digest",
-                preview.preview_digest,
-            ],
-            runtime_factory=lambda _config: session,
-            adapter_factory=lambda *_args, **_kwargs: adapter_calls.append(True),
-            clock=lambda: _NOW,
-            environ={"GRIDLAB_TESTNET_DATABASE": str(config.database_path)},
-        )
+    exit_code = application_main(
+        [
+            "start",
+            "--confirm-start",
+            "--confirm-plan-digest",
+            preview.preview_digest,
+        ],
+        runtime_factory=lambda _config: session,
+        adapter_factory=lambda *_args, **_kwargs: adapter_calls.append(True),
+        clock=lambda: _NOW,
+        environ={"GRIDLAB_TESTNET_DATABASE": str(config.database_path)},
+    )
 
+    assert exit_code == 4
     assert runtime.admission_calls == 0
     assert runtime.transport_calls == 0
     assert adapter_calls == []
@@ -3994,10 +3994,23 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
     assert session.fee_reserve_best_bid_events == (current_fee,)
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "same_bar",
+        "completed_bar_rollover",
+        "venue_rules_changed_after_rollover",
+        "digest_mismatch",
+        "expired_preview",
+        "bbo_aged_past_five_seconds",
+        "operator_stopped_before_start",
+    ],
+)
 def test_recorded_strategy_application_previews_starts_and_dispatches_first_canonical_order(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
 ) -> None:
     from dataclasses import replace
 
@@ -4016,7 +4029,9 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     from gridlab.runtime.testnet_private_api import TestnetRestEvidence
     from gridlab.runtime.testnet_application import TestnetApplicationStartupSession
 
-    app_start = DomainTime(datetime.now(timezone.utc))
+    # Pin the wall clock to :20 of a minute so a completed 1m bar can roll over
+    # deterministically between preview and START.
+    app_start = DomainTime(datetime.now(timezone.utc).replace(second=20, microsecond=0))
     app_clock = [app_start.value]
 
     import gridlab.runtime.isolated as isolated_runtime
@@ -4043,6 +4058,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                 "USDT": {"free": Decimal("1000"), "locked": Decimal("0")},
             }
             self.next_order_id = 7010
+            self.tick_size = "0.01"
             self.reconciled_order_counts: list[int] = []
             self.venue_order_ids_by_client_id: dict[str, str] = {}
 
@@ -4107,7 +4123,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                             "permissions": ["SPOT"],
                             "orderTypes": ["LIMIT_MAKER"],
                             "filters": [
-                                {"filterType": "PRICE_FILTER", "minPrice": "0.01", "maxPrice": "1000000", "tickSize": "0.01"},
+                                {"filterType": "PRICE_FILTER", "minPrice": "0.01", "maxPrice": "1000000", "tickSize": self.tick_size},
                                 {"filterType": "LOT_SIZE", "minQty": "0.00001", "maxQty": "1000", "stepSize": "0.00001"},
                                 {"filterType": "MIN_NOTIONAL", "minNotional": "5"},
                                 {"filterType": "MAX_NUM_ORDERS", "maxNumOrders": 100},
@@ -4220,7 +4236,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         ended_at=None,
     )
 
-    def bbo(update_id: int, received_at: DomainTime):
+    def bbo(update_id: int, received_at: DomainTime, generation_identity: str | None = None):
         return normalize_binance_public_message(
             json.dumps(
                 {
@@ -4238,7 +4254,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             ),
             config=market_config,
             received_time=received_at,
-            generation_identity=generation.source_identity,
+            generation_identity=generation_identity or generation.source_identity,
         )
 
     stale_bbo = bbo(98, DomainTime(app_start.value - timedelta(seconds=6)))
@@ -4307,13 +4323,13 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         finally:
             _restore_frame_buffer(connector)
 
-    for scenario, kind in (("stale", "STALE_MARKET_EVENT"), ("timeout", "DEPTH_BRIDGE_TIMEOUT")):
-        bridge_records = failing_bridge_records(scenario)
+    for bridge_scenario, kind in (("stale", "STALE_MARKET_EVENT"), ("timeout", "DEPTH_BRIDGE_TIMEOUT")):
+        bridge_records = failing_bridge_records(bridge_scenario)
         generation_started = next(
             record for record in bridge_records if isinstance(record, BinanceGenerationStarted)
         )
         assert generation_started.generation.source_name == "binance-testnet-public"
-        artifact = tmp_path / f"bridge-{scenario}.json"
+        artifact = tmp_path / f"bridge-{bridge_scenario}.json"
 
         def failing_run(supplied_config, _records=bridge_records):
             return start_new_testnet_application(
@@ -4332,7 +4348,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             clock=clock,
             environ={
                 "GRIDLAB_TESTNET_MODE": "strategy",
-                "GRIDLAB_TESTNET_DATABASE": str(tmp_path / f"bridge-{scenario}.sqlite3"),
+                "GRIDLAB_TESTNET_DATABASE": str(tmp_path / f"bridge-{bridge_scenario}.sqlite3"),
                 "GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT": "25",
                 "GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION": "0.001",
                 "GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT": "6.5",
@@ -4353,7 +4369,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         assert fields["frames_buffered_at_snapshot_return"].isdigit()
         assert evidence["reader_received_frames_during_snapshot"] is True
         assert "frame_residence_ms_max" in fields or "queue_age_ms" in fields
-        if scenario == "stale":
+        if bridge_scenario == "stale":
             assert fields["frame_first_update_id"] == "101"
             assert fields["frame_final_update_id"] == "101"
             assert float(fields["queue_age_ms"]) > 2000
@@ -4390,6 +4406,9 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         "GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT": "25",
         "GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION": "0.001",
         "GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT": "6.5",
+        "GRIDLAB_TESTNET_API_KEY": "recorded-strategy-key",
+        "GRIDLAB_TESTNET_API_SECRET": "recorded-strategy-secret",
+        "GRIDLAB_TESTNET_CREDENTIAL_VERSION": "recorded-strategy-testnet-v1",
     }
     assert application_main(
         ["plan-preview"],
@@ -4477,7 +4496,39 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
 
     adapter = _AcknowledgingAdapter()
 
+    original_open = testnet_application._open_existing_testnet_application_session
+    session_clock = lambda: DomainTime(app_clock[0])  # noqa: E731
+    reopened_pumps: list[_Pump] = []
+
     def open_existing(_config, *, clock=None):
+        if scenario in {"completed_bar_rollover", "venue_rules_changed_after_rollover"}:
+            # Production reopen path: fresh Kline REST window, new generation, and
+            # a stale queued BBO that must be skipped in favour of the current one.
+            replacement = replace(
+                generation,
+                source_identity=content_identity("recorded-strategy-market-generation", 2),
+                started_at=session_clock(),
+            )
+            pump = _Pump(
+                [
+                    BinanceGenerationStarted(replacement),
+                    bbo(
+                        120,
+                        DomainTime(session_clock().value - timedelta(seconds=6)),
+                        replacement.source_identity,
+                    ),
+                    bbo(121, session_clock(), replacement.source_identity),
+                ]
+            )
+            reopened_pumps.append(pump)
+            return original_open(
+                _config,
+                clock=session_clock,
+                monotonic=lambda: 0.0,
+                rest_api_factory=rest_api_factory,
+                public_record_pump_factory=lambda _config: pump,
+                private_stream_client_factory=lambda _credential: _PrivateClient(),
+            )
         return replace(
             startup_session,
             market_pump=_Resource(),
@@ -4522,6 +4573,9 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         initial = next(
             state for state in initial_states
         )
+        observed_causes.extend(
+            state.intent.exact_order_intent.cause_id for state in initial_states
+        )
         assert initial.intent.exact_order_intent is not None
         dispatched_count = testnet_application._dispatch_testnet_outbox_until_idle(
             session,
@@ -4551,24 +4605,103 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         ]
         return {"lifecycle_action": "start", "started": True}
 
+    preview_cause = (
+        f"binance-spot:{config.symbol}:kline:1m:{first_open_ms + 119 * 60_000}"
+    )
+    observed_causes: list[str] = []
+    rolled_bars: list[int] = []
+    inner_runner = session_runner
+
+    def recording_runner(session, supplied_adapter, **kwargs):
+        rolled_bars.append(session.latest_closed_klines[-1].closed_kline.open_time_ms)
+        return inner_runner(session, supplied_adapter, **kwargs)
+
+    confirmed_digest = preview.preview_digest
+    monkeypatch.setenv("GRIDLAB_TESTNET_API_KEY", "recorded-strategy-key")
+    monkeypatch.setenv("GRIDLAB_TESTNET_API_SECRET", "recorded-strategy-secret")
+    monkeypatch.setenv("GRIDLAB_TESTNET_CREDENTIAL_VERSION", "recorded-strategy-testnet-v1")
+    if scenario in {"completed_bar_rollover", "venue_rules_changed_after_rollover"}:
+        app_clock[0] += timedelta(seconds=45)
+        if scenario == "venue_rules_changed_after_rollover":
+            api.tick_size = "0.1"
+    elif scenario == "expired_preview":
+        app_clock[0] += timedelta(seconds=121)
+    elif scenario == "bbo_aged_past_five_seconds":
+        app_clock[0] += timedelta(seconds=6)
+    elif scenario == "digest_mismatch":
+        confirmed_digest = "sha256:" + "0" * 64
+    elif scenario == "operator_stopped_before_start":
+        testnet_application.TestnetApplicationControl(
+            config=config,
+            clock=session_clock,
+        ).invoke(
+            startup_session.runtime,
+            action="stop",
+            operator_id="recorded-strategy-operator",
+            confirmed=True,
+        )
+
+    evidence_file = tmp_path / "start-refusal.json"
     result = application_main(
         [
             "start",
             "--confirm-start",
             "--confirm-plan-digest",
-            preview.preview_digest,
+            confirmed_digest,
             "--operator-id",
             "recorded-strategy-operator",
+            "--evidence-file",
+            str(evidence_file),
         ],
         adapter_factory=lambda *_args, **_kwargs: adapter,
-        session_runner=session_runner,
-        clock=clock,
+        session_runner=recording_runner,
+        clock=session_clock,
         environ=env,
     )
     start_report = json.loads(capsys.readouterr().out)
-    assert result == 0
+    if scenario not in {"same_bar", "completed_bar_rollover"}:
+        expected_codes = {
+            "venue_rules_changed_after_rollover": {"VENUE_RULES_CHANGED"},
+            "digest_mismatch": {"PREVIEW_DIGEST_MISMATCH"},
+            "expired_preview": {"PREVIEW_EXPIRED"},
+            "bbo_aged_past_five_seconds": {
+                "MARKET_EVIDENCE_STALE",
+                "SAFETY_POSTURE_REFUSED",
+                "ACCOUNT_STATE_CHANGED",
+            },
+            "operator_stopped_before_start": {"RUNTIME_NOT_STARTABLE"},
+        }[scenario]
+        assert result == 4, start_report
+        assert start_report["schema_version"] == "testnet-start-refusal/v1"
+        assert start_report["status"] == "REFUSED"
+        assert start_report["reason_code"] in expected_codes, start_report
+        assert start_report["order_actions"] == "none"
+        assert json.loads(evidence_file.read_text(encoding="utf-8")) == start_report
+        # No refusal may place, queue, or dispatch an order.
+        assert adapter.commands == []
+        assert not any(
+            state.intent.command_kind.value in {"BOOTSTRAP_BUY", "PLACE_RUNG_ORDER"}
+            for state in startup_session.runtime.projection().command_states
+        )
+        return
+    assert result == 0, start_report
     assert start_report["lifecycle_action"] == "start"
+    # START re-derives the reviewed terms from the preview-bound Kline, even when
+    # a newer 1m bar completed between preview and START.
+    assert set(observed_causes) == {preview_cause}
+    expected_bar = first_open_ms + (
+        120 if scenario == "completed_bar_rollover" else 119
+    ) * 60_000
+    assert rolled_bars == [expected_bar]
+    if scenario == "completed_bar_rollover":
+        assert [item.received_time for item in reopened_pumps[0].consumed[1:]] == [
+            DomainTime(app_clock[0] - timedelta(seconds=6)),
+            DomainTime(app_clock[0]),
+        ]
     assert len(adapter.commands) == len(preview.order_intents)
+    assert [managed_client_order_id(command) for command in adapter.commands] == [
+        intent.client_order_id for intent in preview.order_intents
+    ]
     assert api.reconciled_order_counts[-len(adapter.commands):] == list(
         range(1, len(adapter.commands) + 1)
     )
