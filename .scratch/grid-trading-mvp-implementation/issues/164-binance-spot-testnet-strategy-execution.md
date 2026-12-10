@@ -194,3 +194,8 @@ Offline: preview-bound cause fix for the preview 6 mismatch, structured START re
 ## M3 live preflight - 2026-12-10 - PASS (offline)
 
 START now revalidates classification/eligibility (STRATEGY_ELIGIBILITY_CHANGED); initial_buy_order_count explained (planned rungs, paired-rung skip); flaky BBO fixture made deterministic; FROZEN and strategy-change app-level tests. No live action. See report section AF.
+
+
+## M3 attempt 10 - 2026-12-10 - BLOCKED (no order action)
+
+First-run preview refused SAFETY_POSTURE_REFUSED (strategy_input_missing_or_stale, strategy input age ~15.8 s) / startup mark-refresh error; START not reached; no orders. See report section AG.

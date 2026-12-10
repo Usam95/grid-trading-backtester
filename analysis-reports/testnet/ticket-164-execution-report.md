@@ -598,3 +598,16 @@ Base `67c3da5`; no live preview, START or order action.
 **Remaining risks.** Grid/epoch terms are not re-derived at START (a genuine economic change is caught by term comparison only). A refusal latches STOP and needs a new DB/preview. Preview 7/8 causes remain unproven. Fixture/recorded evidence only; not live evidence.
 
 **Procedure (needs explicit user authorization; live budget otherwise spent).** (1) New database; set the three Testnet credential env vars; no limit changes. (2) Run one `plan-preview`; check for an economic-rejection file first (exit 2 = stop). (3) Within 120 s run `start --confirm-start --confirm-plan-digest <digest> --operator-id <id> --evidence-file <path>`; exit 4 = structured refusal, no orders. (4) Bounded session per configured limits; STOP afterwards and reconcile.
+
+## AG. M3 attempt 10 (live Testnet, read-only only) — 2026-12-10 — M3 BLOCKED, no order action
+
+Source `feefbd2`. Config verified (ETHUSDT strategy, grid 15, allocation 50, fee headroom 5, order 25, open 4, intents 8, managed capital 100, 300 s limits); new databases only; previous evidence preserved.
+
+**Outcome: no valid preview was produced; START was never reached; no order, acknowledgement, fill or commission occurred.** No STOP/reconciliation obligation exists (no placement intents, 0 open orders; `status` showed placement_intents 0, open orders 0).
+
+- `attempt10.sqlite3` first-run `plan-preview`: uncaught `RuntimeError: Testnet account snapshot expired before all current BBO marks were available` (startup traceback, exit 1; `_refresh_testnet_startup_market_marks`). A follow-on `plan-preview --refresh` on that DB exited 4 `SAFETY_POSTURE_REFUSED` (`strategy_input_missing_or_stale`).
+- `attempt10b.sqlite3` (one fresh-DB retry of the read-only preview): exit 4 `SAFETY_POSTURE_REFUSED`, posture REDUCE_ONLY, `strategy_input_missing_or_stale`; evidence ages: STRATEGY_INPUT 15.797 s, CLOCK 16.172 s, VALUATION 3.282 s, PRIVATE_STREAM 1.954 s, CONTROL_PATH 0 s (all HEALTHY).
+
+**Diagnosis (not proven).** The first-run preview takes ~15 s of REST startup/reconciliation after the strategy input (last completed kline) is stamped, so the 5 s strategy-input freshness gate fails at the safety evaluation. This is a fail-closed latency issue in the preview sequencing, not a market regime refusal; `STRATEGY_INPUT` is refreshed once at seed time and not again before the formal safety evaluation. Also the 5 s account/BBO mark refresh can race with startup (first failure). No policy was relaxed.
+
+**Remaining limits.** Canonical Testnet order integration for strategy mode is still unobserved; no grid cycle observed. Fix needed before another attempt (needs separate authorization): refresh strategy-input/clock evidence immediately before the formal safety evaluation and make the mark-refresh failure a structured refusal. Evidence: `.studio/testnet/m3-eth-15-50-20261210-attempt10*.{sqlite3,out.txt,json}`.
