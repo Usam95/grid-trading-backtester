@@ -3782,6 +3782,11 @@ def _admit_testnet_private_frame(
     return True
 
 
+def _backpressure_seconds(backpressure: object, name: str) -> float | None:
+    value = getattr(backpressure, name, None)
+    return value.total_seconds() if value is not None else None
+
+
 def _refresh_testnet_active_account_overlap(
     session: TestnetApplicationStartupSession,
     *,
@@ -3794,7 +3799,10 @@ def _refresh_testnet_active_account_overlap(
         TestnetOrderUpdate,
     )
     from gridlab.runtime.testnet import testnet_account_marker_from_rest_snapshot
-    from gridlab.runtime.testnet_reconciliation import collect_rest_overlap_evidence
+    from gridlab.runtime.testnet_reconciliation import (
+        collect_rest_overlap_evidence,
+        split_prerun_unowned_executions,
+    )
 
     context = session.runtime.testnet_context
     overlap = collect_rest_overlap_evidence(
@@ -3821,9 +3829,17 @@ def _refresh_testnet_active_account_overlap(
         ):
             raise RuntimeError("active Testnet fill reconciliation returned invalid REST evidence")
 
+    # Account history before this run's origin snapshot is not strategy-owned
+    # and is not a live delivery; every other execution is admitted for
+    # ownership, deduplication and accounting.
+    admissible_executions, _prerun_history = split_prerun_unowned_executions(
+        overlap.executions,
+        origin_update_time_ms=context.origin_account_marker.update_time_ms,
+        bound_venue_order_ids=session.runtime.testnet_bound_venue_order_ids,
+    )
     observations = (
         *overlap.open_orders,
-        *overlap.executions,
+        *admissible_executions,
         overlap.account_state,
     )
     observations = tuple(
@@ -3857,7 +3873,17 @@ def _refresh_testnet_active_account_overlap(
         else:
             raise RuntimeError("active Testnet REST overlap contained an untyped observation")
         if not getattr(receipt, "admitted", False) and not getattr(receipt, "duplicate", False):
-            raise RuntimeError("active Testnet REST overlap observation was rejected")
+            backpressure = getattr(receipt, "backpressure", None)
+            raise RuntimeError(
+                "active Testnet REST overlap observation was rejected: "
+                f"kind={type(observation).__name__} "
+                f"channel={getattr(observation, 'source_channel', None)} "
+                f"consequence={getattr(getattr(backpressure, 'consequence', None), 'value', None)} "
+                f"freshness_s={_backpressure_seconds(backpressure, 'freshness')} "
+                f"oldest_age_s={_backpressure_seconds(backpressure, 'oldest_age')} "
+                f"persistence_latency_s={_backpressure_seconds(backpressure, 'persistence_latency')} "
+                f"pending_items={getattr(backpressure, 'pending_items', None)}"
+            )
         _process_testnet_runtime_until_idle(session.runtime, clock=clock)
 
     marker = testnet_account_marker_from_rest_snapshot(
@@ -4972,7 +4998,10 @@ def reopen_testnet_application(
         decode_testnet_order_response,
         testnet_account_marker_from_rest_snapshot,
     )
-    from gridlab.runtime.testnet_reconciliation import collect_rest_overlap_evidence
+    from gridlab.runtime.testnet_reconciliation import (
+        collect_rest_overlap_evidence,
+        split_prerun_unowned_executions,
+    )
 
     runtime_class = runtime_api or SQLiteModeIsolatedRuntime
     if type(credential) is not BinanceTestnetCredential or credential.environment != "testnet":
@@ -5087,7 +5116,16 @@ def reopen_testnet_application(
         open_order_updates,
     )
     recovery_observations.extend(rest_overlap.open_orders)
-    recovery_observations.extend(rest_overlap.executions)
+    managed_trade_executions, _prerun_history = split_prerun_unowned_executions(
+        rest_overlap.executions,
+        origin_update_time_ms=context.origin_account_marker.update_time_ms,
+        bound_venue_order_ids={
+            str(target.venue_order_id)
+            for target in targets
+            if target.venue_order_id is not None
+        },
+    )
+    recovery_observations.extend(managed_trade_executions)
     recovery_observations.append(rest_overlap.account_state)
     recovery_observations.sort(
         key=lambda item: (

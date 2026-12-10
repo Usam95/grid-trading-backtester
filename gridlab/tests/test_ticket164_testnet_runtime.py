@@ -771,6 +771,86 @@ def test_ticket164_fresh_account_snapshot_uses_receipt_time_for_ingress_freshnes
     assert receipt.backpressure.freshness == timedelta(0)
 
 
+def test_ticket164_prerun_split_keeps_owned_and_post_origin_trades_admissible() -> None:
+    from gridlab.runtime.testnet_reconciliation import split_prerun_unowned_executions
+
+    seed = _seed(DomainTime(datetime.now(timezone.utc)))
+    origin = datetime.now(timezone.utc).replace(microsecond=0)
+    origin_ms = int(origin.timestamp() * 1000)
+
+    def trade(trade_id: int, order_id: str, at: datetime):
+        return _new_execution(
+            seed=seed,
+            generation_id="g",
+            trade_id=trade_id,
+            client_order_id=None,
+            base_quantity=exact("0.01"),
+            quote_quantity=exact("1"),
+            price=exact("100", "price"),
+            commission_quantity=exact("0"),
+            commission_asset=None,
+            event_time=DomainTime(at),
+            channel="binance-testnet-rest-myTrades",
+            venue_order_id=order_id,
+        )
+
+    old_unowned = trade(1, "900", origin - timedelta(hours=16))
+    old_owned = trade(2, "101", origin - timedelta(hours=16))
+    post_origin_unowned = trade(3, "901", origin + timedelta(milliseconds=1))
+    recent_owned = trade(4, "101", origin + timedelta(seconds=5))
+    admitted, prerun = split_prerun_unowned_executions(
+        (old_unowned, old_owned, post_origin_unowned, recent_owned),
+        origin_update_time_ms=origin_ms,
+        bound_venue_order_ids={"101"},
+    )
+    assert prerun == (old_unowned,)
+    assert admitted == (old_owned, post_origin_unowned, recent_owned)
+    assert old_unowned.exchange_transaction_time == DomainTime(origin - timedelta(hours=16))
+
+
+def test_ticket164_rest_recovered_old_execution_is_admissible_but_ws_old_is_frozen(
+    tmp_path,
+) -> None:
+    runtime, seed, context, _generation, _safety, _placed, _adapter, _previewed_at = (
+        _started_testnet_strategy_runtime(
+            tmp_path,
+            case="rest-recovered-old-execution",
+            dispatch=False,
+        )
+    )
+    now = datetime.now(timezone.utc) + timedelta(seconds=1)
+    old = DomainTime(now - timedelta(hours=16))
+
+    def old_trade(trade_id: int, channel: str):
+        item = _new_execution(
+            seed=seed,
+            generation_id=context.generation_id,
+            account_scope_id=context.account_scope_id,
+            trade_id=trade_id,
+            client_order_id=None,
+            base_quantity=exact("0.01"),
+            quote_quantity=exact("1"),
+            price=exact("100", "price"),
+            commission_quantity=exact("0"),
+            commission_asset=None,
+            event_time=old,
+            channel=channel,
+        )
+        return replace(item, received_time=DomainTime(now))
+
+    rest = old_trade(7001, "binance-testnet-rest-myTrades")
+    receipt = runtime.admit_testnet_observation(execution=rest, admitted_at=rest.received_time)
+    assert receipt.admitted, receipt.backpressure
+    assert receipt.backpressure.freshness == timedelta(0)
+
+    live = old_trade(7002, "user-data-stream")
+    live_receipt = runtime.admit_testnet_observation(
+        execution=live, admitted_at=live.received_time
+    )
+    assert not live_receipt.admitted and not live_receipt.duplicate
+    assert live_receipt.backpressure.consequence.name == "FREEZE_RUNTIME"
+
+
 def test_ticket164_account_reconciliation_preserves_unallocated_base_and_quote_holdings(
     tmp_path,
 ) -> None:

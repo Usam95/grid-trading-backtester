@@ -399,6 +399,35 @@ def _decode_trade_page(
     return merge_testnet_executions(decoded)
 
 
+def split_prerun_unowned_executions(
+    executions: Iterable[TestnetExecution],
+    *,
+    origin_update_time_ms: int,
+    bound_venue_order_ids: Iterable[str],
+) -> tuple[tuple[TestnetExecution, ...], tuple[TestnetExecution, ...]]:
+    """Separate account history that predates the run from facts needing accounting.
+
+    A trade is pre-run history only when no durable managed-order binding owns
+    its venue order and its exchange time is not after the account update time
+    captured at the run's origin snapshot. Every other trade, including an
+    unbound trade after that origin, stays in the first group so ownership
+    ambiguity still fails closed at admission. Original timestamps are kept.
+    """
+
+    if type(origin_update_time_ms) is not int or origin_update_time_ms < 0:
+        raise ValueError("origin account update time must be a non-negative integer")
+    bound = frozenset(bound_venue_order_ids)
+    admitted: list[TestnetExecution] = []
+    prerun: list[TestnetExecution] = []
+    for execution in executions:
+        transaction_ms = int(execution.exchange_transaction_time.value.timestamp() * 1000)
+        if execution.venue_order_id not in bound and transaction_ms <= origin_update_time_ms:
+            prerun.append(execution)
+        else:
+            admitted.append(execution)
+    return tuple(admitted), tuple(prerun)
+
+
 def _as_mapping(value: object, context: str) -> Mapping[str, object]:
     if not isinstance(value, Mapping):
         raise ValueError(f"Binance {context} response must be a JSON object")
@@ -450,5 +479,6 @@ __all__ = [
     "execution_coverage",
     "merge_testnet_executions",
     "resolve_ambiguous_submission",
+    "split_prerun_unowned_executions",
     "testnet_trade_identity",
 ]

@@ -2925,6 +2925,7 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
         def load_testnet_seed_snapshot(cls, _path):
             return SimpleNamespace(
                 context=SimpleNamespace(
+                    origin_account_marker=SimpleNamespace(update_time_ms=0),
                     account_scope_id=scope_id,
                     generation_id=generation_id,
                 ),
@@ -3754,7 +3755,9 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_resolves_co
     safety_evaluation = object()
 
     class _Runtime:
+        testnet_bound_venue_order_ids = frozenset()
         testnet_context = SimpleNamespace(
+            origin_account_marker=SimpleNamespace(update_time_ms=0),
             account_scope_id=scope_id,
             generation_id=generation_id,
         )
@@ -4057,7 +4060,28 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
 
         def my_trades(self, *, symbol: str, order_id=None, from_id=None, limit=1000):
             assert symbol == "BTCUSDT"
-            return self.evidence("/api/v3/myTrades", [])
+            # Recorded pre-run account history: an old trade of an unrelated order.
+            history = [
+                {
+                    "symbol": "BTCUSDT",
+                    "id": 41,
+                    "orderId": 9001,
+                    "orderListId": -1,
+                    "price": "99.00000000",
+                    "qty": "0.01000000",
+                    "quoteQty": "0.99000000",
+                    "commission": "0.00000100",
+                    "commissionAsset": "BTC",
+                    "time": int((app_start.value - timedelta(hours=16)).timestamp() * 1000),
+                    "isBuyer": True,
+                    "isMaker": True,
+                    "isBestMatch": True,
+                }
+            ]
+            return self.evidence(
+                "/api/v3/myTrades",
+                [row for row in history if from_id is None or row["id"] >= from_id],
+            )
 
         def account(self):
             nonlocal account_calls

@@ -12734,6 +12734,15 @@ class SQLiteModeIsolatedRuntime:
         return int(row[0])
 
     @property
+    def testnet_bound_venue_order_ids(self) -> frozenset[str]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT venue_order_id FROM runtime_testnet_order_bindings "
+                "WHERE venue_order_id IS NOT NULL"
+            ).fetchall()
+        return frozenset(str(row[0]) for row in rows)
+
+    @property
     def latest_testnet_account_marker(self) -> Any:
         """Return the last clean authenticated marker, or the immutable origin marker."""
         from gridlab.runtime.testnet import TestnetAccountMarker
@@ -15205,6 +15214,16 @@ class SQLiteModeIsolatedRuntime:
             # whether the observation is fresh; retain exchange time on the
             # authenticated state for provenance and reconciliation.
             candidate_freshness_time = item.testnet_account_state.received_time
+        elif (
+            item.kind is IngressItemKind.TESTNET_AUTHENTICATED_OBSERVATION
+            and item.testnet_execution is not None
+            and item.testnet_order_update is None
+            and item.testnet_execution.source_channel.startswith("binance-testnet-rest-")
+        ):
+            # REST recovery discovers executions that happened earlier. Their
+            # live-delivery freshness is the local receipt time; the original
+            # exchange time stays on the execution and its identity.
+            candidate_freshness_time = item.testnet_execution.received_time
         item_json = _json(_encode_ingress_item(item))
         owns_connection = _connection is None
         connection = _connection if _connection is not None else self._connect()
