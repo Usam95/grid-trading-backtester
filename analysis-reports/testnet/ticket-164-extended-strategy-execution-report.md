@@ -100,3 +100,49 @@ The recovery proof is `.affected-journal-recovered.json`, SHA-256
 The repaired journal SHA-256 was
 `2e20f7f4f3fe991927a288c6b5b8da2e4b9a3f32a1fe35d641128a64ee70a1f2`
 after verification. This recovery made no exchange write or history rewrite.
+
+## One fresh external M3 attempt after identity recovery
+
+**M3 remains unqualified.** The one authorized attempt ran from clean source
+`2cfaa6cb007e2cb4c97d755774a930fdd5e96ed8` with the same ETHUSDT strategy
+limits. The fresh preview passed economics and approved one maker BUY of
+0.01050000 ETH at 1,427.29000000 USDT for 14.986545 USDT. The preview clock
+was placement-ready at a 21.5 ms corrected residual and 462 ms combined
+uncertainty. The application confirmed the exact preview digest.
+
+The durable quote used by the START process was recorded at 22:35:41.422 CET.
+The operator START transition applied at 22:35:46.453 CET. The quote was
+already 5.031 seconds old at that boundary, 31 ms over the unchanged
+five-second limit. The subsequent safety evaluation refused
+`active_bbo_generation, active_bbo_bid, active_bbo_observed_at` because the
+durable accounting snapshot withheld the stale mark. The first STOP interlock
+latched at 22:35:46.719 CET, 0.266 seconds after START applied. The durable
+budget and outbox show zero placement intents, transmissions, bindings,
+reservations and executions. The restart checkpoint was never reached.
+
+The original STOP command reached authenticated recovery but exited when the
+CLI required plan authorization even though admission had failed. The revised
+STOP path can complete authenticated account reconciliation without creating
+an adapter when the checked journal has no plan authorization, order command,
+or unresolved state. Using that path on the same refused run, final STOP
+reported account reconciliation ready, zero managed open orders, zero
+unresolved bindings or commands, and zero order actions.
+
+The admission correction checks readiness again after durable operator
+confirmation and before setting the final decision timestamp. If recent
+startup work consumed the remaining time on the quote, account or strategy
+sample, it re-observes evidence through the existing startup pipeline and
+original deadline. It retains the five-second quote limit and exact
+preview-bound order terms. A stale quote at the final safety boundary now
+reports the evidence age, limit and observation identity. The timing
+correction has recorded verification. This attempt supplied no fresh external
+accepted order or restart evidence, so the one-hour phase remains gated.
+
+The new run artifacts use the stem
+`m3-eth-15-150-20261210-external-identity-recovery`. Its preview JSON
+SHA-256 is `19c45f9bbfe59d491dad420493a16a3be6f97e300b6a7a60a6098f57dfdc43f7`.
+The original refused journal is retained as a read-only
+`.before-final-stop.sqlite3`, SHA-256
+`712ce69a13050abf84c0d8b8b22d2afbac082618a1d7cc3b595ea28c3ba1a646`.
+The standard `.stop-reconciled.json` report SHA-256 is
+`6e418c0b7ea99b4641e3d517c587e553f12de7d44c0db9ec6ca5d36898365fdb`.

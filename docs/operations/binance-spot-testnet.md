@@ -309,6 +309,13 @@ durable. A checkpoint leaves the original active deadline and working managed
 orders in place. Reopen using explicit `restart` with the saved digest or use
 standard confirmed STOP if continuation fails.
 
+After durable operator confirmation, the application checks for evidence
+likely to expire before final admission and can re-observe it inside the same
+startup deadline. The final accounting and strategy checks still require the
+same reviewed plan and a quote no more than five seconds old. If START
+latches STOP before any plan or placement admission, confirmed STOP can
+complete read-only authenticated account reconciliation without an adapter.
+
 Strategy STOP latches the exposure interlock first, queues cancellations only
 for registry-bound managed strategy orders, then performs authenticated REST
 order/trade/account reconciliation. It retains any resulting base holdings.

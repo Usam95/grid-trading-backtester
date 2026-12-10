@@ -790,6 +790,7 @@ class TestnetApplicationStartupSession:
     clock_discipline: ClockCalibration | None = field(default=None, repr=False)
     diagnostic_quote_evidence: object | None = field(default=None, repr=False)
     economic_diagnostic: object | None = field(default=None, repr=False)
+    refresh_strategy_readiness: Callable[[], None] | None = field(default=None, repr=False)
 
     def current_safety_evaluation(self, *, control_path_observed_at: DomainTime) -> object:
         """Evaluate current safety from the retained, typed Testnet evidence."""
@@ -2090,6 +2091,21 @@ def _derive_testnet_session_safety_evaluation(
         f"{reserve.asset}USDT" for reserve in session.config.fee_reserves
     }:
         raise RuntimeError("current Testnet safety lacks every configured fee-reserve mark")
+    for event in (best_bid_event, *reserve_events.values()):
+        age = _testnet_quote_age(event, control_path_observed_at)
+        limit = timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)
+        if not timedelta(0) <= age <= limit:
+            raise TestnetStartRefusal(
+                "STARTUP_EVIDENCE_STALE",
+                "Testnet quote is stale at the safety decision boundary",
+                details={
+                    "failed_stage": "strategy_safety_evaluation",
+                    "required_evidence": f"BBO:{event.symbol}",
+                    "measured_age_seconds": f"{age.total_seconds():.3f}",
+                    "limit_seconds": f"{limit.total_seconds():.3f}",
+                    "observation_identity": _testnet_quote_identity(event),
+                },
+            )
 
     reserve_value = sum(
         (
@@ -2963,6 +2979,7 @@ class TestnetApplicationControl:
         safety_evaluation_factory: Callable[[DomainTime], object] | None = None,
         strategy_eligibility_check: Callable[[DomainTime], None] | None = None,
         diagnostic_readiness_factory: Callable[[DomainTime], object] | None = None,
+        refresh_strategy_readiness: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         if action not in {"status", "start", "stop", "restart", "smoke-second"}:
             raise ValueError("unsupported Testnet application action")
@@ -3099,6 +3116,8 @@ class TestnetApplicationControl:
             if not callable(admit_initial_orders):
                 raise RuntimeError("runtime does not expose durable Testnet initial-order admission")
             try:
+                if refresh_strategy_readiness is not None and not is_diagnostic:
+                    refresh_strategy_readiness()
                 committed_at = self._clock()
                 if is_diagnostic and (
                     diagnostic_readiness is None
@@ -3178,6 +3197,8 @@ class TestnetApplicationControl:
                     "runtime does not expose explicit same-plan Testnet continuation"
                 )
             try:
+                if refresh_strategy_readiness is not None:
+                    refresh_strategy_readiness()
                 continued_at = self._clock()
                 safety_evaluation = (
                     safety_evaluation_factory(continued_at)
@@ -4588,6 +4609,7 @@ def _establish_testnet_final_readiness(
     clock: Callable[[], DomainTime],
     monotonic: Callable[[], float],
     deadline: float,
+    quote_headroom: timedelta = timedelta(0),
 ) -> None:
     """Acquire mutually current readiness evidence at the safety-decision boundary.
 
@@ -4612,7 +4634,9 @@ def _establish_testnet_final_readiness(
         _refresh_testnet_strategy_input(session, clock=clock)
         _refresh_testnet_active_account_overlap(session, clock=clock)
         try:
-            _refresh_testnet_startup_market_marks(session, clock=clock)
+            _refresh_testnet_startup_market_marks(
+                session, clock=clock, quote_headroom=quote_headroom,
+            )
         except TestnetFinalReadinessExpired as expired:
             last_expiry = expired
             continue
@@ -4669,6 +4693,7 @@ def _refresh_testnet_startup_market_marks(
     session: TestnetApplicationStartupSession,
     *,
     clock: Callable[[], DomainTime],
+    quote_headroom: timedelta = timedelta(0),
 ) -> None:
     """Ensure every retained startup BBO mark is fresh at the final safety boundary."""
     from gridlab.runtime.binance_public import (
@@ -4703,7 +4728,7 @@ def _refresh_testnet_startup_market_marks(
             and event.best_bid_offer is not None
             and timedelta(0)
             <= _testnet_quote_age(event, observed_at)
-            <= timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)
+            <= timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS) - quote_headroom
         }
 
     while not required_symbols.issubset(fresh_symbols_at(clock())):
@@ -4773,6 +4798,46 @@ def _refresh_testnet_startup_market_marks(
         _retain_testnet_live_market_evidence(session, record)
 
     _resolve_testnet_session_fill_consequences(session, clock=clock)
+
+
+def _refresh_testnet_admission_readiness(
+    session: TestnetApplicationStartupSession,
+    *,
+    clock: Callable[[], DomainTime],
+    monotonic: Callable[[], float],
+    deadline: float,
+) -> None:
+    """Re-observe startup evidence when durable confirmation consumed its slack."""
+    from gridlab.runtime.testnet import TestnetStartRefusal
+
+    now = clock()
+    headroom = timedelta(milliseconds=500)
+    quote_limit = timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)
+    strategy_limit = timedelta(seconds=_MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS)
+    marks = (session.current_best_bid_event, *session.fee_reserve_best_bid_events)
+    account_age = now.value - session.rest_overlap_evidence.account_state.received_time.value
+    strategy_age = now.value - session.latest_closed_klines[-1].received_time.value
+    if (
+        timedelta(0) <= account_age <= quote_limit - headroom
+        and timedelta(0) <= strategy_age <= strategy_limit - headroom
+        and all(
+            mark is not None
+            and timedelta(0) <= _testnet_quote_age(mark, now) <= quote_limit - headroom
+            for mark in marks
+        )
+    ):
+        return
+    if monotonic() < deadline:
+        _establish_testnet_final_readiness(
+            session, clock=clock, monotonic=monotonic, deadline=deadline,
+            quote_headroom=headroom,
+        )
+    if monotonic() >= deadline:
+        raise TestnetStartRefusal(
+            "START_PRECONDITION_FAILED",
+            "original Testnet startup deadline expired before the final admission refresh",
+            details={"failed_stage": "strategy_admission_refresh"},
+        )
 
 
 def _refresh_testnet_clock_if_due(
@@ -5130,6 +5195,48 @@ def _testnet_restart_checkpoint(
         "active_seconds_remaining": remaining.total_seconds(),
     }
     return report
+
+
+def _testnet_unadmitted_stop_report(
+    session: TestnetApplicationStartupSession,
+    *,
+    clock: Callable[[], DomainTime],
+    payload: dict[str, object],
+) -> dict[str, object]:
+    """Finalize STOP from authenticated read-only recovery before plan admission."""
+    runtime = session.runtime
+    budget = _testnet_stop_budget_snapshot(runtime)
+    if (
+        budget.placement_intents != 0
+        or budget.cumulative_submitted_quote_notional.decimal != 0
+        or budget.open_managed_orders != 0
+        or runtime.command_states()
+        or runtime.pending_ingress()
+        or not runtime.projection().dispatch_interlock_active
+        or budget.stop_reason is None
+    ):
+        raise RuntimeError("Testnet run lacks plan authorization and has unresolved execution state")
+    status = runtime.testnet_recovery_status(at=clock())
+    account = status.account_reconciliation
+    return {
+        **payload,
+        "lifecycle_action": "active-session-stopped",
+        "stop_reason": "operator_stop",
+        "order_actions": "none",
+        "stop_reconciliation": {
+            "complete": status.ready,
+            "source": "authenticated-testnet-rest-overlap",
+            "rest_overlap_complete": True,
+            "open_managed_orders": status.open_managed_orders,
+            "unresolved_order_bindings": 0,
+            "unresolved_commands": len(status.unresolved_command_ids),
+            "account_reconciliation": {
+                "ready": account.ready,
+                "reason": account.reason,
+                "snapshot_identity": account.snapshot_identity,
+            },
+        },
+    }
 
 
 def _observed_testnet_clock_evidence(
@@ -6354,6 +6461,12 @@ def _open_existing_testnet_application_session(
             monotonic=monotonic_clock,
             deadline=deadline,
         )
+        def refresh_at_admission() -> None:
+            _refresh_testnet_admission_readiness(
+                session, clock=wall_clock, monotonic=monotonic_clock, deadline=deadline,
+            )
+
+        session.refresh_strategy_readiness = refresh_at_admission
         return session
     except Exception as startup_error:
         _retain_testnet_refusal_clock(startup_error, clock_discipline)
@@ -7150,8 +7263,19 @@ def main(
                     safety_evaluation_factory=safety_evaluation_factory,
                     strategy_eligibility_check=strategy_eligibility_check,
                     diagnostic_readiness_factory=diagnostic_readiness_factory,
+                    refresh_strategy_readiness=(
+                        session.refresh_strategy_readiness if session is not None else None
+                    ),
                 )
-                if session is not None:
+                if (
+                    session is not None
+                    and args.action == "stop"
+                    and getattr(runtime, "testnet_plan_authorization", None) is None
+                ):
+                    payload = _testnet_unadmitted_stop_report(
+                        session, clock=operator_clock, payload=payload,
+                    )
+                elif session is not None:
                     preview = getattr(runtime, "testnet_plan_preview", None)
                     authorization = getattr(runtime, "testnet_plan_authorization", None)
                     if preview is None or authorization is None:

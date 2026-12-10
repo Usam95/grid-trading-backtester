@@ -267,3 +267,18 @@ REST acknowledgements and authenticated private order updates. Controlled
 restart uses the same durable plan, active deadline and placement counters.
 External qualification is tracked separately in the [consolidated execution
 report](../../../analysis-reports/testnet/ticket-164-extended-strategy-execution-report.md).
+
+## Answer — Post-recovery external M3 attempt — 2026-12-10
+
+**External M3 remains unqualified.** The one authorized fresh preview passed.
+At START confirmation, the durable BBO was already 5.031 seconds old and
+the safety evaluation refused it. There were no placements, reservations or
+executions. Standard STOP now completes authenticated reconciliation for an
+unadmitted run, and the same journal verified zero open managed orders and
+zero unresolved outcomes.
+
+The application rechecks and can re-observe startup evidence after operator
+confirmation within the original deadline. The five-second BBO limit and
+exact plan checks still apply. The corrected admission timing remains
+externally unverified. The one-hour phase remains gated. [Consolidated
+evidence](../../../analysis-reports/testnet/ticket-164-extended-strategy-execution-report.md#one-fresh-external-m3-attempt-after-identity-recovery)

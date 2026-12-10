@@ -4029,6 +4029,7 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
         "digest_mismatch",
         "expired_preview",
         "bbo_aged_past_five_seconds",
+        "bbo_ages_after_start_confirmation",
         "operator_stopped_before_start",
         "strategy_trend_after_rollover",
         "frozen_posture_at_start",
@@ -4866,6 +4867,28 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                 public_record_pump_factory=lambda _config: pump,
                 private_stream_client_factory=lambda _credential: _PrivateClient(),
             )
+        if scenario == "bbo_ages_after_start_confirmation":
+            reopened = replace(
+                startup_session,
+                market_pump=_Pump(
+                    [lambda: bbo(130, session_clock(), generation.source_identity)]
+                ),
+                private_client=_Resource(),
+                private_connection=SimpleNamespace(subscription_id=17, close=lambda: None),
+                private_supervisor=None,
+                private_stream_client=None,
+                private_frame_pump=_Resource(),
+            )
+            reopened_start_sessions.append(reopened)
+            reopened.refresh_strategy_readiness = lambda: (
+                testnet_application._refresh_testnet_admission_readiness(
+                    reopened,
+                    clock=session_clock,
+                    monotonic=lambda: 0.0,
+                    deadline=300.0,
+                )
+            )
+            return reopened
         return replace(
             startup_session,
             market_pump=_Resource(),
@@ -4894,7 +4917,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         assert supplied_adapter is adapter
         active_sessions.append(session)
         runtime = session.runtime
-        if joined_restart_lifecycle:
+        if joined_restart_lifecycle or scenario == "bbo_ages_after_start_confirmation":
             api.runtime = runtime
         if action == "restart":
             assert joined_restart_lifecycle
@@ -4928,7 +4951,10 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         while runtime.process_next(committed_at=clock()) is not None:
             pass
         budget = runtime.testnet_budget_snapshot()
-        assert budget.active_since == clock()
+        if scenario == "bbo_ages_after_start_confirmation":
+            assert budget.active_since == DomainTime(clock().value - timedelta(seconds=6))
+        else:
+            assert budget.active_since == clock()
         assert budget.effective_limits.active_duration_seconds == 300
         assert budget.placement_intents == len(preview.order_intents)
         initial_states = tuple(
@@ -5191,11 +5217,16 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     )
     observed_causes: list[str] = []
     rolled_bars: list[int] = []
+    reopened_start_sessions: list[TestnetApplicationStartupSession] = []
     inner_runner = session_runner
 
     def recording_runner(session, supplied_adapter, **kwargs):
         if kwargs["action"] == "start":
             rolled_bars.append(session.latest_closed_klines[-1].closed_kline.open_time_ms)
+            if scenario == "bbo_ages_after_start_confirmation":
+                assert session.current_best_bid_event.received_time == clock()
+                assert session.current_best_bid_event.generation_identity == generation.source_identity
+                assert clock().value - session.current_best_bid_event.received_time.value <= timedelta(seconds=5)
         return inner_runner(session, supplied_adapter, **kwargs)
 
     confirmed_digest = preview.preview_digest
@@ -5239,6 +5270,22 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         app_clock[0] += timedelta(seconds=121)
     elif scenario == "bbo_aged_past_five_seconds":
         app_clock[0] += timedelta(seconds=6)
+    elif scenario == "bbo_ages_after_start_confirmation":
+        original_confirm = startup_session.runtime.confirm_operator_command
+
+        def confirm_then_age_bbo(command_id, *, confirmed_at):
+            receipt = original_confirm(command_id, confirmed_at=confirmed_at)
+            app_clock[0] += timedelta(seconds=6)
+            stale_mark = reopened_start_sessions[-1].current_best_bid_event
+            assert stale_mark is not None
+            assert clock().value - stale_mark.received_time.value > timedelta(seconds=5)
+            return receipt
+
+        monkeypatch.setattr(
+            startup_session.runtime,
+            "confirm_operator_command",
+            confirm_then_age_bbo,
+        )
     elif scenario == "digest_mismatch":
         confirmed_digest = "sha256:" + "0" * 64
     elif scenario == "operator_stopped_before_start":
@@ -5272,6 +5319,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     start_report = json.loads(capsys.readouterr().out)
     if scenario not in {
         "same_bar", "completed_bar_rollover", "long_startup_same_bar", "fill_restart_stop",
+        "bbo_ages_after_start_confirmation",
         "rest_depth_fallback_m3_lifecycle",
     }:
         expected_codes = {
