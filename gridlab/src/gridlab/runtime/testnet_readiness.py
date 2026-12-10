@@ -55,6 +55,7 @@ class TestnetReadinessTrace:
         self._selected_bbo: Counter[str] = Counter()
         self._market_continuity: Counter[str] = Counter()
         self._rest_bbo_results: Counter[str] = Counter()
+        self._rest_bbo_timeline: list[dict[str, object]] = []
         self._market_last_frame: dict[str, float] = {}
         self._market_frame_gaps: dict[str, Counter[int]] = {}
         self._market_residence: dict[str, Counter[int]] = {
@@ -64,6 +65,7 @@ class TestnetReadinessTrace:
         self._handoff_put_ms = 0.0
         self._market_stages: list[dict[str, object]] = []
         self._timeline: list[tuple[float, tuple[str, ...]]] = []
+        self._transition_evidence: list[dict[str, object]] = []
         self._ready_seconds = 0.0
         self._longest_ready_seconds = 0.0
         self._last_sample: float | None = None
@@ -144,6 +146,11 @@ class TestnetReadinessTrace:
             bucket["backoff_ms"] += backoff
             bucket["max_latency_ms"] = max(bucket["max_latency_ms"], elapsed)
             bucket["status"][str(event.get("status_category", "unknown"))] += 1
+            used_weight = event.get("used_weight")
+            if isinstance(used_weight, int):
+                bucket["max_reported_used_weight_1m"] = max(
+                    used_weight, bucket.get("max_reported_used_weight_1m", 0),
+                )
             if path == "/api/v3/depth":
                 # This safe-GET path is the fixed limit=5 confirmation read.
                 # The connector's bootstrap uses a distinct limit=500 client.
@@ -207,6 +214,12 @@ class TestnetReadinessTrace:
                 self._market_continuity[str(event["reason"])] += 1
             elif kind == "rest_bbo_result":
                 self._rest_bbo_results[str(event["outcome"])] += 1
+                if len(self._rest_bbo_timeline) < self._MAX_SAMPLES:
+                    self._rest_bbo_timeline.append({
+                        "elapsed_ms": _ms(self.monotonic() - self.started),
+                        "outcome": event["outcome"],
+                        "detail": event["detail"],
+                    })
             if kind == "raw_frame_received":
                 label = str(event["stream"])
                 self._market_frames[label] += 1
@@ -256,6 +269,7 @@ class TestnetReadinessTrace:
             "selected_bbo_observations_by_source": dict(self._selected_bbo),
             "continuity_events": dict(self._market_continuity),
             "rest_bbo_results": dict(self._rest_bbo_results),
+            "rest_bbo_timeline": list(self._rest_bbo_timeline),
             "interarrival_by_stream": {
                 stream: self._distribution(histogram)
                 for stream, histogram in self._market_frame_gaps.items()
@@ -274,6 +288,11 @@ class TestnetReadinessTrace:
                 self._interruptions.update(reasons)
             if len(self._timeline) < self._MAX_SAMPLES:
                 self._timeline.append((now, reasons))
+                self._transition_evidence.append({
+                    "start_ms": _ms(now - self.started),
+                    "reasons": list(reasons),
+                    **{name: value for name, value in evidence.items() if name != "clock"},
+                })
             self._state_started = now
             self._last_state = reasons
         self._last_sample = now
@@ -375,6 +394,7 @@ class TestnetReadinessTrace:
                 "post_sync_observation_ms": observation_ms,
                 "post_sync_ready_ms": round(observation_ready_ms, 3),
                 "post_sync_unavailable_ms": round(max(0.0, observation_ms - observation_ready_ms), 3),
+                "transition_evidence": self._transition_evidence,
                 "post_sync_ready_percent": (
                     round(100 * observation_ready_ms / observation_ms, 2)
                     if observation_ms else None

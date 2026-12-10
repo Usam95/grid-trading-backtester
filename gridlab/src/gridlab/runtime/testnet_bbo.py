@@ -135,6 +135,7 @@ class _PendingQuote:
     generation: str
     previous: BinancePublicMarketEvent | None
     response: Future
+    early_retry: bool
 
 
 class TestnetBBORefresh:
@@ -163,6 +164,7 @@ class TestnetBBORefresh:
         self._quotes: dict[str, BinancePublicMarketEvent] = {}
         self._pending: _PendingQuote | None = None
         self._next_request_by_symbol: dict[str, float] = {}
+        self._early_retry_symbols: set[str] = set()
         self._next_request_at = 0.0
         self._throttled_until = 0.0
 
@@ -189,6 +191,7 @@ class TestnetBBORefresh:
         self._generation = generation
         self._depth_sequence.clear()
         self._quotes.clear()
+        self._early_retry_symbols.clear()
         # A request from the old generation still owns the single read slot.
 
     def _select(self, record: BinancePublicMarketEvent) -> bool:
@@ -232,10 +235,20 @@ class TestnetBBORefresh:
             except (BinancePublicProtocolError, ValueError):
                 self._record_outcome("invalid_response")
             else:
-                if self._accept_response(pending, quote):
+                refusal = self._response_refusal(pending, quote)
+                if refusal is None:
                     self._record_outcome("accepted")
                     return quote
-                self._record_outcome("superseded_or_expired")
+                self._record_outcome("superseded_or_expired", detail=refusal)
+                if (
+                    refusal == "older_than_observed_depth"
+                    and pending.previous is not None
+                    and not pending.early_retry
+                ):
+                    # Preserve the global cooldown and venue backoff. A
+                    # successful newer update still has to pass selection.
+                    self._early_retry_symbols.add(pending.symbol)
+                    self._next_request_by_symbol[pending.symbol] = self._next_request_at
         self._schedule()
         return None
 
@@ -245,20 +258,23 @@ class TestnetBBORefresh:
                 retry_after = 120 if status_code == 418 else 60
             self._throttled_until = self._monotonic() + retry_after
 
-    def _accept_response(self, pending: _PendingQuote, record: BinancePublicMarketEvent) -> bool:
+    def _response_refusal(self, pending: _PendingQuote, record: BinancePublicMarketEvent) -> str | None:
         quote = record.best_bid_offer
         assert quote is not None
         now = self._clock().value
+        if self._generation != pending.generation:
+            return "generation_changed"
+        if self._quotes.get(pending.symbol) is not pending.previous:
+            return "newer_quote_selected"
+        if record.source_sequence < self._depth_sequence.get(pending.symbol, 0):
+            return "older_than_observed_depth"
         if (
-            self._generation != pending.generation
-            or self._quotes.get(pending.symbol) is not pending.previous
-            or record.source_sequence < self._depth_sequence.get(pending.symbol, 0)
-            or not quote.event_time.value <= record.received_time.value <= now
+            not quote.event_time.value <= record.received_time.value <= now
             or now - record.received_time.value > TESTNET_DEPTH_BBO_MAX_ROUND_TRIP
             or now - quote.event_time.value >= 2 * TESTNET_DEPTH_BBO_MAX_ROUND_TRIP
         ):
-            return False
-        return self._select(record)
+            return "response_window_expired"
+        return None if self._select(record) else "older_than_selected_mark"
 
     def _schedule(self) -> None:
         generation = self._generation
@@ -288,7 +304,9 @@ class TestnetBBORefresh:
             self._next_request_by_symbol[symbol] = started + _REFRESH_AFTER.total_seconds()
             deadline = started + TESTNET_DEPTH_BBO_MAX_ROUND_TRIP.total_seconds()
             future = self._submit(lambda: self._read(symbol, generation, deadline))
-            self._pending = _PendingQuote(symbol, generation, previous, future)
+            early_retry = symbol in self._early_retry_symbols
+            self._early_retry_symbols.discard(symbol)
+            self._pending = _PendingQuote(symbol, generation, previous, future, early_retry)
             return
 
     def _read(self, symbol: str, generation: str, deadline: float) -> BinancePublicMarketEvent:
@@ -309,9 +327,9 @@ class TestnetBBORefresh:
             source_payload=response.raw_payload,
         )
 
-    def _record_outcome(self, outcome: str) -> None:
+    def _record_outcome(self, outcome: str, *, detail: str = "") -> None:
         if self._observe is not None:
-            self._observe({"event": "rest_bbo_result", "outcome": outcome})
+            self._observe({"event": "rest_bbo_result", "outcome": outcome, "detail": detail})
 
 
 def _quote_values(quote: BestBidOffer) -> tuple[Decimal, Decimal, Decimal, Decimal]:

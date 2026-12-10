@@ -450,3 +450,111 @@ The engineering threshold remains **unmet** by 2.311 s of unavailable time. Peri
 Evidence file `.studio/testnet/m3-eth-15-150-20261210-clock-recovery.json` in the canonical workspace. SHA-256 `acb4c60ea0df50bcf2d84cb025bcf03e40171a736a0a01e47bfc1f4541b92046`.
 
 Focused verification passed **29 clock, readiness, and BBO cases** including the separately selected diagnostic refusal-code case, plus **7 selected application tests** including the recorded REST-source lifecycle through restart and STOP. The two controlled clock regressions exercise fail-closed revalidation and the bounded early-recalibration trigger.
+
+## Atomic calibration renewal and interruption attribution
+
+The continuation starts from `4451c07`. The table replays the prior artifact's complete post-sync transition ledger. Local timestamps are the artifact's UTC start anchor plus monotonic offsets, displayed in Europe/Berlin on 2026-12-10. They carry the sampling resolution, while durations use the artifact's exact millisecond entries. Every interval contained one active refusal reason at the sampled transitions.
+
+| Start → end (CET) | Duration | Initiating and sole recorded refusal | Observed recovery and attribution |
+|---|---:|---|---|
+| 18:45:23.072 → 18:45:24.509 | 1.437 s | `current_bbo_unavailable` | A qualifying quote returned. Source, fallback result and exact freshness age at transition were absent. Earlier snapshots establish sparse publication and 1,469 ms maximum REST latency across the capture. They do not distinguish source cadence, request latency, supersession, or scheduling for this interval. Avoidability unresolved. |
+| 18:45:31.665 → 18:45:31.993 | 0.328 s | `clock_not_validated` | Independent check passed with the replacement calibration. Avoidable application handoff gap. |
+| 18:46:06.993 → 18:46:07.868 | 0.875 s | `corrected_clock_offset_exceeds_500ms` | New independent check passed on the same calibration. At failure 44 ms residual + 468 ms uncertainty = 512 ms. Safety contract required refusal for that measurement. |
+| 18:46:32.806 → 18:46:33.243 | 0.437 s | `clock_not_validated` | Independent check passed with the replacement calibration. Avoidable application handoff gap. |
+| 18:46:56.275 → 18:46:57.275 | 1.000 s | `corrected_clock_offset_exceeds_500ms` | New independent check passed on the same calibration. At failure 51 ms residual + 457 ms uncertainty = 508 ms. Safety contract required refusal for that measurement. |
+| 18:47:34.103 → 18:47:34.447 | 0.344 s | `clock_not_validated` | Independent check passed with the replacement calibration. Avoidable application handoff gap. |
+| 18:47:47.822 → 18:47:48.259 | 0.437 s | `closed_kline_evidence_stale` | Current closed-bar evidence returned. Historical data omitted whether receipt age or close age expired and whether a REST or WebSocket update recovered it. Avoidability unresolved. |
+| 18:48:35.337 → 18:48:35.790 | 0.453 s | `clock_not_validated` | Independent check passed with the replacement calibration. Avoidable application handoff gap. |
+
+Non-overlapping attribution was 1.562 s of application handoff, 1.875 s of safety-required clock refusals, 1.437 s of quote freshness, and 0.437 s of Kline freshness. Total unavailability was 5.311 s. Fixing all four measured handoff gaps alone would leave 3.749 s unavailable, 0.749 s above the 99% budget.
+
+### Scheduled verification and the safety contract
+
+Starting normal background sampling was already compatible with retaining valid evidence. The disruption came at installation. The existing code set the replacement calibration and cleared the prior check before the independent request. The prior calibration and check had a 90-second age bound, while the replacements were scheduled at 60 seconds. At the end of each gap, the new calibration was only 0.375–0.438 s old. The four healthy results appeared 16–94 ms before their readiness transition, so consumer publication lag was a minor component. Starting earlier with the old installation sequence would move the gap earlier.
+
+The replacement clock now collects a candidate, checks the recalibration step, and validates the candidate against a separate public server-time response before atomically installing it with its own check. The prior estimate and check remain usable under their original age checks until that installation. A confirmed inconsistent step, failed validation or expired prior still denies readiness. A test covers valid prior evidence during the candidate read, a rejected replacement and an already expired prior.
+
+The uncertainty calculation includes half the selected calibration RTT and half the independent validation RTT. They bound two distinct request windows, and either path can be asymmetric. The calibration additionally allows for sample spread, wall/monotonic disagreement and timestamp precision. The actual residual checks can exceed 500 ms by 8–12 ms even when the combined uncertainty remains below 500 ms. There is no measured joint bound or guarantee that the two request asymmetries cancel. The existing uncertainty formula and 500 ms threshold are preserved.
+
+```mermaid
+sequenceDiagram
+    participant D as Readiness or active runtime
+    participant C as Testnet clock
+    participant T as Public server time
+    D->>C: Start scheduled renewal
+    C->>T: Sample candidate calibration
+    Note over C: Existing check retains its original expiry
+    C->>T: Independently validate candidate
+    alt Candidate passes
+        C-->>D: Publish candidate and passing check together
+    else Step or validation fails
+        C-->>D: Refuse placement with recorded reason
+    end
+```
+
+### Startup, market evidence, and strategy classification
+
+All 57 high-uncertainty refusals in the prior artifact occurred before the scored window. They delayed first technical readiness to 63.844 s. Scoring still starts at the first mutually current technical sample and covers 300 seconds thereafter. Startup latency and refusal counts are reported independently. The quote path and the Kline receipt/close-age rules remain in force. The new trace records transition ages, the last Kline source, the pending-worker flags, categorized REST quote outcomes, observed used-weight headers and the advertised request-weight limit.
+
+The prior capture made 102 quote reads costing 510 documented weight units across a 369.172 s process span, an average of approximately 83 quote weight units per minute. Its recorded utilization covered startup and carried no IP-wide weight header, so peak headroom could not be calculated from it. Its 11 rejected completions shared a single category, which prevented attribution to a specific update, snapshot or expiry. The newer trace keeps those outcomes independently while preserving the bounded request schedule and diff-depth validation.
+
+Technical readiness describes the diagnostic input grounds, while strategy eligibility applies canonical plan and safety evaluation to those inputs. Execution authorization requires a fresh confirmed operator start and the runtime checks. External M3 qualification separately requires authorized execution and reconciled venue evidence. The prior strategy refusal record contains the exception category only. Source and timing support a reconstruction: the seed builder's explicit `TestnetStartRefusal` is `SAFETY_POSTURE_REFUSED`, the subscription handshake completed at about 6.719 s, and the last closed bar could not have been classified before approximately 333.144 s. The diagnostic supplied the subscription receipt as its private-stream freshness mark, so that mark exceeded the 300-second seed ceiling at that classification. This implies stale private-stream evidence for that check. The artifact does not carry its exact evaluation timestamp or any concurrent safety reason. The new diagnostic retains each evaluated decision and structured safety reasons.
+
+### Single authenticated run after atomic renewal
+
+The same ETHUSDT profile ran once for 300.000 scored seconds after synchronization. CLI exit was 0 with `OBSERVED`, zero order actions and no journal created. A read-only overlap worker was pending at cutoff, and the clock worker completed. The retained artifact is `.studio/testnet/m3-eth-15-150-20261210-atomic-renewal.json` in the canonical workspace. SHA-256 `aa7165fb43d97b7365c34df0c23e1100e18e6e860abb764e069b515547614ce7`.
+
+| Metric | Before | Atomic renewal |
+|---|---:|---:|
+| Startup to first technical readiness | 63.844 s | 13.437 s |
+| Rejected startup validations | 57 | 4 |
+| Scored technical readiness | 294.689 s / 98.23% | 289.531 s / 96.51% |
+| Total unavailable | 5.311 s | 10.469 s |
+| Excess above three-second unavailability budget | 2.311 s | 7.469 s |
+| Longest uninterrupted ready interval | 54.844 s | 104.344 s |
+| Scheduled clock handoff gaps | 4 / 1.562 s | 0 / 0 s |
+| Confirmed clock-quality refusal time | 1.875 s | 8.797 s |
+| Quote / Kline freshness loss | 1.437 / 0.437 s | 1.672 / 0 s |
+
+#### Startup recovery
+
+The initial uncertainty was 293 ms at 515 ms selected calibration RTT. Three uncertainty-only rejections and one corrected-bound rejection occurred at 2.796, 6.968, 8.140, and 9.140 seconds from process start. One early recalibration began at 9.156 s, took 1.672 s and validated with 219 ms calibration uncertainty, 423 ms combined validation uncertainty, and 391 ms selected calibration RTT. The first rejected check to the passing check took 8.032 s. The last rejection to the passing check took 1.688 s. First technical readiness followed at 13.437 s once the remaining inputs were current. There was one initial calibration and one replacement attempt during startup, plus four scheduled renewal attempts in the scored window. Startup checks were outside the scored window in both runs.
+
+#### Complete scored interruption ledger
+
+| Start → end (CET) | Duration | Observed refusal and recovery |
+|---|---:|---|
+| 19:08:46.405 → 19:08:48.077 | 1.672 s | `current_bbo_unavailable`. Prior REST quote age reached 5.031 s. An older-than-observed-depth response had been rejected at 25.218 s from process start. The next valid REST quote recovered readiness at age 0.562 s. |
+| 19:09:17.624 → 19:09:18.499 | 0.875 s | Corrected bound 510 ms. New independent check passed. |
+| 19:09:32.155 → 19:09:34.155 | 2.000 s | Combined uncertainty 527 ms, then 511 ms on retry, after a renewal. A later independent check passed. |
+| 19:09:58.437 → 19:09:59.327 | 0.890 s | Corrected bound 522 ms. New independent check passed. |
+| 19:10:11.452 → 19:10:13.359 | 1.907 s | Combined uncertainty 503 ms for 0.891 s, followed by corrected bound 512 ms for 1.016 s. New independent check passed. The two reasons were successive. |
+| 19:11:08.359 → 19:11:09.390 | 1.031 s | Corrected bound 538.5 ms. New independent check passed. |
+| 19:11:34.671 → 19:11:35.812 | 1.141 s | Corrected bound 508.5 ms on renewal. New independent check passed. |
+| 19:11:47.874 → 19:11:48.827 | 0.953 s | Corrected bound 503 ms. New independent check passed. |
+
+The ledger contains no simultaneous refusal reasons. Non-overlapping attribution is 5.906 s for `corrected_clock_offset_exceeds_500ms`, 2.891 s for `clock_offset_uncertainty_exceeds_500ms`, and 1.672 s for quote freshness. The clock losses were actual failed checks, including candidate checks whose result immediately closed the gate. The absolute residual and uncertainty values support a valid refusal. Observed RTT includes external delivery and local execution time, so one-way network asymmetry and exact local scheduling contribution remain unattributed.
+
+#### Clock, quote, and strategy measurements
+
+The scored window had 33 clock observations. Of those, 24 passed, six failed the corrected bound and three failed combined uncertainty. Distributions are min / p50 / p95 / max.
+
+| Measurement | Before | Atomic renewal |
+|---|---|---|
+| Residual (ms) | -23.5 / 11 / 44 / 51 | -48.5 / 10.5 / 43 / 48 |
+| Independent RTT (ms) | 375 / 422 / 484 / 515 | 390 / 422 / 547 / 547 |
+| Calibration uncertainty (ms) | 199 / 216 / 241 / 241 | 205 / 216 / 253 / 253 |
+| Combined validation uncertainty (ms) | 402 / 429 / 468 / 468 | 400 / 435 / 511 / 527 |
+| Effective bound (ms) | 402.5 / 444 / 508 / 512 | 403.5 / 456.5 / 538.5 / 554.5 |
+
+The after run recorded 80 selected ticker quotes and 78 selected REST quotes, with 80 bounded REST depth attempts and 400 estimated quote request-weight units. Mean and maximum quote read latency were 443 and 828 ms. The two refused snapshots were older than observed depth and superseded by a newer selected quote, respectively. All depth reads returned 2xx. The highest observed one-minute used-weight header across traced endpoints was 1,156 against the advertised 6,000 limit, a measured margin of 4,844 units at that sample. REST quote weight averaged about 75 units per minute across the process span, including startup. No quote read was rate-limited.
+
+Ticker interarrival p50/p95/max was 0/16,453/16,812 ms. Diff-depth interarrival was 1,297/16,406/16,766 ms. Kline frame interarrival was 5,750/31,953/53,032 ms, including in-progress updates. One startup snapshot bridged and there were zero fatal market continuity events. Raw and handoff residence peaked at 32 and 46 ms. Kline freshness caused no scored interruptions. The final ages were 2.578 s for the ticker quote, 2.219 s for the account, 10.547 s for the REST Kline receipt, and 33.246 s for its close.
+
+Six canonical evaluations were eligible, including the last at 280.437 s from process start. The read-only window exercised no execution authorization. At cutoff the diagnostic subscription receipt was 306.880 s old. The last eligibility result belongs to its evaluated bar and does not establish a fresh private-stream mark for a later START.
+
+The quote outage demonstrated a recoverable scheduling problem after an older snapshot was correctly refused. The final code permits one earlier retry after this specific refusal under the existing global one-second request spacing and backoff. It retains the full update-ID, freshness, and generation checks and returns to regular per-symbol cadence after the retry. Both successful and repeatedly stale retry paths passed locally. This correction was made after the one authenticated run, so its external effect remains unmeasured.
+
+**The 99% acceptance criterion remains unmet.** Atomic renewal eliminated the application handoff gap, and early recalibration recovered the measured startup uncertainty. The scored window still had 8.797 s of clock-quality refusals. Even removing the whole quote interruption would leave the window below the acceptance criterion. No threshold, strategy setting, or M3 authorization changed.
+
+Verification covered **61 distinct focused cases** across the Testnet clock, readiness, BBO and transport modules, plus **7 selected application cases** including the recorded REST-source lifecycle through restart and STOP. Verification used the workspace virtual environment with `python -B -m pytest -p no:cacheprovider -o addopts= -q --tb=short`. The two additional quote cases demonstrated rejection of the old snapshot, recovery within five seconds when the replacement was current, and return to normal spacing when the retry was also stale.

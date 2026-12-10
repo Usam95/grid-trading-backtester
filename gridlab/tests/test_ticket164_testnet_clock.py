@@ -393,6 +393,37 @@ def test_repeated_uncertainty_failures_recalibrate_before_routine_refresh() -> N
     assert discipline.placement_ready
 
 
+@pytest.mark.parametrize(("age", "residual", "prior_ready", "expected"), [
+    (60, 0, True, True),
+    (60, 490, True, False),
+    (91, 0, False, True),
+])
+def test_scheduled_renewal_retains_prior_until_independent_result(age, residual, prior_ready, expected) -> None:
+    source, transport, discipline = _discipline()
+    initial = discipline.synchronize()
+    assert _independent_observation(discipline, transport).healthy
+    source.advance(age)
+    observed_during_read = []
+
+    request = transport.request
+    prior_calls = len(transport.calls)
+
+    def validate(*args, **kwargs):
+        if len(transport.calls) == prior_calls + 3:
+            observed_during_read.append((
+                discipline.placement_ready, discipline.report()["calibration_evidence_id"],
+            ))
+            source.response_residual_ms = residual
+        return request(*args, **kwargs)
+
+    transport.request = validate
+    _, _, check = discipline.renew()
+    assert observed_during_read == [(prior_ready, initial.evidence_id)]
+    assert check.healthy is expected
+    assert discipline.placement_ready is expected
+    assert discipline.report()["calibration_evidence_id"] != initial.evidence_id
+
+
 def test_wall_clock_jump_during_calibration_is_rejected() -> None:
     source = _ManualTime(wall_jump_ms=125)
     _, _, discipline = _discipline(source=source)

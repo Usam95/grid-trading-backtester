@@ -175,7 +175,7 @@ def request_safe_get(
             if finished >= attempt_deadline:
                 _observe_read_attempt(
                     read_observer, path=path, attempt=attempt + 1, started=started,
-                    finished=finished, status_code=response.status_code,
+                    finished=finished, response=response,
                     outcome="late_response", backoff=None,
                 )
                 raise TestnetReadDeadlineExceeded(
@@ -186,7 +186,7 @@ def request_safe_get(
             if not retryable:
                 _observe_read_attempt(
                     read_observer, path=path, attempt=attempt + 1, started=started,
-                    finished=finished, status_code=response.status_code,
+                    finished=finished, response=response,
                     outcome="response", backoff=None,
                 )
                 return response
@@ -197,7 +197,7 @@ def request_safe_get(
             _observe_read_attempt(
                 read_observer, path=path, attempt=attempt + 1, started=started,
                 finished=finished,
-                status_code=response.status_code if response is not None else None,
+                response=response,
                 outcome="response" if response is not None else "transport_error",
                 backoff=None,
             )
@@ -211,7 +211,7 @@ def request_safe_get(
             _observe_read_attempt(
                 read_observer, path=path, attempt=attempt + 1, started=started,
                 finished=finished,
-                status_code=response.status_code if response is not None else None,
+                response=response,
                 outcome="retry_deadline", backoff=None,
             )
             break
@@ -225,7 +225,7 @@ def request_safe_get(
             _observe_read_attempt(
                 read_observer, path=path, attempt=attempt + 1, started=started,
                 finished=finished,
-                status_code=response.status_code if response is not None else None,
+                response=response,
                 outcome="retry_deadline", backoff=None,
             )
             break
@@ -234,7 +234,7 @@ def request_safe_get(
         after_sleep = monotonic()
         _observe_read_attempt(
             read_observer, path=path, attempt=attempt + 1, started=started,
-            finished=finished, status_code=response.status_code if response is not None else None,
+            finished=finished, response=response,
             outcome="retry", backoff=max(0.0, after_sleep - before_sleep),
             backoff_started=before_sleep, backoff_finished=after_sleep,
         )
@@ -265,7 +265,7 @@ def _observe_read_attempt(
     attempt: int,
     started: float,
     finished: float,
-    status_code: int | None,
+    response: TestnetHttpResponse | None,
     outcome: str,
     backoff: float | None,
     backoff_started: float | None = None,
@@ -273,6 +273,7 @@ def _observe_read_attempt(
 ) -> None:
     if observer is None:
         return
+    status_code = response.status_code if response is not None else None
     event: dict[str, object] = {
         "path": path,
         "attempt": attempt,
@@ -280,6 +281,7 @@ def _observe_read_attempt(
         "finished_monotonic": finished,
         "duration_seconds": max(0.0, finished - started),
         "status_code": status_code,
+        "used_weight": response.used_weight if response is not None else None,
         "status_category": (
             f"{status_code // 100}xx"
             if status_code is not None

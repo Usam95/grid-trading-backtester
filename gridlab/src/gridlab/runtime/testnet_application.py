@@ -4780,15 +4780,15 @@ def _refresh_testnet_clock_if_due(
     discipline = session.clock_discipline
     if discipline is None or not (discipline.refresh_due or discipline.validation_retry_due):
         return False
-    if discipline.refresh_due and not discipline.refresh_if_due():
+    from gridlab.runtime.testnet_clock import TestnetClockUnavailable
+
+    try:
+        session.clock_evidence = _read_testnet_clock_evidence(
+            discipline, session.rest_api, clock,
+        )
+    except TestnetClockUnavailable:
+        # The clock itself has closed placement readiness and retained retry state.
         return True
-    request_started_at = clock()
-    response = session.rest_api.server_time()
-    session.clock_evidence = _observed_testnet_clock_evidence(
-        discovery=SimpleNamespace(server_time_response=response),
-        request_started_at=request_started_at,
-        clock_discipline=discipline,
-    )
     return True
 
 
@@ -5082,6 +5082,7 @@ def _observed_testnet_clock_evidence(
     discovery: object,
     request_started_at: DomainTime,
     clock_discipline: ClockCalibration | None = None,
+    validated_check: object | None = None,
 ):
     from gridlab.canonical._identity import content_identity
     from gridlab.canonical.safety import ClockEvidence, EvidenceCondition
@@ -5104,9 +5105,10 @@ def _observed_testnet_clock_evidence(
         raise ValueError("Testnet server-time response preceded its observed request start")
     midpoint = request_started_at.value + round_trip / 2
     offset = abs(venue_time.value - midpoint)
-    check = None
+    check = validated_check
     if clock_discipline is not None:
         check = clock_discipline.observe(response, request_started_at=request_started_at)
+    if check is not None:
         condition = EvidenceCondition.HEALTHY if check.healthy else EvidenceCondition.REJECTED
     else:
         condition = (
@@ -5137,6 +5139,22 @@ def _observed_testnet_clock_evidence(
         ),
         authenticated_timestamp_rejected=False,
         evidence_id=evidence_id,
+    )
+
+
+def _read_testnet_clock_evidence(
+    discipline: ClockCalibration, rest_api: object, clock: Callable[[], DomainTime],
+):
+    if discipline.refresh_due:
+        sent, response, check = discipline.renew()
+        return _observed_testnet_clock_evidence(
+            discovery=SimpleNamespace(server_time_response=response),
+            request_started_at=sent, validated_check=check,
+        )
+    sent = clock()
+    return _observed_testnet_clock_evidence(
+        discovery=SimpleNamespace(server_time_response=rest_api.server_time()),
+        request_started_at=sent, clock_discipline=discipline,
     )
 
 
@@ -6239,6 +6257,7 @@ def _run_testnet_readiness_diagnostic(
         "symbol": config.symbol, "mode": config.mode.value,
         "order_actions": "none", "credentials_included": False,
         "strategy_eligibility": {"status": "NOT_EVALUATED"},
+        "strategy_observations": [],
     }
     pump = private = None
     closed = threading.Event()
@@ -6270,6 +6289,14 @@ def _run_testnet_readiness_diagnostic(
             )
             if discovery.venue_rules.environment != "testnet":
                 raise TestnetOriginIntegrityError("unexpected venue environment")
+            exchange_response = getattr(discovery, "exchange_info_response", None)
+            rate_limits = exchange_response.body.get("rateLimits", []) if exchange_response is not None else []
+            report["request_weight_limits"] = [
+                {name: entry[name] for name in ("interval", "intervalNum", "limit")}
+                for entry in rate_limits
+                if isinstance(entry, Mapping) and entry.get("rateLimitType") == "REQUEST_WEIGHT"
+                and all(name in entry for name in ("interval", "intervalNum", "limit"))
+            ]
         trace.last_evidence = {"clock": discipline.report()}
         trace.observe_clock(discipline.report())
         account_generation, origin_marker, collect_overlap = _prepare_testnet_origin(
@@ -6312,19 +6339,13 @@ def _run_testnet_readiness_diagnostic(
 
         def revalidate_clock():
             with trace.stage("clock_revalidation", kind="rest"):
-                if discipline.refresh_due:
-                    try:
-                        discipline.synchronize()
-                    except TestnetClockUnavailable:
-                        pass
-                sent = wall()
-                response = rest.server_time()
-                evidence = _observed_testnet_clock_evidence(
-                    discovery=SimpleNamespace(server_time_response=response),
-                    request_started_at=sent, clock_discipline=discipline,
-                )
-                trace.observe_clock(discipline.report())
-                return evidence
+                try:
+                    if discipline.refresh_due:
+                        with trace.stage("clock_recalibration", kind="rest"):
+                            return _read_testnet_clock_evidence(discipline, rest, wall)
+                    return _read_testnet_clock_evidence(discipline, rest, wall)
+                finally:
+                    trace.observe_clock(discipline.report())
 
         def refresh(generation, previous, *, need_klines):
             bars = previous
@@ -6461,6 +6482,10 @@ def _run_testnet_readiness_diagnostic(
                 "bbo_sources": {symbol: event.stream_name for symbol, event in bbo.items()},
                 "strategy_input_age_seconds": kline_age,
                 "latest_bar_close_age_seconds": close_age,
+                "private_subscription_age_seconds": (now.value - subscribed_at.value).total_seconds(),
+                "kline_source": klines[-1].stream_name if klines else None,
+                "overlap_refresh_pending": pending is not None,
+                "clock_refresh_pending": pending_clock is not None,
                 "clock": clock_report,
             })
             if not reasons and classified != klines[-1].source_event_key:
@@ -6500,6 +6525,11 @@ def _run_testnet_readiness_diagnostic(
                 except TestnetStartRefusal as error:
                     report["strategy_eligibility"] = {
                         "status": "REFUSED", "reason_code": error.reason_code,
+                        **{
+                            name: error.details[name]
+                            for name in ("posture", "placement_allowed", "safety_reason_codes", "evidence")
+                            if name in error.details
+                        },
                     }
                 except (ValueError, RuntimeError) as error:
                     if isinstance(error, TestnetReadinessDeadline):
@@ -6507,6 +6537,11 @@ def _run_testnet_readiness_diagnostic(
                     report["strategy_eligibility"] = {
                         "status": "REFUSED", "category": type(error).__name__,
                     }
+                if len(report["strategy_observations"]) < 64:
+                    report["strategy_observations"].append({
+                        "elapsed_ms": round((elapsed - trace.started) * 1000, 3),
+                        **report["strategy_eligibility"],
+                    })
             if generation is not None and pending_clock is None and (
                 elapsed >= next_clock_check
                 or (

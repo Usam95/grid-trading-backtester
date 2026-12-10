@@ -182,6 +182,32 @@ def test_rest_timeout_or_rate_limit_cannot_extend_quote_freshness(throttled):
     assert (market.work is None) is throttled
 
 
+@pytest.mark.parametrize("retry_update", [101, 102])
+def test_snapshot_behind_depth_gets_only_one_earlier_retry(retry_update):
+    market = RecordedQuotes()
+    market.bridge()
+    market.tick = 3
+    market.selector.poll()
+    market.selector.observe_market(market.depth(102))
+    market.finish_read()
+    assert market.selector.poll() is None
+    assert market.work is None
+    market.tick = 4
+    market.selector.poll()
+    assert market.work is not None
+    market.next_body = market.book(update_id=retry_update)
+    market.finish_read()
+    result = market.selector.poll()
+    if retry_update == 102:
+        assert result.source_sequence == 102
+        assert app._testnet_quote_age(result, market.now()) == timedelta(seconds=0.25)
+    else:
+        assert result is None
+        market.tick = 5
+        market.selector.poll()
+        assert market.work is None
+
+
 def test_rest_selection_rejects_late_receipt_even_if_book_is_unchanged():
     market = RecordedQuotes()
     market.bridge()
