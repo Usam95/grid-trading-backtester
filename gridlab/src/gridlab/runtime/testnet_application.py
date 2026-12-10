@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -661,6 +661,15 @@ def _startup_incident_report(config: "TestnetApplicationConfig", error: TestnetM
         ),
         "order_actions": "none",
     }
+
+
+def _retain_testnet_refusal_clock(
+    error: Exception, clock_discipline: ClockCalibration | None
+) -> None:
+    from gridlab.runtime.testnet import TestnetStartRefusal
+
+    if isinstance(error, TestnetStartRefusal) and clock_discipline is not None:
+        error.details.setdefault("clock_sync", clock_discipline.report())
 
 
 def _start_refusal_from(
@@ -1451,7 +1460,7 @@ def build_testnet_runtime_seed(
         late_fill_postings=(),
         request_submitted=False,
         cancellation_submitted=False,
-        reconciliation_complete=True,
+        reconciliation_complete=False,
         activation_committed=False,
         replacement_order_ids=(),
         grid_lifecycle="ACTIVE",
@@ -2016,6 +2025,7 @@ def _derive_testnet_session_safety_evaluation(
         TestnetUnmanagedBalanceDeltaV1,
     )
     from gridlab.runtime.testnet_reconciliation import TestnetRestOverlapEvidence
+    from gridlab.runtime.testnet import TestnetStartRefusal
 
     if not isinstance(control_path_observed_at, DomainTime):
         raise TypeError("Testnet safety requires a current observed control-path time")
@@ -2028,6 +2038,11 @@ def _derive_testnet_session_safety_evaluation(
         raise RuntimeError("current Testnet safety requires the retained complete REST overlap")
     if seed is None or getattr(seed, "environment", None) != "testnet":
         raise RuntimeError("current Testnet safety requires the original persisted Testnet seed")
+    if not _venue_rules_materially_match(seed.venue_rules, session.venue_rules):
+        raise TestnetStartRefusal(
+            "VENUE_RULES_CHANGED",
+            "current Testnet symbol filters differ from the persisted plan rules",
+        )
     if best_bid_event is None or getattr(best_bid_event, "book_ticker", None) is None:
         raise RuntimeError("current Testnet safety requires a current Testnet best bid")
     if clock_evidence is None or subscribed_at is None:
@@ -2229,7 +2244,7 @@ def _derive_testnet_session_safety_evaluation(
         control_path_observed_at=control_path_observed_at,
         private_stream_observed_at=session.private_stream_last_received_at,
     )
-    return _derive_testnet_startup_safety_evaluation(
+    evaluation = _derive_testnet_startup_safety_evaluation(
         config=session.config,
         activation=SimpleNamespace(epoch=seed.active_epoch),
         venue_rules=session.venue_rules,
@@ -2243,6 +2258,10 @@ def _derive_testnet_session_safety_evaluation(
         runtime_lifecycle=runtime_lifecycle,
         effective_managed_orders=len(rest_evidence.open_orders),
     )
+    # The safety input fingerprint retains the newly observed venue evidence.
+    # Fill and continuation authorization use the equivalent persisted rule
+    # identity that the reviewed epoch and order terms bind.
+    return replace(evaluation, venue_evidence_id=seed.venue_rules.evidence_id)
 
 
 def _int_setting(values: Mapping[str, str], name: str, default: int) -> int:
@@ -2507,6 +2526,21 @@ def fresh_testnet_klines_for_runtime_ingress(
         <= maximum_freshness
     )
     return selected
+
+
+def _testnet_warmup_for_runtime_ingress(
+    events: tuple[BinancePublicMarketEvent, ...],
+    *,
+    observation_window: timedelta,
+    committed_at: DomainTime,
+) -> tuple[BinancePublicMarketEvent, ...]:
+    """Keep enough observed REST history for active-generation decisions."""
+    interval = timedelta(minutes=1)
+    needed = max(2, observation_window // interval)
+    fresh = fresh_testnet_klines_for_runtime_ingress(events, committed_at=committed_at)
+    if observation_window % interval or len(events) < needed or not fresh or fresh[-1] != events[-1]:
+        raise ValueError("Testnet REST warmup lacks a current, complete adaptation window")
+    return events[-needed:]
 
 
 class TestnetMarketDataRuntimeIngress:
@@ -2776,6 +2810,13 @@ def initialize_testnet_runtime(
     return runtime
 
 
+def _testnet_stop_budget_snapshot(runtime: object):
+    stop_budget = getattr(runtime, "testnet_stop_budget_snapshot", None)
+    if callable(stop_budget):
+        return stop_budget()
+    return runtime.testnet_budget_snapshot()
+
+
 def testnet_application_evidence_report(
     config: TestnetApplicationConfig,
     runtime: object,
@@ -2785,7 +2826,11 @@ def testnet_application_evidence_report(
 ) -> dict[str, object]:
     """Build a redacted local evidence view from durable runtime facts."""
     context = runtime.testnet_context
-    budget = runtime.testnet_budget_snapshot()
+    budget = (
+        _testnet_stop_budget_snapshot(runtime)
+        if lifecycle_action in {"stop", "active-session-stopped"}
+        else runtime.testnet_budget_snapshot()
+    )
     limits = budget.effective_limits
     projection = runtime.projection()
     preview = getattr(operator_receipt, "preview", None)
@@ -2826,8 +2871,10 @@ def testnet_application_evidence_report(
                 budget.cumulative_submitted_quote_notional.decimal
             ),
             "open_managed_orders": budget.open_managed_orders,
-            "managed_capital_quote_equivalent_usdt": str(
-                budget.managed_capital_quote_equivalent.decimal
+            "managed_capital_quote_equivalent_usdt": (
+                str(budget.managed_capital_quote_equivalent.decimal)
+                if budget.managed_capital_quote_equivalent is not None
+                else None
             ),
             "active_since": (
                 budget.active_since.identity_payload() if budget.active_since is not None else None
@@ -3792,8 +3839,9 @@ def _rebind_testnet_market_generation(
         prior_generation_identity=previous_generation.source_identity,
     )
     bound_at = clock()
-    ingress_klines = fresh_testnet_klines_for_runtime_ingress(
+    ingress_klines = _testnet_warmup_for_runtime_ingress(
         replacement_klines,
+        observation_window=session.seed.active_epoch.configuration.adaptation_policy.observation_window,
         committed_at=bound_at,
     )
     ingress = session.market_ingress
@@ -4387,7 +4435,7 @@ def _refresh_testnet_strategy_input(
     new_bars = tuple(event for event in fetched if event.source_sequence > latest_known)
     if new_bars:
         committed_at = clock()
-        for event in fresh_testnet_klines_for_runtime_ingress(new_bars, committed_at=committed_at):
+        for event in new_bars:
             receipt = session.market_ingress.admit(event, committed_at=committed_at)
             if not getattr(receipt, "admitted", False):
                 raise RuntimeError("newly completed Testnet Kline was rejected during final readiness")
@@ -4632,12 +4680,12 @@ def run_testnet_active_session(
     if action not in {"start", "restart", "stop"}:
         raise ValueError("Testnet active session supports start, restart, or stop")
     wall_clock = _session_testnet_clock(session, clock)
-    budget = session.runtime.testnet_budget_snapshot()
-    limits = budget.effective_limits
-    if action != "stop" and budget.active_since is None:
-        raise RuntimeError("Testnet active clock has no durable confirmed START boundary")
-    if session.private_frame_pump is None:
-        session.private_frame_pump = _PrivateTestnetFramePump(session)
+    if action != "stop":
+        budget = session.runtime.testnet_budget_snapshot()
+        if budget.active_since is None:
+            raise RuntimeError("Testnet active clock has no durable confirmed START boundary")
+        if session.private_frame_pump is None:
+            session.private_frame_pump = _PrivateTestnetFramePump(session)
 
     def consume_public_record(record: object) -> bool:
         if isinstance(record, BinanceGenerationClosed):
@@ -4718,7 +4766,7 @@ def run_testnet_active_session(
         if action != "stop":
             assert budget.active_since is not None
             active_deadline = budget.active_since.value + timedelta(
-                seconds=limits.active_duration_seconds
+                seconds=budget.effective_limits.active_duration_seconds
             )
             while wall_clock().value < active_deadline:
                 if stop_requested():
@@ -4794,7 +4842,7 @@ def run_testnet_active_session(
             )
             from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
 
-            budget = session.runtime.testnet_budget_snapshot()
+            budget = _testnet_stop_budget_snapshot(session.runtime)
             unresolved = SQLiteModeIsolatedRuntime.load_testnet_recovery_targets(
                 session.config.database_path.expanduser()
             )
@@ -5041,13 +5089,13 @@ def _testnet_startup_market_events(
     current_best_bid_event: BinancePublicMarketEvent,
     fee_reserve_events: Sequence[BinancePublicMarketEvent],
 ) -> tuple[BinancePublicMarketEvent, ...]:
-    """Return the bootstrap candle and valuation events for runtime ingress."""
+    """Deliver the closed warmup window before valuation evidence."""
     if not closed_kline_events:
         raise RuntimeError("Testnet startup requires a closed Kline for runtime plan admission")
     latest_kline = closed_kline_events[-1]
     if latest_kline.kind.value != "KLINE" or latest_kline.closed_kline is None:
         raise RuntimeError("Testnet startup plan evidence must end with a closed Kline")
-    return (latest_kline, current_best_bid_event, *fee_reserve_events)
+    return (*closed_kline_events, current_best_bid_event, *fee_reserve_events)
 
 
 def start_new_testnet_application(
@@ -5338,10 +5386,14 @@ def start_new_testnet_application(
         if generation is not None:
             ingress = TestnetMarketDataRuntimeIngress(runtime=runtime, config=config)
             ingress.adopt_initial_generation(generation)
-            # The seed's bootstrap window alone is not runtime-admitted strategy
-            # evidence; persist its latest closed Kline in the active generation.
+            # Retain the strategy's bounded Kline history for immediate fills,
+            # whose decisions use closed bars in the durable active generation.
             startup_market_events = _testnet_startup_market_events(
-                closed_kline_events=klines,
+                closed_kline_events=_testnet_warmup_for_runtime_ingress(
+                    klines,
+                    observation_window=built.seed.active_epoch.configuration.adaptation_policy.observation_window,
+                    committed_at=decision_time,
+                ),
                 current_best_bid_event=best_bid_event,
                 fee_reserve_events=tuple(
                     fee_reserve_events[symbol] for symbol in sorted(fee_reserve_events)
@@ -5392,6 +5444,7 @@ def start_new_testnet_application(
         )
         return session
     except Exception as startup_error:
+        _retain_testnet_refusal_clock(startup_error, clock_discipline)
         _close_testnet_startup_resources_preserving_error(
             startup_error,
             private_connection,
@@ -5665,6 +5718,8 @@ def _open_existing_testnet_runtime(config: TestnetApplicationConfig) -> object:
 
 def _venue_rules_materially_match(left: object, right: object) -> bool:
     fields = (
+        "environment",
+        "foreign_open_orders",
         "symbol_status",
         "spot_trading_allowed",
         "limit_maker_supported",
@@ -5718,8 +5773,9 @@ def _open_existing_testnet_application_session(
     rest_api_factory: Callable[[object], object] | None = None,
     public_record_pump_factory: Callable[[TestnetApplicationConfig], object] | None = None,
     private_stream_client_factory: Callable[[object], object] | None = None,
+    cancel_only: bool = False,
 ) -> TestnetApplicationStartupSession:
-    """Reconcile a saved run, then bind fresh Testnet streams and Kline overlap."""
+    """Reconcile a saved run and collect placement evidence when needed."""
     from dataclasses import replace
 
     from gridlab.canonical.events import EventSource
@@ -5759,6 +5815,32 @@ def _open_existing_testnet_application_session(
     rest_overlap_evidence = reopen_evidence[0]
     snapshot = SQLiteModeIsolatedRuntime.load_testnet_seed_snapshot(config.database_path.expanduser())
     saved_rules = snapshot.seed.venue_rules
+    if cancel_only:
+        saved_mode = (
+            TestnetMode.ORDER_SMOKE if snapshot.seed.active_epoch is None else TestnetMode.STRATEGY
+        )
+        saved_symbol = f"{snapshot.context.base_asset}{snapshot.context.quote_asset}"
+        if config.mode is not saved_mode or config.symbol != saved_symbol:
+            raise RuntimeError("Testnet STOP configuration differs from the stored mode or symbol")
+        # STOP uses the persisted order terms and authenticated REST overlap.
+        # The placement-only public stream, regime and clock gates do not
+        # control cancellation of registry-bound orders.
+        return TestnetApplicationStartupSession(
+            runtime=runtime,
+            config=config,
+            credential=credential,
+            rest_api=rest_api,
+            market_pump=None,
+            private_client=None,
+            private_connection=None,
+            market_ingress=None,
+            active_market_generation=None,
+            latest_closed_klines=(),
+            venue_rules=saved_rules,
+            seed=snapshot.seed,
+            rest_overlap_evidence=rest_overlap_evidence,
+            clock_discipline=clock_discipline,
+        )
     clock_request_started_at = wall_clock()
     discovery = discover_testnet_venue_rules(
         rest_api,
@@ -5825,6 +5907,7 @@ def _open_existing_testnet_application_session(
             _attach_testnet_private_supervisor(session)
             return session
         except Exception as startup_error:
+            _retain_testnet_refusal_clock(startup_error, clock_discipline)
             if session is not None:
                 _close_testnet_startup_resources_preserving_error(startup_error, session)
             else:
@@ -5874,8 +5957,9 @@ def _open_existing_testnet_application_session(
         ingress = TestnetMarketDataRuntimeIngress(runtime=runtime, config=config)
         ingress.adopt_recovered_generation(previous_generation)
         decision_time = wall_clock()
-        ingress_klines = fresh_testnet_klines_for_runtime_ingress(
+        ingress_klines = _testnet_warmup_for_runtime_ingress(
             replacement_klines,
+            observation_window=snapshot.seed.active_epoch.configuration.adaptation_policy.observation_window,
             committed_at=decision_time,
         )
         ingress.bind_generation(
@@ -5974,6 +6058,7 @@ def _open_existing_testnet_application_session(
         )
         return session
     except Exception as startup_error:
+        _retain_testnet_refusal_clock(startup_error, clock_discipline)
         if session is not None:
             _close_testnet_startup_resources_preserving_error(startup_error, session)
         else:
@@ -6175,6 +6260,9 @@ def main(
                 if session is not None and session.clock_discipline is not None:
                     payload["clock_sync"] = session.clock_discipline.report()
             except TestnetStartRefusal as refusal:
+                _retain_testnet_refusal_clock(
+                    refusal, session.clock_discipline if session is not None else None
+                )
                 payload = refusal.report()
                 payload["action"] = "plan-preview"
                 destination = getattr(args, "evidence_file", None)
@@ -6234,6 +6322,7 @@ def main(
                     opened = _open_existing_testnet_application_session(
                         config,
                         clock=clock,
+                        **({"cancel_only": True} if args.action == "stop" else {}),
                     )
                 except (TestnetStartRefusal, TestnetMarketStartupIncident) as reopen_refusal:
                     if args.action not in {"start", "restart"}:
@@ -6372,6 +6461,9 @@ def main(
                 )
                 if refusal is None:
                     raise
+                _retain_testnet_refusal_clock(
+                    refusal, session.clock_discipline if session is not None else None
+                )
                 refusal_payload = refusal.report()
                 refusal_payload["action"] = args.action
                 refusal_payload["stop_latched_after_refusal"] = stop_latched

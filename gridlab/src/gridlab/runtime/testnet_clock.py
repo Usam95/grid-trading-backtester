@@ -440,6 +440,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
                 "healthy": False,
                 "placement_ready": False,
                 "reason": error or "clock_not_synchronized",
+                "validation_reason": check.reason if check is not None else None,
                 "raw_local_clock_deviation_ms": None,
                 "applied_correction_ms": None,
                 "calibration_quality": {
@@ -503,6 +504,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
             "healthy": healthy,
             "placement_ready": self.placement_ready,
             "reason": reason,
+            "validation_reason": check.reason if check is not None else None,
             "raw_local_clock_deviation_ms": (
                 format(raw_local_deviation_ms, "f")
                 if raw_local_deviation_ms is not None

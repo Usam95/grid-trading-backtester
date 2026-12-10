@@ -4033,6 +4033,7 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
         "strategy_trend_after_rollover",
         "frozen_posture_at_start",
         "long_startup_same_bar",
+        "fill_restart_stop",
     ],
 )
 def test_recorded_strategy_application_previews_starts_and_dispatches_first_canonical_order(
@@ -4052,6 +4053,8 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         CommandDispatchObservation,
         IngressItemKind,
         RuntimeIngressItem,
+        TestnetAccountState,
+        TestnetAssetBalance,
         VenueOrderState,
     )
     from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
@@ -4083,6 +4086,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         def __init__(self) -> None:
             self.paths: list[str] = []
             self.open_order_rows: list[dict[str, object]] = []
+            self.trade_rows: list[dict[str, object]] = []
             self.balances = {
                 "BTC": {"free": Decimal("0.001"), "locked": Decimal("0")},
                 "USDT": {"free": Decimal("1000"), "locked": Decimal("0")},
@@ -4092,6 +4096,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             self.account_update_time_ms: int | None = None
             self.reconciled_order_counts: list[int] = []
             self.venue_order_ids_by_client_id: dict[str, str] = {}
+            self.runtime = None
 
         def accept_order(self, command) -> str:
             order_id = self.next_order_id
@@ -4167,7 +4172,21 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
 
         def open_orders(self, *, symbol: str | None = None):
             assert symbol == "BTCUSDT"
-            return self.evidence("/api/v3/openOrders", list(self.open_order_rows))
+            return self.evidence(
+                "/api/v3/openOrders",
+                [
+                    row for row in self.open_order_rows
+                    if row["status"] in {"NEW", "PARTIALLY_FILLED"}
+                ],
+            )
+
+        def query_order(self, *, symbol: str, orig_client_order_id: str):
+            assert symbol == "BTCUSDT"
+            row = next(
+                item for item in self.open_order_rows
+                if item["clientOrderId"] == orig_client_order_id
+            )
+            return self.evidence("/api/v3/order", dict(row))
 
         def my_trades(self, *, symbol: str, order_id=None, from_id=None, limit=1000):
             assert symbol == "BTCUSDT"
@@ -4191,8 +4210,38 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             ]
             return self.evidence(
                 "/api/v3/myTrades",
-                [row for row in history if from_id is None or row["id"] >= from_id],
+                [
+                    row
+                    for row in (*history, *self.trade_rows)
+                    if (from_id is None or row["id"] >= from_id)
+                    and (order_id is None or row["orderId"] == order_id)
+                ],
             )
+
+        def cancel_order(self, command) -> str:
+            intent = next(
+                state.intent
+                for state in self.runtime.command_states()
+                if state.intent.managed_order_id == command.managed_order_id
+                and state.intent.command_kind.value != "CANCEL_MANAGED_ORDER"
+            )
+            client_order_id = managed_client_order_id(intent)
+            venue_order_id = self.venue_order_ids_by_client_id[client_order_id]
+            for row in self.open_order_rows:
+                if row["clientOrderId"] == client_order_id:
+                    row["status"] = "CANCELED"
+                    row["updateTime"] = int(clock().value.timestamp() * 1000)
+                    remaining = Decimal(row["origQty"]) - Decimal(row["executedQty"])
+                    asset = "USDT" if intent.side == "BUY" else "BTC"
+                    release = (
+                        remaining * Decimal(intent.price.decimal)
+                        if intent.side == "BUY"
+                        else remaining
+                    )
+                    self.balances[asset]["locked"] -= release
+                    self.balances[asset]["free"] += release
+            self.account_update_time_ms = int(clock().value.timestamp() * 1000)
+            return venue_order_id
 
         def account(self):
             nonlocal account_calls
@@ -4534,14 +4583,19 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             follow_on_authorization=None,
         ):
             self.commands.append(command)
-            venue_order_id = api.accept_order(command)
+            if command.command_kind.value == "CANCEL_MANAGED_ORDER":
+                venue_order_id = api.cancel_order(command)
+                venue_order_state = VenueOrderState.CANCELLED
+            else:
+                venue_order_id = api.accept_order(command)
+                venue_order_state = VenueOrderState.OPEN
             observation = CommandDispatchObservation(
                 schema_version="runtime-command-dispatch-observation/v1",
                 command_id=command.command_id,
                 managed_order_id=command.managed_order_id,
                 acknowledgement=CommandAcknowledgement.ACCEPTED,
                 venue_order_id=venue_order_id,
-                venue_order_state=VenueOrderState.OPEN,
+                venue_order_state=venue_order_state,
                 observed_at=dispatched_at,
                 reason="recorded_strategy_initial_order_acknowledgement",
                 attempt_number=attempt_number,
@@ -4582,18 +4636,32 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     original_open = testnet_application._open_existing_testnet_application_session
     session_clock = lambda: DomainTime(app_clock[0])  # noqa: E731
     reopened_pumps: list[_Pump] = []
+    resumed_sessions: list[TestnetApplicationStartupSession] = []
+    strategy_budget_before_restart: list[tuple[DomainTime, int]] = []
 
-    def open_existing(_config, *, clock=None):
+    def open_existing(_config, *, clock=None, cancel_only=False):
+        if cancel_only:
+            return original_open(
+                _config,
+                clock=session_clock,
+                monotonic=lambda: 0.0,
+                rest_api_factory=rest_api_factory,
+                cancel_only=True,
+            )
         if scenario in {
             "completed_bar_rollover",
             "venue_rules_changed_after_rollover",
             "strategy_trend_after_rollover",
+            "fill_restart_stop",
         }:
             # Production reopen path: fresh Kline REST window, new generation, and
             # a stale queued BBO that must be skipped in favour of the current one.
             replacement = replace(
                 generation,
-                source_identity=content_identity("recorded-strategy-market-generation", 2),
+                source_identity=content_identity(
+                    "recorded-strategy-market-generation",
+                    2 + len(reopened_pumps),
+                ),
                 started_at=session_clock(),
             )
             pump = _Pump(
@@ -4641,10 +4709,39 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         clock,
         stop_command_applied,
     ):
-        assert action == "start"
-        assert stop_command_applied is False
         assert supplied_adapter is adapter
         runtime = session.runtime
+        if scenario == "fill_restart_stop":
+            api.runtime = runtime
+        if action == "restart":
+            assert scenario == "fill_restart_stop"
+            assert stop_command_applied is False
+            before_active, before_intents = strategy_budget_before_restart[-1]
+            budget = runtime.testnet_budget_snapshot()
+            assert budget.active_since == before_active
+            assert budget.placement_intents == before_intents
+            assert budget.open_managed_orders == 1
+            resumed_sessions.append(session)
+            return {"lifecycle_action": "restart", "restart_recovered": True}
+        if action == "stop":
+            assert scenario == "fill_restart_stop"
+            assert stop_command_applied is True
+            assert session.market_pump is None
+            assert session.current_best_bid_event is None
+            from gridlab.runtime.testnet_application import run_testnet_active_session
+
+            report = run_testnet_active_session(
+                session,
+                supplied_adapter,
+                action="stop",
+                operator_id=operator_id,
+                clock=clock,
+                stop_command_applied=True,
+            )
+            resumed_sessions.append(session)
+            return report
+        assert action == "start"
+        assert stop_command_applied is False
         while runtime.process_next(committed_at=clock()) is not None:
             pass
         budget = runtime.testnet_budget_snapshot()
@@ -4690,6 +4787,179 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         ).venue_order_id == api.venue_order_ids_by_client_id[
             managed_client_order_id(dispatched.intent)
         ]
+        if scenario == "fill_restart_stop":
+            from test_ticket164_testnet_runtime import _new_execution, _new_update
+
+            buy_state = next(
+                state
+                for state in runtime.command_states()
+                if state.intent.command_kind.value in {"BOOTSTRAP_BUY", "PLACE_RUNG_ORDER"}
+                and state.intent.side == "BUY"
+            )
+            buy = buy_state.intent
+            client_id = managed_client_order_id(buy)
+            binding = runtime.testnet_order_binding(client_id)
+            assert binding.venue_order_id is not None
+            original = ExactDecimal.parse(
+                format(buy.quantity.decimal, "f"), kind="native_asset_quantity"
+            )
+            venue_order_id = api.venue_order_ids_by_client_id[client_id]
+            row = next(item for item in api.open_order_rows if item["clientOrderId"] == client_id)
+            first_base = ExactDecimal.parse(
+                format(session.venue_rules.step_size.decimal, "f"),
+                kind="native_asset_quantity",
+            )
+            assert first_base.decimal < original.decimal
+            first_quote = ExactDecimal.parse(
+                format(first_base.decimal * buy.price.decimal, "f"),
+                kind="native_asset_quantity",
+            )
+            total_quote = ExactDecimal.parse(
+                format(original.decimal * buy.price.decimal, "f"),
+                kind="native_asset_quantity",
+            )
+
+            def post_execution(
+                *, trade_id: int, quantity: ExactDecimal, cumulative_base: ExactDecimal,
+                cumulative_quote: ExactDecimal, status: str, occurred_at: DomainTime,
+            ) -> None:
+                quote_quantity = ExactDecimal.parse(
+                    format(quantity.decimal * buy.price.decimal, "f"),
+                    kind="native_asset_quantity",
+                )
+                update = _new_update(
+                    seed=session.seed,
+                    generation_id=runtime.testnet_context.generation_id,
+                    account_scope_id=runtime.testnet_context.account_scope_id,
+                    client_order_id=client_id,
+                    venue_order_id=venue_order_id,
+                    original=original,
+                    status=status,
+                    cumulative_base=cumulative_base,
+                    cumulative_quote=cumulative_quote,
+                    event_time=occurred_at,
+                    source_key=f"application-recorded:{trade_id}:status",
+                )
+                execution = _new_execution(
+                    seed=session.seed,
+                    generation_id=runtime.testnet_context.generation_id,
+                    account_scope_id=runtime.testnet_context.account_scope_id,
+                    client_order_id=client_id,
+                    venue_order_id=venue_order_id,
+                    trade_id=trade_id,
+                    side="BUY",
+                    base_quantity=quantity,
+                    quote_quantity=quote_quantity,
+                    price=buy.price,
+                    commission_quantity=ExactDecimal.parse("0.005", kind="native_asset_quantity"),
+                    commission_asset="USDT",
+                    event_time=occurred_at,
+                    channel="user-data-stream",
+                )
+                receipt = runtime.admit_testnet_observation(
+                    order_update=update,
+                    execution=execution,
+                    admitted_at=execution.received_time,
+                )
+                assert receipt.admitted
+                app_clock[0] = execution.received_time.value + timedelta(milliseconds=1)
+                while runtime.process_next(committed_at=clock()) is not None:
+                    pass
+                self_amount = quantity.decimal
+                gross_quote = quote_quantity.decimal
+                fee_quote = Decimal("0.005")
+                api.balances["USDT"]["locked"] -= gross_quote
+                api.balances["USDT"]["free"] -= fee_quote
+                api.balances["BTC"]["free"] += self_amount
+                api.account_update_time_ms = int(occurred_at.value.timestamp() * 1000)
+                row["status"] = status
+                row["executedQty"] = format(cumulative_base.decimal, "f")
+                row["cummulativeQuoteQty"] = format(cumulative_quote.decimal, "f")
+                row["updateTime"] = int(occurred_at.value.timestamp() * 1000)
+                api.trade_rows.append(
+                    {
+                        "symbol": "BTCUSDT",
+                        "id": trade_id,
+                        "orderId": int(venue_order_id),
+                        "orderListId": -1,
+                        "price": format(buy.price.decimal, "f"),
+                        "qty": format(quantity.decimal, "f"),
+                        "quoteQty": format(quote_quantity.decimal, "f"),
+                        "commission": "0.005",
+                        "commissionAsset": "USDT",
+                        "time": int(occurred_at.value.timestamp() * 1000),
+                        "isBuyer": True,
+                        "isMaker": True,
+                        "isBestMatch": True,
+                    }
+                )
+
+            partial_at = clock()
+            post_execution(
+                trade_id=42,
+                quantity=first_base,
+                cumulative_base=first_base,
+                cumulative_quote=first_quote,
+                status="PARTIALLY_FILLED",
+                occurred_at=partial_at,
+            )
+            testnet_application._refresh_testnet_active_account_overlap(session, clock=clock)
+            assert len(runtime.allocation_projection().fills) == 1
+            assert runtime.allocation_projection().fills[0].base_quantity == first_base.decimal
+
+            remaining = ExactDecimal.parse(
+                format(original.decimal - first_base.decimal, "f"),
+                kind="native_asset_quantity",
+            )
+            post_execution(
+                trade_id=43,
+                quantity=remaining,
+                cumulative_base=original,
+                cumulative_quote=total_quote,
+                status="FILLED",
+                occurred_at=clock(),
+            )
+            testnet_application._refresh_testnet_active_account_overlap(session, clock=clock)
+            fills = runtime.allocation_projection().fills
+            assert len(fills) == 2  # REST overlap is financially idempotent.
+            assert sum((fill.base_quantity for fill in fills), Decimal("0")) == original.decimal
+            assert sum((fill.quote_quantity for fill in fills), Decimal("0")) == total_quote.decimal
+            assert runtime.allocation_projection().fee_paid("USDT") == Decimal("0.01")
+
+            resolved_fill_consequences = testnet_application._resolve_testnet_session_fill_consequences(
+                session, clock=clock
+            )
+            while runtime.process_next(committed_at=clock()) is not None:
+                pass
+            # The authenticated REST refresh above resolves the terminal fill
+            # before this explicit retry. The saved canonical pair must be
+            # dispatched once and must not be re-admitted by a second resolution.
+            assert resolved_fill_consequences == 0
+            paired_states = tuple(
+                state
+                for state in runtime.command_states()
+                if state.intent.exact_order_intent is not None
+                and state.intent.exact_order_intent.role == "paired_sell"
+            )
+            assert len(paired_states) == 1, paired_states
+            paired_state = paired_states[0]
+            paired = paired_state.intent
+            app_clock[0] += timedelta(milliseconds=10)
+            assert testnet_application._dispatch_testnet_outbox_until_idle(
+                session,
+                supplied_adapter,
+                clock=clock,
+                max_commands=4,
+            ) >= 1
+            assert runtime.testnet_order_binding(
+                managed_client_order_id(paired)
+            ).venue_order_id == api.venue_order_ids_by_client_id[
+                managed_client_order_id(paired)
+            ]
+            budget = runtime.testnet_budget_snapshot()
+            assert budget.open_managed_orders == 1
+            assert budget.placement_intents == len(preview.order_intents) + 1
+            strategy_budget_before_restart.append((budget.active_since, budget.placement_intents))
         return {"lifecycle_action": "start", "started": True}
 
     preview_cause = (
@@ -4700,7 +4970,8 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     inner_runner = session_runner
 
     def recording_runner(session, supplied_adapter, **kwargs):
-        rolled_bars.append(session.latest_closed_klines[-1].closed_kline.open_time_ms)
+        if kwargs["action"] == "start":
+            rolled_bars.append(session.latest_closed_klines[-1].closed_kline.open_time_ms)
         return inner_runner(session, supplied_adapter, **kwargs)
 
     confirmed_digest = preview.preview_digest
@@ -4775,7 +5046,9 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         environ=env,
     )
     start_report = json.loads(capsys.readouterr().out)
-    if scenario not in {"same_bar", "completed_bar_rollover", "long_startup_same_bar"}:
+    if scenario not in {
+        "same_bar", "completed_bar_rollover", "long_startup_same_bar", "fill_restart_stop"
+    }:
         expected_codes = {
             "venue_rules_changed_after_rollover": {"VENUE_RULES_CHANGED"},
             "digest_mismatch": {"PREVIEW_DIGEST_MISMATCH"},
@@ -4819,32 +5092,96 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             DomainTime(app_clock[0] - timedelta(seconds=6)),
             DomainTime(app_clock[0]),
         ]
-    assert len(adapter.commands) == len(preview.order_intents)
-    assert [managed_client_order_id(command) for command in adapter.commands] == [
-        intent.client_order_id for intent in preview.order_intents
-    ]
-    assert api.reconciled_order_counts[-len(adapter.commands):] == list(
-        range(1, len(adapter.commands) + 1)
+    if scenario != "fill_restart_stop":
+        assert len(adapter.commands) == len(preview.order_intents)
+        assert [managed_client_order_id(command) for command in adapter.commands] == [
+            intent.client_order_id for intent in preview.order_intents
+        ]
+        assert api.reconciled_order_counts[-len(adapter.commands):] == list(
+            range(1, len(adapter.commands) + 1)
+        )
+        assert all(command.command_kind.value in {
+            "BOOTSTRAP_BUY",
+            "PLACE_RUNG_ORDER",
+        } for command in adapter.commands)
+    else:
+        assert len(adapter.commands) == len(preview.order_intents) + 1
+        assert [managed_client_order_id(command) for command in adapter.commands[:len(preview.order_intents)]] == [
+            intent.client_order_id for intent in preview.order_intents
+        ]
+        assert adapter.commands[-1].exact_order_intent.role == "paired_sell"
+    expected_placement_count = len(preview.order_intents) + (
+        1 if scenario == "fill_restart_stop" else 0
     )
-    assert all(command.command_kind.value in {
-        "BOOTSTRAP_BUY",
-        "PLACE_RUNG_ORDER",
-    } for command in adapter.commands)
-    assert (
-        startup_session.runtime.testnet_budget_snapshot().placement_intents
-        == len(preview.order_intents)
-    )
-    # Durable quote reservation covers exactly the placed orders: planned BUY
-    # rungs may outnumber placed orders (a BUY rung that is the paired target of
-    # an earlier initial BUY is not placed), but never the reverse.
-    placed_notional = sum(
-        (intent.price.decimal * intent.quantity.decimal for intent in preview.order_intents),
-        Decimal("0"),
-    )
-    reserved = startup_session.runtime.allocation_projection().balance(
-        "USDT", Account.RESERVED
-    )
-    assert reserved == placed_notional, (reserved, placed_notional)
+    assert startup_session.runtime.testnet_budget_snapshot().placement_intents == expected_placement_count
+    if scenario != "fill_restart_stop":
+        # Durable quote reservation covers exactly the placed orders: planned BUY
+        # rungs may outnumber placed orders (a BUY rung that is the paired target of
+        # an earlier initial BUY is not placed), but never the reverse.
+        placed_notional = sum(
+            (intent.price.decimal * intent.quantity.decimal for intent in preview.order_intents),
+            Decimal("0"),
+        )
+        reserved = startup_session.runtime.allocation_projection().balance(
+            "USDT", Account.RESERVED
+        )
+        assert reserved == placed_notional, (reserved, placed_notional)
+
+    if scenario == "fill_restart_stop":
+        assert strategy_budget_before_restart
+        app_clock[0] += timedelta(seconds=1)
+        restart_result = application_main(
+            [
+                "restart",
+                "--confirm-start",
+                "--confirm-plan-digest",
+                preview.preview_digest,
+                "--operator-id",
+                "recorded-strategy-restart",
+            ],
+            adapter_factory=lambda *_args, **_kwargs: adapter,
+            session_runner=recording_runner,
+            clock=session_clock,
+            environ=env,
+        )
+        restart_report = json.loads(capsys.readouterr().out)
+        assert restart_result == 0, restart_report
+        assert restart_report["lifecycle_action"] == "restart"
+        assert restart_report["restart_recovered"] is True
+        resumed = resumed_sessions[-1]
+        assert resumed.venue_rules.evidence_id != startup_session.venue_rules.evidence_id
+        assert resumed.venue_rules.tick_size == startup_session.venue_rules.tick_size
+        assert resumed.venue_rules.step_size == startup_session.venue_rules.step_size
+        assert resumed.runtime.testnet_budget_snapshot().active_since == strategy_budget_before_restart[-1][0]
+        assert resumed.runtime.testnet_budget_snapshot().placement_intents == strategy_budget_before_restart[-1][1]
+
+        # The STOP request uses a REST-only reopen and succeeds without a usable
+        # public market stream. Advance beyond the last mark to cover valuation-free
+        # cancellation and terminal reconciliation.
+        app_clock[0] += timedelta(seconds=6)
+        stop_result = application_main(
+            ["stop", "--confirm-stop", "--operator-id", "recorded-strategy-stop"],
+            adapter_factory=lambda *_args, **_kwargs: adapter,
+            session_runner=recording_runner,
+            clock=session_clock,
+            environ=env,
+        )
+        stop_report = json.loads(capsys.readouterr().out)
+        assert stop_result == 0, stop_report
+        assert stop_report["lifecycle_action"] == "active-session-stopped"
+        assert stop_report["stop_reconciliation"]["complete"] is True, stop_report
+        assert stop_report["stop_reconciliation"]["open_managed_orders"] == 0
+        final_session = resumed_sessions[-1]
+        final_runtime = final_session.runtime
+        final_budget = final_runtime.testnet_stop_budget_snapshot()
+        assert final_budget.open_managed_orders == 0
+        assert api.open_orders(symbol="BTCUSDT").body == []
+        assert final_runtime.allocation_projection().balance("USDT", Account.RESERVED) == Decimal("0")
+        assert final_runtime.allocation_projection().balance("BTC", Account.RESERVED) == Decimal("0")
+        assert not any(
+            state.lifecycle.value in {"OUTCOME_UNKNOWN", "UNRESOLVED", "CANCELLATION_PENDING"}
+            for state in final_runtime.command_states()
+        )
 
 
 def test_strategy_stop_schedules_only_registry_bound_strategy_order_cancellations(
@@ -5586,6 +5923,7 @@ def test_testnet_application_reconnect_requires_recorded_rest_kline_bridge(
     runtime = _Runtime()
     ingress = TestnetMarketDataRuntimeIngress(runtime=runtime, config=config)
     ingress.adopt_initial_generation(previous_generation)
+    adaptation_policy = SimpleNamespace(observation_window=timedelta(minutes=5))
     session = TestnetApplicationStartupSession(
         runtime=runtime,
         config=config,
@@ -5598,6 +5936,11 @@ def test_testnet_application_reconnect_requires_recorded_rest_kline_bridge(
         active_market_generation=previous_generation,
         latest_closed_klines=prior_events,
         venue_rules=object(),
+        seed=SimpleNamespace(
+            active_epoch=SimpleNamespace(
+                configuration=SimpleNamespace(adaptation_policy=adaptation_policy)
+            )
+        ),
         market_gap_open=True,
     )
 
@@ -5623,7 +5966,10 @@ def test_testnet_application_reconnect_requires_recorded_rest_kline_bridge(
     assert runtime.generation_events[0][0] == "closed"
     assert runtime.generation_events[1][0] == "reconciled"
     assert runtime.generation_events[1][3].startswith("sha256:")
-    assert runtime.admitted_events
+    assert len(runtime.admitted_events) == 5
+    assert tuple(item["market_event"].open_time_ms for item in runtime.admitted_events) == tuple(
+        int(row[0]) for row in prior_rows[-5:]
+    )
     assert all(
         item["generation"].source_identity == session.market_ingress.generation.source_identity
         for item in runtime.admitted_events

@@ -155,6 +155,13 @@ on that same public generation. Market input
 must be bound to the current Testnet market-data generation; after a reconnect,
 the runtime must reconcile the gap before admitting new exposure.
 
+The runtime records the most recent policy-required REST warmup bars under
+the active generation so a fill can produce its paired decision before five
+new live bars have closed. The historical records retain venue close times
+and exact source payloads. Runtime decisions still require a current latest
+bar and continuous history. Equivalent REST and WebSocket observations of
+one closed bar count once. Conflicting OHLCV fails reconciliation.
+
 After bootstrap and private-stream setup, startup repeats the authenticated
 account/order/trade overlap and refreshes the required public BBO marks before
 publishing or refreshing a plan preview. The account snapshot and every required
@@ -201,9 +208,28 @@ report.
 
 The 30 s bridge deadline is a Testnet-specific availability policy only. It does not change Paper or production, the 2 s queue-age check, depth continuity, or the 5 s decision freshness limit.
 
-A START runs in a fresh process and re-derives the canonical order terms from the preview's own bound inputs. The preview binds the decision cause (the source event key of the 1m Kline used), the epoch, venue-rules identity, and the exact order terms; START selects that same Kline even if a newer completed 1m bar has since arrived, so a bar rollover alone does not refuse an economically identical plan. The preview digest, the 120 s expiry, and exact term comparison still apply; the plan is never repriced, and the adaptation/regime state is not re-derived at START (the persisted epoch is the immutable input). A materially different plan, venue rules, BBO/safety posture, or account state is refused.
+START runs in a fresh process and re-derives the canonical order terms from
+the bound preview inputs. The preview binds the source event key of its 1m
+Kline, epoch, venue-rules identity, and exact terms. START uses the bound Kline
+to compare order terms and uses the latest eligible closed-Kline window to
+revalidate classification. The 120 s expiry and exact digest still apply.
+Material changes to terms, venue rules, market safety, or account state refuse
+START without repricing the approved orders.
 
 Startup also refreshes BBO marks that aged past 4.5 s during REST reconciliation; the 5 s valuation limit is unchanged.
+
+A preview or START refusal can report fresh clock evidence and poor clock
+quality in the same response. When the application has a clock discipline,
+check `details.clock_sync.reason` for current placement readiness and
+`details.clock_sync.validation_reason` for the latest time observation's exact
+validation result. The report includes measured validation RTT, uncertainty,
+and residual when available.
+
+Explicit STOP uses authenticated REST overlap and the stored authorization
+to cancel registry-bound orders. It can run with the public or private stream
+unavailable. The final reconciliation still checks authenticated account,
+order, and trade facts before reporting completion. STOP reports durable
+order and intent counters and leaves the marked capital value empty.
 
 Refused plan-preview/START attempts exit with code 4 and a JSON report (`schema_version` `testnet-start-refusal/v1`, `status` `REFUSED`, `order_actions` `none`, `reason_code`, `details`) instead of a traceback; `--evidence-file` receives the same report. Reason codes: `PREVIEW_DIGEST_MISMATCH`, `PREVIEW_EXPIRED`, `PLAN_TERMS_CHANGED`, `VENUE_RULES_CHANGED`, `MARKET_EVIDENCE_CHANGED`, `MARKET_EVIDENCE_STALE`, `ACCOUNT_STATE_CHANGED`, `SAFETY_POSTURE_REFUSED`, `CLOCK_OR_FRESHNESS_FAILURE`, `RUNTIME_NOT_STARTABLE`, `CLASSIFICATION_UNCONFIRMED`, `STRATEGY_ELIGIBILITY_CHANGED`, `STARTUP_EVIDENCE_STALE`, `START_PRECONDITION_FAILED`. Before admission, START re-derives the adaptation state from the fresh Kline window; an unconfirmed or changed state/buy eligibility refuses the reviewed plan (it never reprices or substitutes orders). A refused START latches STOP for that run (conservative, including digest mismatch and expiry); create a new plan-preview run to retry. `STARTUP_EVIDENCE_STALE` is the structured refusal when strategy input (15 s), account snapshot (5 s), a BBO mark (5 s) or clock evidence is not current at the final readiness boundary; its details name `failed_stage`, `required_evidence`, `measured_age_seconds`, `limit_seconds`, `observation_identity` and that nothing was persisted. Slow bootstrap/reconciliation is completed first; then, immediately before the formal safety evaluation, the Kline window is re-observed (new overlap-verified completed bars, true receipt time), then account, clock and BBO marks are refreshed in a bounded (max 3 rounds) sequence. No limit is relaxed and no timestamp is rewritten. Exit 2 remains the canonical economic/classification rejection (for example `unconfirmed_classification`) and exit 3 a market startup incident.
 

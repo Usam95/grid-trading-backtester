@@ -8147,6 +8147,14 @@ class SQLiteModeIsolatedRuntime:
             or latest_kline.event_time.value > previewed_at.value
         ):
             raise ValueError("Testnet initial plan requires a closed Kline received by preview time")
+        if (
+            cause_event_key is None
+            and previewed_at.value - latest_kline.event_time.value > self._ingress_policy.max_freshness
+        ):
+            raise TestnetStartRefusal(
+                "MARKET_EVIDENCE_STALE",
+                "Testnet initial plan requires a current closed Kline",
+            )
         if latest_kline.source_event_key != (
             f"binance-spot:{latest_kline.symbol}:kline:{latest_kline.interval}:{latest_kline.open_time_ms}"
         ):
@@ -8895,28 +8903,9 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Testnet adaptation policy exceeds the persisted 120-Kline window")
         if self._seed.active_epoch is None:
             raise ValueError("diagnostic Testnet runs do not admit adaptive strategy inputs")
-        symbol = self._seed.active_epoch.configuration.symbol
-        observations: list[MarketKline] = []
-        rows = connection.execute(
-            "SELECT item_json FROM runtime_ingress WHERE processed = 1 "
-            "AND source_system = 'binance-testnet-public' AND source_generation_identity = ? "
-            "ORDER BY ingress_sequence DESC",
-            (generation.source_identity,),
-        ).fetchall()
-        for (item_json,) in rows:
-            item = _decode_ingress_item(json.loads(str(item_json)))
-            candle = item.market_event
-            if (
-                item.kind is not IngressItemKind.MARKET_EVENT
-                or not isinstance(candle, MarketKline)
-                or candle.symbol != symbol
-                or candle.interval != "1m"
-            ):
-                continue
-            observations.append(candle)
-            if len(observations) == 120:
-                break
-        candles = tuple(reversed(observations))
+        candles = self._read_testnet_closed_klines(
+            connection, limit=120, generation_identity=generation.source_identity
+        )
         if len(candles) < expected_count:
             raise ValueError("Testnet adaptation window lacks enough active-generation Klines")
         selected = candles[-expected_count:]
@@ -8932,11 +8921,14 @@ class SQLiteModeIsolatedRuntime:
             or at.value - latest.event_time.value > policy.maximum_observation_age
         ):
             raise ValueError("Testnet adaptation window is stale or future-dated")
-        prior_decision = PriorDecisionEvidence(
-            state=self._seed.active_epoch.decision.state,
-            decision_id=self._seed.active_epoch.decision.decision_id,
-            decision_time=self._seed.active_epoch.decision.decision_time,
-        )
+        epoch_decision = self._seed.active_epoch.decision
+        prior_decision = None
+        if epoch_decision.decision_time.value <= latest.candle_bar.closed_at.value:
+            prior_decision = PriorDecisionEvidence(
+                state=epoch_decision.state,
+                decision_id=epoch_decision.decision_id,
+                decision_time=epoch_decision.decision_time,
+            )
         observation = build_observation_from_closed_candles(
             policy=policy,
             candles=tuple(candle.candle_bar for candle in candles),
@@ -9210,7 +9202,7 @@ class SQLiteModeIsolatedRuntime:
                 evaluated_at=committed_at,
             )
         if candidate.terminal_order_state == "CANCELLED":
-            if self.testnet_budget_snapshot().stop_reason is None:
+            if self.testnet_stop_budget_snapshot().stop_reason is None:
                 self._latch_testnet_stop("testnet_cancelled_order_has_partial_grid_fill")
             return self._store_testnet_fill_consequence_outcome(
                 managed_order_id=managed_order_id,
@@ -9253,7 +9245,7 @@ class SQLiteModeIsolatedRuntime:
                 "operating, non-stopped run",
             )
             try:
-                stopped = self.testnet_budget_snapshot().stop_reason is not None
+                stopped = self.testnet_stop_budget_snapshot().stop_reason is not None
             except Exception:
                 stopped = True
             if not stopped and any(marker in message for marker in retryable_markers):
@@ -9555,7 +9547,7 @@ class SQLiteModeIsolatedRuntime:
                     generation=market_generation,
                     at=committed_at,
                 )
-            except (ArithmeticError, TypeError, ValueError):
+            except (ArithmeticError, TypeError, ValueError) as exc:
                 connection.execute(
                     "UPDATE runtime_testnet_budget SET stop_reason = COALESCE(stop_reason, ?) "
                     "WHERE singleton = 1",
@@ -9564,7 +9556,8 @@ class SQLiteModeIsolatedRuntime:
                 connection.commit()
                 raise ValueError(
                     "Testnet fill reaction requires current, contiguous active-generation Klines"
-                )
+                    f": {exc}"
+                ) from exc
             current_bbo = connection.execute(
                 "SELECT generation_identity, received_at FROM runtime_testnet_latest_bbo "
                 "WHERE singleton = 1"
@@ -9616,8 +9609,9 @@ class SQLiteModeIsolatedRuntime:
                 },
             )
             facts = replace(
-                self._seed.transition_facts(current_transition_observation),
-                decision_time=committed_at,
+                self._seed.transition_facts(
+                    current_transition_observation, decision_time=committed_at
+                ),
                 active_epoch=self._seed.active_epoch,
                 safety=safety_evaluation,
                 inventory_basis=InventoryBasis(
@@ -10916,13 +10910,24 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Testnet Kline overlap limit must be from 1 to 120")
         if interval != "1m":
             raise ValueError("Testnet overlap supports only the canonical closed 1m Kline")
-        symbol = self._seed.active_epoch.configuration.symbol
         with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT item_json FROM runtime_ingress "
-                "WHERE source_system = 'binance-testnet-public' "
-                "ORDER BY ingress_sequence DESC"
-            ).fetchall()
+            return self._read_testnet_closed_klines(connection, limit=limit)
+
+    def _read_testnet_closed_klines(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        limit: int,
+        generation_identity: str | None = None,
+    ) -> tuple[MarketKline, ...]:
+        symbol = self._seed.active_epoch.configuration.symbol
+        rows = connection.execute(
+            "SELECT item_json FROM runtime_ingress "
+            "WHERE processed = 1 AND source_system = 'binance-testnet-public' "
+            "AND (? IS NULL OR source_generation_identity = ?) "
+            "ORDER BY ingress_sequence DESC",
+            (generation_identity, generation_identity),
+        )
         by_open_time: dict[int, MarketKline] = {}
         for (item_json,) in rows:
             item = _decode_ingress_item(json.loads(str(item_json)))
@@ -10931,12 +10936,21 @@ class SQLiteModeIsolatedRuntime:
                 item.kind is not IngressItemKind.MARKET_EVENT
                 or not isinstance(candle, MarketKline)
                 or candle.symbol != symbol
-                or candle.interval != interval
+                or candle.interval != "1m"
             ):
                 continue
             existing = by_open_time.get(candle.open_time_ms)
-            if existing is not None and existing.content_identity != candle.content_identity:
-                raise ValueError("persisted Testnet overlap contains conflicting closed Klines")
+            if existing is not None:
+                # REST and WebSocket observations can describe the same closed
+                # bar at different receipt times or in different generations.
+                if (
+                    existing.close_time_ms != candle.close_time_ms
+                    or any(
+                        Decimal(getattr(existing, field)) != Decimal(getattr(candle, field))
+                        for field in ("open", "high", "low", "close", "volume")
+                    )
+                ):
+                    raise ValueError("persisted Testnet overlap contains conflicting closed Klines")
             by_open_time.setdefault(candle.open_time_ms, candle)
             if len(by_open_time) >= limit:
                 break
@@ -11020,6 +11034,15 @@ class SQLiteModeIsolatedRuntime:
         return tuple(result)
 
     def testnet_budget_snapshot(self) -> TestnetBudgetSnapshotV1:
+        return self._testnet_budget_snapshot(include_market_valuation=True)
+
+    def testnet_stop_budget_snapshot(self) -> TestnetBudgetSnapshotV1:
+        """Report durable STOP counters without requiring a current market mark."""
+        return self._testnet_budget_snapshot(include_market_valuation=False)
+
+    def _testnet_budget_snapshot(
+        self, *, include_market_valuation: bool
+    ) -> TestnetBudgetSnapshotV1:
         context = self.testnet_context
         with self._connect() as connection:
             row = connection.execute(
@@ -11030,9 +11053,10 @@ class SQLiteModeIsolatedRuntime:
                 "SELECT COUNT(*) FROM runtime_testnet_order_bindings "
                 "WHERE order_status NOT IN ('FILLED', 'CANCELED', 'REJECTED', 'EXPIRED')"
             ).fetchone()
-            managed_capital = self._testnet_managed_capital(
-                connection,
-                at=DomainTime(datetime.now(timezone.utc)),
+            managed_capital = (
+                self._testnet_managed_capital(connection, at=DomainTime(datetime.now(timezone.utc)))
+                if include_market_valuation
+                else None
             )
         if row is None:
             raise ValueError("Testnet budget ledger is missing from the runtime database")
@@ -12417,6 +12441,11 @@ class SQLiteModeIsolatedRuntime:
                                 else None
                             ),
                         )
+                        if terminal and execution.side == "BUY" and order_record.cumulative_base_quantity > 0:
+                            # The paired intent is decided after the full BUY.
+                            # The journal can resize its unreserved virtual
+                            # record without changing the execution postings.
+                            fill_batch = replace(fill_batch, resize_virtual_pair_on_completion=True)
                         try:
                             projected = apply_posting_batch(allocation, fill_batch)
                             if not projected.last_invariants.passed:
@@ -15347,6 +15376,17 @@ class SQLiteModeIsolatedRuntime:
             # live-delivery freshness is the local receipt time; the original
             # exchange time stays on the execution and its identity.
             candidate_freshness_time = item.testnet_execution.received_time
+        elif (
+            _testnet_market_authorized
+            and isinstance(item.market_event, MarketKline)
+            and item.event.source.stream == "rest:/api/v3/klines"
+        ):
+            # Closed REST warmup bars are historical observations. Bound their
+            # delivery by local receipt and preserve close time for the
+            # strategy's independent latest-bar freshness and gap checks.
+            if item.event.received_time.value > committed_at.value:
+                raise ValueError("Testnet REST Kline received after its admission time")
+            candidate_freshness_time = item.event.received_time
         item_json = _json(_encode_ingress_item(item))
         owns_connection = _connection is None
         connection = _connection if _connection is not None else self._connect()

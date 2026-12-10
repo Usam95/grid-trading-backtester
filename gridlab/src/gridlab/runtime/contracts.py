@@ -1120,7 +1120,7 @@ class TestnetBudgetSnapshotV1:
     placement_intents: int
     cumulative_submitted_quote_notional: ExactDecimal
     open_managed_orders: int
-    managed_capital_quote_equivalent: ExactDecimal
+    managed_capital_quote_equivalent: ExactDecimal | None
     active_since: DomainTime | None
     stop_reason: str | None
 
@@ -1134,11 +1134,12 @@ class TestnetBudgetSnapshotV1:
             name="cumulative_submitted_quote_notional",
             kind="quote_quantity",
         )
-        _validate_testnet_amount(
-            self.managed_capital_quote_equivalent,
-            name="managed_capital_quote_equivalent",
-            kind="quote_quantity",
-        )
+        if self.managed_capital_quote_equivalent is not None:
+            _validate_testnet_amount(
+                self.managed_capital_quote_equivalent,
+                name="managed_capital_quote_equivalent",
+                kind="quote_quantity",
+            )
         if self.active_since is not None and not isinstance(self.active_since, DomainTime):
             raise TypeError("Testnet active-start boundary must be DomainTime or null")
 
@@ -2207,12 +2208,14 @@ class RuntimeSeed:
             )
         return content_identity("mode-isolated-runtime-seed/v1", self)
 
-    def transition_facts(self, observation: AdaptationObservation) -> EpochTransitionFacts:
+    def transition_facts(
+        self, observation: AdaptationObservation, *, decision_time: DomainTime | None = None
+    ) -> EpochTransitionFacts:
         if self.active_epoch is None or self.bootstrap_evidence is None or self.admission_context is None or self.safety is None:
             raise ValueError("diagnostic Testnet seeds do not admit strategy epoch transitions")
         return EpochTransitionFacts(
             schema_version="epoch-transition-facts/v1",
-            decision_time=observation.event_time,
+            decision_time=decision_time if decision_time is not None else observation.event_time,
             active_epoch=self.active_epoch,
             active_epoch_started_at=self.active_epoch_started_at,
             last_transition_completed_at=self.last_transition_completed_at,
@@ -2228,7 +2231,12 @@ class RuntimeSeed:
             late_fill_postings=self.late_fill_postings,
             request_submitted=self.request_submitted,
             cancellation_submitted=self.cancellation_submitted,
-            reconciliation_complete=self.reconciliation_complete,
+            # Older Testnet seeds set this flag for account reconciliation.
+            # It describes epoch-transition progress only after a request.
+            reconciliation_complete=(
+                self.reconciliation_complete
+                and (self.environment != "testnet" or self.request_submitted)
+            ),
             activation_committed=self.activation_committed,
             replacement_order_ids=self.replacement_order_ids,
             operator_preempted=False,

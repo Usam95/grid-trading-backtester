@@ -412,6 +412,7 @@ class PostingBatch:
     replacement_order_binding_evidence: ReplacementOrderBindingEvidence | None = None
     replacement_suppression_evidence: ReplacementSuppressionEvidence | None = None
     source_bar_index: int | None = None
+    resize_virtual_pair_on_completion: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "postings", tuple(self.postings))
@@ -428,6 +429,15 @@ class PostingBatch:
             raise ValueError("posting batch position and postings are required")
         if self.source_bar_index is not None and self.source_bar_index < 0:
             raise ValueError("source bar index must be non-negative")
+        if type(self.resize_virtual_pair_on_completion) is not bool or (
+            self.resize_virtual_pair_on_completion
+            and (
+                self.fill_evidence is None
+                or self.fill_evidence.side != "BUY"
+                or self.fill_evidence.order_state is not ManagedOrderState.FILLED
+            )
+        ):
+            raise ValueError("virtual paired order resize requires a terminal BUY fill")
         if any(
             (
                 item.run_id != self.run_id
@@ -529,6 +539,8 @@ class PostingBatch:
             payload["replacement_order_binding_evidence"] = self.replacement_order_binding_evidence
         if self.replacement_suppression_evidence is not None:
             payload["replacement_suppression_evidence"] = self.replacement_suppression_evidence
+        if self.resize_virtual_pair_on_completion:
+            payload["resize_virtual_pair_on_completion"] = True
         normalized = identity_payload(payload)
         if not isinstance(normalized, dict):
             raise TypeError("posting batch identity payload must be a mapping")
@@ -1394,10 +1406,43 @@ def _decimal_units(units: int, exponent: int | str) -> Decimal:
     return Decimal((sign, digits, exponent))
 
 
+def _cumulative_paired_order_id(obligation_id: str, quantity: Decimal) -> str:
+    return content_identity(
+        "cumulative-paired-order/v2",
+        {"obligation_id": obligation_id, "remaining_quantity": format(quantity, "f")},
+    )
+
+
+def _is_unbound_buy_fill_pair(
+    prior: AllocationProjection,
+    obligation: PairObligation,
+    paired_order: ManagedOrderRecord,
+) -> bool:
+    if (
+        obligation.cumulative_sold_base_quantity != 0
+        or paired_order.cumulative_base_quantity != 0
+        or any(reservation.order_id == paired_order.order_id for reservation in prior.reservations)
+    ):
+        return False
+    net = Decimal("0")
+    for fill in prior.fills:
+        if fill.order_id != obligation.origin_order_id or fill.side != "BUY":
+            continue
+        net += fill.net_base_quantity
+        quantity = _quantize_down(net, paired_order.venue_quantity_step)
+        if quantity >= paired_order.venue_minimum_quantity and paired_order.order_id == (
+            _cumulative_paired_order_id(obligation.obligation_id, quantity)
+        ):
+            return True
+    return False
+
+
 def _apply_fill_evidence(
     prior: AllocationProjection,
     evidence: FillEvidence | None,
     orders: dict[str, ManagedOrderRecord],
+    *,
+    resize_virtual_pair_on_completion: bool = False,
 ) -> tuple[
     tuple[FillRecord, ...],
     dict[str, PairObligation],
@@ -1535,14 +1580,21 @@ def _apply_fill_evidence(
         if paired_quantity > 0:
             paired_order = orders.get(paired_order_id)
             remaining_quantity = paired_quantity - obligation.cumulative_sold_base_quantity
+            resized_id = _cumulative_paired_order_id(obligation_id, remaining_quantity)
+            if (
+                resize_virtual_pair_on_completion
+                and existing is not None
+                and paired_order is not None
+                and paired_order.state in _EFFECTIVE_ORDER_STATES
+                and paired_order_id != resized_id
+                and _is_unbound_buy_fill_pair(prior, existing, paired_order)
+            ):
+                # Resize only the unreserved virtual record, before it can
+                # become a managed venue order. The BUY postings stay intact.
+                del orders[paired_order_id]
+                paired_order = None
             if paired_order is None or paired_order.state in _TERMINAL_ORDER_STATES:
-                paired_order_id = content_identity(
-                    "cumulative-paired-order/v2",
-                    {
-                        "obligation_id": obligation_id,
-                        "remaining_quantity": format(remaining_quantity, "f"),
-                    },
-                )
+                paired_order_id = resized_id
                 obligation = PairObligation(
                     obligation_id=obligation.obligation_id,
                     origin_order_id=obligation.origin_order_id,
@@ -2056,6 +2108,7 @@ def apply_posting_batch(
         ),
         batch.fill_evidence,
         orders,
+        resize_virtual_pair_on_completion=batch.resize_virtual_pair_on_completion,
     )
     fill_event_contexts = projection.fill_event_contexts
     if batch.fill_evidence is not None and batch.source_bar_index is not None:

@@ -163,6 +163,11 @@ def _encode_batch(batch: PostingBatch) -> dict[str, Any]:
             else None
         ),
         "source_bar_index": batch.source_bar_index,
+        **(
+            {"resize_virtual_pair_on_completion": True}
+            if batch.resize_virtual_pair_on_completion
+            else {}
+        ),
     }
 
 
@@ -308,6 +313,7 @@ def _decode_batch(payload: Mapping[str, Any]) -> PostingBatch:
             if payload.get("source_bar_index") is not None
             else None
         ),
+        resize_virtual_pair_on_completion=payload.get("resize_virtual_pair_on_completion", False),
     )
 
 

@@ -183,6 +183,58 @@ def test_host_drift_is_corrected_and_signing_and_safety_share_one_clock() -> Non
     assert int(parse_qs(query)["timestamp"][0]) == expected_timestamp
 
 
+def test_preview_refusal_keeps_exact_clock_quality_reason(tmp_path, monkeypatch, capsys) -> None:
+    from gridlab.runtime import testnet_application, testnet_rules
+    from gridlab.runtime.testnet import TestnetStartRefusal
+
+    source, transport, discipline = _discipline()
+    discipline.synchronize()
+    source.round_trip_seconds = 0.980
+
+    def discover(*args, **kwargs):
+        response = transport.request("GET", "/api/v3/time")
+        return SimpleNamespace(
+            server_time_response=_TestnetRestEvidence(
+                "GET", "/api/v3/time", response.json_body, response.raw,
+                discipline.now(), response.status_code,
+            ),
+            venue_rules=SimpleNamespace(environment="testnet"),
+        )
+
+    def refuse_initial_account(**kwargs):
+        assert not discipline.placement_ready
+        raise TestnetStartRefusal("SAFETY_POSTURE_REFUSED", "clock_observation_unhealthy")
+
+    monkeypatch.setattr(testnet_rules, "discover_testnet_venue_rules", discover)
+    monkeypatch.setattr(
+        testnet_application,
+        "_create_testnet_rest_api",
+        lambda *args, **kwargs: (
+            SimpleNamespace(open_orders=refuse_initial_account), discipline, discipline.now
+        ),
+    )
+    monkeypatch.setenv("GRIDLAB_TESTNET_API_KEY", "fixture-key")
+    monkeypatch.setenv("GRIDLAB_TESTNET_API_SECRET", "fixture-secret")
+    destination = tmp_path / "clock-refusal.json"
+    assert testnet_application.main(
+        ["plan-preview", "--evidence-file", str(destination)],
+        clock=source.now,
+        environ={
+            "GRIDLAB_TESTNET_DATABASE": str(tmp_path / "preview.sqlite3"),
+            "GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT": "25",
+        },
+    ) == 4
+    refusal = json.loads(destination.read_text())
+    assert refusal == json.loads(capsys.readouterr().out)
+    assert refusal["order_actions"] == "none"
+    report = refusal["details"]["clock_sync"]
+    assert report["reason"] == "clock_offset_uncertainty_exceeds_500ms"
+    assert report["validation_reason"] == report["reason"]
+    assert report["placement_ready"] is False
+    assert Decimal(report["validation_uncertainty_ms"]) > 500
+    assert "fixture-secret" not in destination.read_text()
+
+
 def test_calibration_sample_alone_never_opens_the_placement_gate() -> None:
     _, transport, discipline = _discipline()
 
