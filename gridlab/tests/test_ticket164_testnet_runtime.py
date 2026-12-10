@@ -610,7 +610,9 @@ def _started_testnet_strategy_runtime(
         event_time=initial_account.received_time,
         committed_at=DomainTime(boundary.value + timedelta(milliseconds=17)),
     )
-    previewed_at = DomainTime(datetime.now(timezone.utc))
+    # Derived from the recorded boundary, not the wall clock, so fixture build time
+    # cannot age the recorded BBO past the five-second safety limit.
+    previewed_at = DomainTime(boundary.value + timedelta(milliseconds=20))
     seed_safety = replace(
         seed_safety,
         decision_time=previewed_at,

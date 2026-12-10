@@ -4004,6 +4004,8 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
         "expired_preview",
         "bbo_aged_past_five_seconds",
         "operator_stopped_before_start",
+        "strategy_trend_after_rollover",
+        "frozen_posture_at_start",
     ],
 )
 def test_recorded_strategy_application_previews_starts_and_dispatches_first_canonical_order(
@@ -4014,6 +4016,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
 ) -> None:
     from dataclasses import replace
 
+    from gridlab.accounting.allocation import Account
     from gridlab.canonical.events import CanonicalEvent, EventSource
     from gridlab.runtime.binance_public import BinanceGenerationStarted
     from gridlab.runtime.contracts import (
@@ -4501,7 +4504,11 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     reopened_pumps: list[_Pump] = []
 
     def open_existing(_config, *, clock=None):
-        if scenario in {"completed_bar_rollover", "venue_rules_changed_after_rollover"}:
+        if scenario in {
+            "completed_bar_rollover",
+            "venue_rules_changed_after_rollover",
+            "strategy_trend_after_rollover",
+        }:
             # Production reopen path: fresh Kline REST window, new generation, and
             # a stale queued BBO that must be skipped in favour of the current one.
             replacement = replace(
@@ -4620,10 +4627,39 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     monkeypatch.setenv("GRIDLAB_TESTNET_API_KEY", "recorded-strategy-key")
     monkeypatch.setenv("GRIDLAB_TESTNET_API_SECRET", "recorded-strategy-secret")
     monkeypatch.setenv("GRIDLAB_TESTNET_CREDENTIAL_VERSION", "recorded-strategy-testnet-v1")
-    if scenario in {"completed_bar_rollover", "venue_rules_changed_after_rollover"}:
+    if scenario in {
+        "completed_bar_rollover",
+        "venue_rules_changed_after_rollover",
+        "strategy_trend_after_rollover",
+    }:
         app_clock[0] += timedelta(seconds=45)
         if scenario == "venue_rules_changed_after_rollover":
             api.tick_size = "0.1"
+        if scenario == "strategy_trend_after_rollover":
+            # Only the newly completed bar may differ; restating overlapping
+            # history is refused at reopen. A sharp move in it must not be
+            # silently accepted under the flat-regime preview.
+            row = list(rows[-1])
+            row[1:5] = ["100.00", "104.00", "99.00", "103.00"]
+            rows[-1] = row
+    elif scenario == "frozen_posture_at_start":
+        from dataclasses import replace as _replace
+        from gridlab.canonical.safety import SafetyPosture
+
+        real_safety = testnet_application.TestnetApplicationStartupSession.current_safety_evaluation
+
+        def frozen_safety(self, **kwargs):
+            return _replace(
+                real_safety(self, **kwargs),
+                posture=SafetyPosture.FROZEN,
+                placement_allowed=False,
+            )
+
+        monkeypatch.setattr(
+            testnet_application.TestnetApplicationStartupSession,
+            "current_safety_evaluation",
+            frozen_safety,
+        )
     elif scenario == "expired_preview":
         app_clock[0] += timedelta(seconds=121)
     elif scenario == "bbo_aged_past_five_seconds":
@@ -4670,6 +4706,11 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                 "ACCOUNT_STATE_CHANGED",
             },
             "operator_stopped_before_start": {"RUNTIME_NOT_STARTABLE"},
+            "strategy_trend_after_rollover": {
+                "CLASSIFICATION_UNCONFIRMED",
+                "STRATEGY_ELIGIBILITY_CHANGED",
+            },
+            "frozen_posture_at_start": {"SAFETY_POSTURE_REFUSED"},
         }[scenario]
         assert result == 4, start_report
         assert start_report["schema_version"] == "testnet-start-refusal/v1"
@@ -4713,6 +4754,17 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         startup_session.runtime.testnet_budget_snapshot().placement_intents
         == len(preview.order_intents)
     )
+    # Durable quote reservation covers exactly the placed orders: planned BUY
+    # rungs may outnumber placed orders (a BUY rung that is the paired target of
+    # an earlier initial BUY is not placed), but never the reverse.
+    placed_notional = sum(
+        (intent.price.decimal * intent.quantity.decimal for intent in preview.order_intents),
+        Decimal("0"),
+    )
+    reserved = startup_session.runtime.allocation_projection().balance(
+        "USDT", Account.RESERVED
+    )
+    assert reserved == placed_notional, (reserved, placed_notional)
 
 
 def test_strategy_stop_schedules_only_registry_bound_strategy_order_cancellations(

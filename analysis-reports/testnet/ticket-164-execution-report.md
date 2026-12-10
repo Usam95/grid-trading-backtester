@@ -581,3 +581,20 @@ Base `5388a87`; no live preview, START or order action in this task.
 **Gaps/risks.** The epoch/regime is the persisted preview input and is not re-derived at START (genuine plan changes are caught by term comparison only). A same-session BBO aging test hits the account-snapshot staleness check first. Unconfirmed-classification and FROZEN refusals are covered by existing tests, not a new application-level case. The Preview 7/8 causes remain unproven.
 
 **Recommendation.** One new bounded M3 attempt is technically justified, with explicit user authorization: a single new-DB preview then START within 120 s; check for an economic-rejection file first; no limit changes.
+
+
+## AF. M3 live preflight (offline) — 2026-12-10 — M3 LIVE PREFLIGHT PASS
+
+Base `67c3da5`; no live preview, START or order action.
+
+**`initial_buy_order_count=2` vs one BUY.** The count is *planned BUY-role rungs* (`initial_epoch.py`), not placed orders. Preview 6 had rung 0 BUY 1429.26, rung 1 BUY 1465.45, rung 2 SELL 1502.56. `decide_initial_orders` skips rung 1 because it is rung 0's paired sell target (a later initial order cannot occupy an earlier intent's paired rung). `buy_principal` (30) is accumulated before the skip, so the envelope/allocation check over-reserves conservatively (49.659 of 50 vs 14.864 actually placed). Not a safety defect; only the label is misleading. Verified by a new assertion in the recorded flow: durable USDT RESERVED equals the sum of placed order notionals, placement intents equal admitted/dispatched orders. No source change.
+
+**START validity (defect found, fixed).** START did not re-derive regime/classification, so a changed classification between preview and START was only caught if terms changed. Added `TestnetApplicationStartupSession.require_strategy_still_eligible`, invoked in START after the safety evaluation and before admission: it rebuilds the observation from the fresh closed-Kline window and runs `decide_adaptation`; UNCERTAIN → `CLASSIFICATION_UNCONFIRMED`, a changed state or no-buy decision → `STRATEGY_ELIGIBILITY_CHANGED`. Digest binding, expiry, exact term comparison, preview-bound cause and safety revalidation unchanged; no repricing.
+
+**Tests (public `application_main` path, recorded inputs, controlled clocks).** Matrix extended with `strategy_trend_after_rollover` (sharp move in the newly completed bar → structured refusal) and `frozen_posture_at_start` (FROZEN posture → `SAFETY_POSTURE_REFUSED`); each asserts exit 4, evidence file, no adapter commands and no order command states. Existing: unconfirmed classification at preview (exit 2, `test_rejected_canonical_plan_writes_non_actionable_economic_diagnostic`). Command: `pytest` on the four `test_ticket164_testnet_{application,runtime,public_market,transport}.py` modules — all passed.
+
+**Intermittent BBO test.** `_started_testnet_strategy_runtime` took `previewed_at` from the wall clock while the recorded BBO used an earlier `boundary`; slow fixture build could exceed the 5 s BBO limit. The safety check was correct; the fixture was clock-dependent. `previewed_at` now derives from `boundary` (no sleeps or repeated trials). No safety defect concealed.
+
+**Remaining risks.** Grid/epoch terms are not re-derived at START (a genuine economic change is caught by term comparison only). A refusal latches STOP and needs a new DB/preview. Preview 7/8 causes remain unproven. Fixture/recorded evidence only; not live evidence.
+
+**Procedure (needs explicit user authorization; live budget otherwise spent).** (1) New database; set the three Testnet credential env vars; no limit changes. (2) Run one `plan-preview`; check for an economic-rejection file first (exit 2 = stop). (3) Within 120 s run `start --confirm-start --confirm-plan-digest <digest> --operator-id <id> --evidence-file <path>`; exit 4 = structured refusal, no orders. (4) Bounded session per configured limits; STOP afterwards and reconcile.

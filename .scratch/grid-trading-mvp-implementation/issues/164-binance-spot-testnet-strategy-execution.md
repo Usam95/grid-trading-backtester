@@ -189,3 +189,8 @@ Bridge fix (30 s Testnet deadline) live-validated by preview 6 (economic PASS, m
 
 Offline: preview-bound cause fix for the preview 6 mismatch, structured START refusals (exit 4), and application-level scenario matrix. No live action. See execution report section AE. Next M3 attempt requires user authorization.
 
+
+
+## M3 live preflight - 2026-12-10 - PASS (offline)
+
+START now revalidates classification/eligibility (STRATEGY_ELIGIBILITY_CHANGED); initial_buy_order_count explained (planned rungs, paired-rung skip); flaky BBO fixture made deterministic; FROZEN and strategy-change app-level tests. No live action. See report section AF.

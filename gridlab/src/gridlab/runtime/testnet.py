@@ -665,6 +665,7 @@ class TestnetStartRefusal(ValueError):
             "CLOCK_OR_FRESHNESS_FAILURE",
             "RUNTIME_NOT_STARTABLE",
             "CLASSIFICATION_UNCONFIRMED",
+            "STRATEGY_ELIGIBILITY_CHANGED",
             "START_PRECONDITION_FAILED",
         }
     )

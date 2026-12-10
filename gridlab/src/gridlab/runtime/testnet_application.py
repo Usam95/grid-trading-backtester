@@ -768,6 +768,68 @@ class TestnetApplicationStartupSession:
             control_path_observed_at=control_path_observed_at,
         )
 
+    def require_strategy_still_eligible(self, *, at: DomainTime) -> None:
+        """Refuse START when current closed-Kline evidence no longer supports the preview.
+
+        The persisted epoch stays the immutable reviewed input. This only re-runs
+        the canonical adaptation classification on the session's current closed
+        Klines (the same 120-bar basis as the preview) and never substitutes orders.
+        """
+        from dataclasses import replace as dataclass_replace
+
+        from gridlab.canonical.adaptation import decide_adaptation
+        from gridlab.canonical.candle_simulation import build_observation_from_closed_candles
+        from gridlab.canonical.events import EventSource
+        from gridlab.runtime.testnet import TestnetStartRefusal
+
+        epoch = getattr(self.seed, "active_epoch", None)
+        if epoch is None:
+            raise RuntimeError("strategy eligibility requires a strategy epoch")
+        candles = tuple(
+            event.closed_kline.candle_bar
+            for event in self.latest_closed_klines
+            if event.closed_kline is not None
+        )
+        if len(candles) != len(self.latest_closed_klines) or not candles:
+            raise ValueError("current closed Kline evidence is unavailable for START revalidation")
+        if any(
+            current.sequence != previous.sequence + 1
+            for previous, current in zip(candles, candles[1:])
+        ):
+            raise ValueError("current closed Kline evidence is not continuous")
+        policy = epoch.configuration.adaptation_policy
+        observation = build_observation_from_closed_candles(
+            policy=policy,
+            candles=candles,
+            decision_time=at,
+            source=EventSource(
+                system=_TESTNET_MARKET_SOURCE,
+                stream="kline_1m:start-revalidation",
+            ),
+        )
+        current = decide_adaptation(policy, dataclass_replace(observation, prior_decision=None), at)
+        details = {
+            "previewed_state": epoch.decision.state.value,
+            "current_state": current.state.value,
+            "current_reason": current.reason,
+            "latest_closed_kline_close": candles[-1].closed_at.value.isoformat(),
+        }
+        if current.state.value == "UNCERTAIN":
+            raise TestnetStartRefusal(
+                "CLASSIFICATION_UNCONFIRMED",
+                "current market classification is unconfirmed: " + current.reason,
+                details=details,
+            )
+        if (
+            current.state is not epoch.decision.state
+            or not current.permits_exposure_increasing_buy
+        ):
+            raise TestnetStartRefusal(
+                "STRATEGY_ELIGIBILITY_CHANGED",
+                "market classification changed after preview; the approved plan is obsolete",
+                details=details,
+            )
+
     def current_diagnostic_readiness(self, *, control_path_observed_at: DomainTime) -> object:
         """Refresh exact REST evidence for one quote-only diagnostic decision boundary."""
         if getattr(getattr(self.seed, "active_epoch", None), "epoch_id", None) is not None:
@@ -2834,6 +2896,7 @@ class TestnetApplicationControl:
         confirmed: bool,
         confirmed_plan_digest: str | None = None,
         safety_evaluation_factory: Callable[[DomainTime], object] | None = None,
+        strategy_eligibility_check: Callable[[DomainTime], None] | None = None,
         diagnostic_readiness_factory: Callable[[DomainTime], object] | None = None,
     ) -> dict[str, object]:
         if action not in {"status", "start", "stop", "restart", "smoke-second"}:
@@ -2989,6 +3052,8 @@ class TestnetApplicationControl:
 
                     if type(safety_evaluation) is not SafetyEvaluation:
                         raise TypeError("Testnet safety evaluator did not return typed current evidence")
+                if strategy_eligibility_check is not None and not is_diagnostic:
+                    strategy_eligibility_check(committed_at)
                 admission_kwargs: dict[str, object] = {
                     "preview_digest": confirmed_plan_digest,
                     "operator_id": operator_id,
@@ -5965,6 +6030,7 @@ def main(
             dispatch_started = False
             try:
                 safety_evaluation_factory = None
+                strategy_eligibility_check = None
                 diagnostic_readiness_factory = None
                 if (
                     session is not None
@@ -5982,6 +6048,11 @@ def main(
                                 control_path_observed_at=observed_at
                             )
                         )
+                        strategy_eligibility_check = (
+                            lambda checked_at: session.require_strategy_still_eligible(
+                                at=checked_at
+                            )
+                        )
                 payload = TestnetApplicationControl(
                     config=config,
                     clock=operator_clock,
@@ -5992,6 +6063,7 @@ def main(
                     confirmed=confirmation,
                     confirmed_plan_digest=getattr(args, "confirm_plan_digest", None),
                     safety_evaluation_factory=safety_evaluation_factory,
+                    strategy_eligibility_check=strategy_eligibility_check,
                     diagnostic_readiness_factory=diagnostic_readiness_factory,
                 )
                 if session is not None:
