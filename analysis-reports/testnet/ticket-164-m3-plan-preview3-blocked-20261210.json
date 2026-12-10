@@ -1,0 +1,49 @@
+{
+  "schema_version": "ticket-164-m3-plan-preview-attempt/v1",
+  "ticket": "164",
+  "attempt_date": "2026-12-10",
+  "timezone": "Europe/Berlin",
+  "outcome": "PREVIEW BLOCKED",
+  "source": {
+    "branch": "codex/ticket-164-binance-spot-testnet",
+    "revision": "4a4c890 (REST-recovered execution admission fix); clean worktree at attempt time"
+  },
+  "configuration": {
+    "environment": "testnet",
+    "mode": "strategy",
+    "symbol": "ETHUSDT",
+    "grid_quote_principal_usdt": "15",
+    "explicit_quote_allocation_usdt": "50",
+    "initial_base_allocation": "0",
+    "fee_headroom_usdt": "5",
+    "max_order_quote_notional_usdt": "25",
+    "max_open_managed_orders": 4,
+    "max_new_placement_intents": 8,
+    "max_managed_capital_usdt": "100",
+    "readiness_deadline_seconds": 300,
+    "active_duration_seconds": 300,
+    "database": ".studio/testnet/m3-eth-15-50-20261210-preview3.sqlite3 (not created; failure preceded database creation)",
+    "config_command_verified_before_network": true,
+    "credential_values_included": false
+  },
+  "failed_predicate": {
+    "stage": "start_new_testnet_application -> first_run_market_readiness -> depth_snapshot_bridge",
+    "incident": "STALE_MARKET_EVENT",
+    "stream": "ethusdt@depth@100ms",
+    "queue_age_ms": 2250.0,
+    "limit_ms": 2000.0,
+    "clock_domain": "monotonic",
+    "event_identity": "44f8a1f05fc0370420f4e9c089b7ad7fcbeb6de2bd09526f80af863013ee5230",
+    "note": "Market-startup incident under the unchanged two-second queue-age rule. Authenticated reconciliation, canonical planning and the active REST overlap stage were not reached, so the overlap fix has not been exercised live."
+  },
+  "boundary": {
+    "preview_digest": null,
+    "preview_expiry": null,
+    "start_confirmed": false,
+    "order_submission_called": false,
+    "cancellation_called": false,
+    "amendment_called": false,
+    "retried": false
+  },
+  "console_artifact": ".studio/testnet/m3-eth-15-50-20261210-preview3.out.txt (untracked, preserved)"
+}

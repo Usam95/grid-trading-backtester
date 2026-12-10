@@ -169,3 +169,7 @@ The Testnet readiness anchor is now the injected decision time (`testnet_readine
 ## M3 read-only preview attempt — 2026-12-10 — PREVIEW BLOCKED
 
 Market startup, authenticated reconciliation and the canonical seed passed, but the post-initialization active REST overlap refresh rejected an observation (inferred: a ~16 h old pre-existing ETHUSDT trade fails the ingress freshness limit). No digest, START or order action occurred; M2 stays PASS and M3 is not complete. See Section Z and [evidence](../../../analysis-reports/testnet/ticket-164-m3-plan-preview-blocked-20261210.json).
+
+## REST overlap ingress fix and preview 3 — 2026-12-10 — PREVIEW BLOCKED (market startup)
+
+Confirmed in the recorded application path: a pre-run unrelated trade returned by null-cursor myTrades was refused by the 75 s live-freshness rule (FREEZE_RUNTIME). Commit 4a4c890 admits REST-recovered executions with receipt-time freshness, separates unowned pre-origin trades, and keeps WebSocket freshness, queue-age, backpressure and ownership fail-closed behavior unchanged; focused regressions pass. The single preview 3 attempt stopped earlier with a first-run depth-bridge STALE_MARKET_EVENT (2250 ms > 2000 ms), so the fix is not yet live-validated. No START or order action; M2 stays PASS, M3 not complete. See Section AA and [evidence](../../../analysis-reports/testnet/ticket-164-m3-plan-preview3-blocked-20261210.json).
