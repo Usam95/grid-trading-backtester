@@ -10650,6 +10650,7 @@ class SQLiteModeIsolatedRuntime:
         at: DomainTime,
     ) -> AllocationProjection:
         from gridlab.canonical.safety import EvidenceCondition
+        from gridlab.runtime.testnet_clock_policy import TESTNET_CLOCK_POLICY, evaluate_clock_policy
 
         context = self.testnet_context
         if not self.is_testnet_diagnostic_order or context.limits.purpose != "order_lifecycle_smoke":
@@ -10680,14 +10681,22 @@ class SQLiteModeIsolatedRuntime:
         ):
             raise ValueError("diagnostic readiness is stale at the order decision boundary")
         elapsed_seconds = Decimal(str((at.value - readiness.observed_at.value).total_seconds()))
+        clock_policy_result = evaluate_clock_policy(
+            readiness.corrected_time_residual_ms,
+            readiness.corrected_time_uncertainty_ms,
+        )
         if (
-            readiness.clock_sample_age_seconds + elapsed_seconds > Decimal("90")
-            or readiness.clock_validation_age_seconds + elapsed_seconds > Decimal("90")
-            or readiness.clock_sample_round_trip_ms > Decimal("1000")
-            or readiness.clock_validation_round_trip_ms > Decimal("1000")
-            or abs(readiness.corrected_time_residual_ms)
-            + readiness.corrected_time_uncertainty_ms
-            > Decimal("500")
+            readiness.clock_sample_age_seconds + elapsed_seconds
+            > TESTNET_CLOCK_POLICY.max_sample_age_seconds
+            or readiness.clock_validation_age_seconds + elapsed_seconds
+            > TESTNET_CLOCK_POLICY.max_sample_age_seconds
+            or readiness.clock_sample_round_trip_ms
+            > TESTNET_CLOCK_POLICY.max_sample_round_trip_ms
+            or readiness.clock_validation_round_trip_ms
+            > TESTNET_CLOCK_POLICY.max_sample_round_trip_ms
+            or readiness.clock_calibration_uncertainty_ms
+            > TESTNET_CLOCK_POLICY.max_correction_uncertainty_ms
+            or not clock_policy_result.accepted
         ):
             raise ValueError("diagnostic clock calibration quality expired or exceeds the placement gate")
         if self._testnet_account_reconciliation_reason(connection, at=at) is not None:

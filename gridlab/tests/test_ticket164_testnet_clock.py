@@ -21,6 +21,10 @@ from gridlab.runtime.testnet_clock import (
     TestnetClockCheck as _TestnetClockCheck,
     TestnetClockUnavailable as _TestnetClockUnavailable,
 )
+from gridlab.runtime.testnet_clock_policy import (
+    TESTNET_CLOCK_POLICY,
+    evaluate_clock_policy,
+)
 from gridlab.runtime.testnet_private_api import TestnetRestEvidence as _TestnetRestEvidence
 from gridlab.runtime.testnet_signing import binance_timestamp_ms
 from gridlab.runtime.testnet_transport import (
@@ -190,6 +194,7 @@ def test_preview_refusal_keeps_exact_clock_quality_reason(tmp_path, monkeypatch,
     source, transport, discipline = _discipline()
     discipline.synchronize()
     source.round_trip_seconds = 0.980
+    source.response_residual_ms = 501
 
     def discover(*args, **kwargs):
         response = transport.request("GET", "/api/v3/time")
@@ -228,10 +233,10 @@ def test_preview_refusal_keeps_exact_clock_quality_reason(tmp_path, monkeypatch,
     assert refusal == json.loads(capsys.readouterr().out)
     assert refusal["order_actions"] == "none"
     report = refusal["details"]["clock_sync"]
-    assert report["reason"] == "clock_offset_uncertainty_exceeds_500ms"
+    assert report["reason"] == "clock_corrected_residual_exceeded"
     assert report["validation_reason"] == report["reason"]
     assert report["placement_ready"] is False
-    assert Decimal(report["validation_uncertainty_ms"]) > 500
+    assert Decimal(report["corrected_residual_ms"]) > 500
     assert "fixture-secret" not in destination.read_text()
 
 
@@ -287,7 +292,7 @@ def test_round_trip_latency_is_included_in_uncertainty_and_rejects_placement() -
     source = _ManualTime(round_trip_seconds=1.0)
     _, _, discipline = _discipline(source=source)
 
-    with pytest.raises(_TestnetClockUnavailable, match="uncertainty_exceeds_500ms"):
+    with pytest.raises(_TestnetClockUnavailable, match="clock_calibration_uncertainty_exceeded"):
         discipline.synchronize()
 
     assert discipline.now() == source.now()
@@ -329,23 +334,24 @@ def test_failed_calibration_keeps_signed_reads_available_but_rejects_safety_evid
         discipline.require_placement_ready()
 
 
-def test_independent_observation_latency_and_residual_preserve_500ms_bound() -> None:
+def test_independent_observation_uses_800ms_combined_bound_and_500ms_residual_bound() -> None:
     source, transport, discipline = _discipline()
     discipline.synchronize()
     source.round_trip_seconds = 1.0
 
     latency_check = _independent_observation(discipline, transport)
 
-    assert latency_check.healthy is False
-    assert latency_check.reason == "clock_offset_uncertainty_exceeds_500ms"
-    assert discipline.placement_ready is False
+    assert latency_check.healthy is True
+    assert latency_check.uncertainty_ms > Decimal("500")
+    assert latency_check.uncertainty_ms <= Decimal("800")
+    assert discipline.placement_ready is True
 
     source.round_trip_seconds = 0.020
     source.response_residual_ms = 490
     residual_check = _independent_observation(discipline, transport)
-    assert residual_check.healthy is False
-    assert residual_check.reason == "corrected_clock_offset_exceeds_500ms"
-    assert abs(residual_check.residual_ms) + residual_check.uncertainty_ms > Decimal("500")
+    assert residual_check.healthy is True
+    assert abs(residual_check.residual_ms) == Decimal("490")
+    assert abs(residual_check.residual_ms) + residual_check.uncertainty_ms <= Decimal("800")
 
 
 def test_slow_offset_check_fails_closed_and_can_revalidate_before_next_calibration() -> None:
@@ -355,10 +361,10 @@ def test_slow_offset_check_fails_closed_and_can_revalidate_before_next_calibrati
     discipline.synchronize()
     assert _independent_observation(discipline, transport).healthy
     source.round_trip_seconds = 0.547
-    source.response_residual_ms = 25
+    source.response_residual_ms = 505
     failed = _independent_observation(discipline, transport)
-    assert failed.reason == "corrected_clock_offset_exceeds_500ms"
-    assert abs(failed.residual_ms) + failed.uncertainty_ms > Decimal("500")
+    assert failed.reason == "clock_corrected_residual_exceeded"
+    assert abs(failed.residual_ms) > Decimal("500")
     assert not discipline.placement_ready
     assert not discipline.refresh_due
     assert not discipline.validation_retry_due
@@ -373,16 +379,17 @@ def test_slow_offset_check_fails_closed_and_can_revalidate_before_next_calibrati
 
 
 def test_repeated_uncertainty_failures_recalibrate_before_routine_refresh() -> None:
-    source, transport, discipline = _discipline(source=_ManualTime(round_trip_seconds=0.516))
+    source, transport, discipline = _discipline(source=_ManualTime(round_trip_seconds=0.900))
     discipline.synchronize()
-    source.round_trip_seconds = 0.500
-    assert _independent_observation(discipline, transport).reason == "clock_offset_uncertainty_exceeds_500ms"
+    assert _independent_observation(discipline, transport).reason == "clock_combined_uncertainty_exceeded"
     assert not discipline.refresh_due
+    assert not discipline.early_recalibration_due
     source.advance(0.5)
-    assert _independent_observation(discipline, transport).reason == "clock_offset_uncertainty_exceeds_500ms"
+    assert _independent_observation(discipline, transport).reason == "clock_combined_uncertainty_exceeded"
     assert not discipline.refresh_due
     source.advance(5)
     assert discipline.refresh_due
+    assert discipline.early_recalibration_due
     assert not discipline.placement_ready
 
     source.round_trip_seconds = 0.390
@@ -393,9 +400,96 @@ def test_repeated_uncertainty_failures_recalibrate_before_routine_refresh() -> N
     assert discipline.placement_ready
 
 
+@pytest.mark.parametrize(
+    ("residual", "uncertainty", "accepted", "reason"),
+    [
+        ("0", "400", True, None),
+        ("50", "450", True, None),
+        ("27.5", "527", True, None),
+        ("50", "550", True, None),
+        ("100", "600", True, None),
+        ("103.5", "621", True, None),
+        ("50", "700", True, None),
+        ("49", "750", True, None),
+        ("50", "750", True, None),
+        ("50.1", "750", False, "clock_effective_bound_exceeded"),
+        ("51", "750", False, "clock_effective_bound_exceeded"),
+        ("500", "300", True, None),
+        ("-500", "300", True, None),
+        ("500.0001", "0", False, "clock_corrected_residual_exceeded"),
+        ("-500.0001", "0", False, "clock_corrected_residual_exceeded"),
+        ("0", "800", True, None),
+        ("0", "800.0001", False, "clock_combined_uncertainty_exceeded"),
+        ("500", "300.0001", False, "clock_effective_bound_exceeded"),
+    ],
+)
+def test_clock_policy_boundaries_are_inclusive_and_distinct(
+    residual, uncertainty, accepted, reason,
+) -> None:
+    decision = evaluate_clock_policy(Decimal(residual), Decimal(uncertainty))
+    assert decision.accepted is accepted
+    assert decision.reason_code == reason
+    report = decision.report()
+    assert report["effective_bound_ms"] == "800"
+    assert report["max_measured_residual_ms"] == "500"
+    assert report["combined_effective_bound_ms"] == format(
+        decision.combined_effective_bound_ms, "f"
+    )
+
+
+def test_testnet_clock_policy_report_preserves_calibration_limits() -> None:
+    report = TESTNET_CLOCK_POLICY.report()
+    assert report["policy_version"] == "binance-spot-testnet-clock/v2"
+    assert report["scope"] == "binance-spot-testnet"
+    assert report["calibration"]["max_correction_uncertainty_ms"] == "500"
+    assert report["calibration"]["max_sample_offset_spread_ms"] == "500"
+    assert report["validation_max_round_trip_ms"] == "1000"
+
+
+def test_timestamp_rejection_invalidates_placement_until_fresh_calibration_and_validation() -> None:
+    source, transport, discipline = _discipline()
+    discipline.synchronize()
+    assert _independent_observation(discipline, transport).healthy
+    assert discipline.placement_ready
+
+    discipline.record_timestamp_rejection()
+
+    assert not discipline.placement_ready
+    assert discipline.report()["reason"] == "clock_timestamp_rejected"
+    assert not discipline.refresh_due
+    source.advance(5)
+    assert discipline.refresh_due
+    assert discipline.refresh_if_due()
+    assert not discipline.placement_ready
+    assert _independent_observation(discipline, transport).healthy
+    assert discipline.placement_ready
+
+
+def test_timestamp_rejection_during_renewal_blocks_installation() -> None:
+    source, transport, discipline = _discipline()
+    initial = discipline.synchronize()
+    assert _independent_observation(discipline, transport).healthy
+    source.advance(60)
+    request = transport.request
+    prior_calls = len(transport.calls)
+
+    def reject_during_check(*args, **kwargs):
+        response = request(*args, **kwargs)
+        if len(transport.calls) == prior_calls + 4:
+            discipline.record_timestamp_rejection()
+        return response
+
+    transport.request = reject_during_check
+    with pytest.raises(_TestnetClockUnavailable, match="clock_timestamp_rejected_during_calibration"):
+        discipline.renew()
+    assert not discipline.placement_ready
+    assert discipline.report()["reason"] == "clock_timestamp_rejected"
+    assert discipline.report()["calibration_evidence_id"] == initial.evidence_id
+
+
 @pytest.mark.parametrize(("age", "residual", "prior_ready", "expected"), [
     (60, 0, True, True),
-    (60, 490, True, False),
+    (60, 490, True, True),
     (91, 0, False, True),
 ])
 def test_scheduled_renewal_retains_prior_until_independent_result(age, residual, prior_ready, expected) -> None:

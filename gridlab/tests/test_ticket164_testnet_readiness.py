@@ -43,6 +43,11 @@ def test_readiness_retains_failed_clock_evidence_after_successful_recheck():
         "corrected_clock_offset_exceeds_500ms": 1, "healthy": 1,
     }
     assert report["clock_observations"][0]["effective_bound_ms"] == 509
+    assert report["clock_observations"][0]["phase"] == "startup"
+    assert report["clock_observations"][0]["exact_measurements"]["effective_bound_ms"] == "509"
+    assert report["clock_historical_bound_comparison"]["startup"]["exceedances"] == {
+        "500": 1, "600": 0, "750": 0,
+    }
     assert report["clock_distributions"]["validation_round_trip_ms"] == {
         "count": 2, "min": 420, "p50": 420, "p95": 547, "max": 547,
     }

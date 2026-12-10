@@ -21,6 +21,24 @@ from urllib.parse import urlsplit
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.events import DomainTime
 from gridlab.runtime.clock_ports import ClockCalibration
+from gridlab.runtime.testnet_clock_policy import (
+    CLOCK_UNCERTAINTY_REASON,
+    CONSECUTIVE_UNCERTAINTY_FAILURES_FOR_REFRESH as _CONSECUTIVE_UNCERTAINTY_FAILURES_FOR_REFRESH,
+    FAILED_REFRESH_RETRY_SECONDS,
+    FAILED_VALIDATION_RETRY_SECONDS,
+    MAX_ABSOLUTE_OFFSET_MS,
+    MAX_CORRECTION_UNCERTAINTY_MS,
+    MAX_EFFECTIVE_OFFSET_MS,
+    MAX_MEASURED_RESIDUAL_MS,
+    MAX_SAMPLE_AGE_SECONDS,
+    MAX_SAMPLE_OFFSET_SPREAD_MS,
+    MAX_SAMPLE_ROUND_TRIP_MS,
+    MAX_WALL_MONOTONIC_DISAGREEMENT_MS,
+    REFRESH_INTERVAL_SECONDS,
+    SAMPLE_COUNT,
+    TESTNET_CLOCK_POLICY,
+    evaluate_clock_policy,
+)
 from gridlab.runtime.testnet_rules import server_time_ms
 from gridlab.runtime.testnet_transport import (
     TestnetReadRetryPolicy,
@@ -33,20 +51,6 @@ from gridlab.runtime.testnet_transport import (
 UTC = timezone.utc
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _ALLOWED_TESTNET_HOSTS = {"testnet.binance.vision", "api1.testnet.binance.vision"}
-
-SAMPLE_COUNT = 3
-MAX_SAMPLE_ROUND_TRIP_MS = Decimal("1000")
-MAX_SAMPLE_OFFSET_SPREAD_MS = Decimal("500")
-MAX_ABSOLUTE_OFFSET_MS = Decimal("5000")
-MAX_CORRECTION_UNCERTAINTY_MS = Decimal("500")
-MAX_EFFECTIVE_OFFSET_MS = Decimal("500")
-REFRESH_INTERVAL_SECONDS = 60.0
-MAX_SAMPLE_AGE_SECONDS = 90.0
-FAILED_REFRESH_RETRY_SECONDS = 5.0
-FAILED_VALIDATION_RETRY_SECONDS = 0.5
-_CONSECUTIVE_UNCERTAINTY_FAILURES_FOR_REFRESH = 2
-MAX_WALL_MONOTONIC_DISAGREEMENT_MS = Decimal("100")
-
 
 class TestnetClockUnavailable(RuntimeError):
     """The Testnet server-time source cannot provide a bounded clock estimate."""
@@ -126,6 +130,7 @@ class _Calibration:
     uncertainty_ms: Decimal
     completed_monotonic: float
     evidence_id: str
+    timestamp_rejection_generation: int
 
 
 def _epoch_microseconds(value: datetime) -> int:
@@ -195,6 +200,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
         self._next_refresh_monotonic = 0.0
         self._retry_at_monotonic = 0.0
         self._consecutive_uncertainty_failures = 0
+        self._timestamp_rejection_generation = 0
         self._check_monotonic_by_id: dict[str, float] = {}
 
     def now(self) -> DomainTime:
@@ -246,6 +252,8 @@ class BinanceSpotTestnetClock(ClockCalibration):
         return _domain_time_from_epoch_microseconds(int((value_ms * 1000).to_integral_value()))
 
     def _prepare_calibration(self) -> _Calibration:
+        with self._lock:
+            timestamp_rejection_generation = self._timestamp_rejection_generation
         sample_deadline = self._monotonic() + self._retry_policy.total_deadline_seconds
 
         def shared_deadline() -> float:
@@ -291,7 +299,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
             + Decimal("1")
         )
         if uncertainty > MAX_CORRECTION_UNCERTAINTY_MS:
-            return self._reject_calibration("clock_correction_uncertainty_exceeds_500ms")
+            return self._reject_calibration("clock_calibration_uncertainty_exceeded")
 
         completed = self._monotonic()
         evidence_id = content_identity(
@@ -311,12 +319,15 @@ class BinanceSpotTestnetClock(ClockCalibration):
             uncertainty_ms=uncertainty,
             completed_monotonic=completed,
             evidence_id=evidence_id,
+            timestamp_rejection_generation=timestamp_rejection_generation,
         )
         with self._lock:
             self._require_consistent_calibration(calibration)
         return calibration
 
     def _require_consistent_calibration(self, calibration: _Calibration) -> None:
+        if calibration.timestamp_rejection_generation != self._timestamp_rejection_generation:
+            raise TestnetClockUnavailable("clock_timestamp_rejected_during_calibration")
         prior = self._calibration
         if prior is not None:
             selected = calibration.selected_sample
@@ -359,6 +370,14 @@ class BinanceSpotTestnetClock(ClockCalibration):
             )
             self._publish_check(check)
             return check
+
+    def record_timestamp_rejection(self) -> None:
+        """Fail closed after Binance rejects a signed timestamp; recovery recalibrates."""
+        with self._lock:
+            self._timestamp_rejection_generation += 1
+            self._refresh_error = "clock_timestamp_rejected"
+            self._last_check = None
+            self._retry_at_monotonic = self._monotonic() + FAILED_REFRESH_RETRY_SECONDS
 
     def _evaluate_check(
         self, response: object, request_started_at: DomainTime, *,
@@ -436,11 +455,9 @@ class BinanceSpotTestnetClock(ClockCalibration):
         ):
             reason = "clock_calibration_stale"
         elif round_trip_ms > MAX_SAMPLE_ROUND_TRIP_MS:
-            reason = "clock_observation_round_trip_exceeds_1000ms"
-        elif uncertainty > MAX_EFFECTIVE_OFFSET_MS:
-            reason = "clock_offset_uncertainty_exceeds_500ms"
-        elif abs(residual_ms) + uncertainty > MAX_EFFECTIVE_OFFSET_MS:
-            reason = "corrected_clock_offset_exceeds_500ms"
+            reason = "clock_round_trip_exceeded"
+        else:
+            reason = evaluate_clock_policy(residual_ms, uncertainty).reason_code
         return make_check(
             healthy=reason is None,
             residual_ms=residual_ms,
@@ -493,6 +510,22 @@ class BinanceSpotTestnetClock(ClockCalibration):
             )
 
     @property
+    def early_recalibration_due(self) -> bool:
+        """Whether repeated policy failures trigger early calibration refresh."""
+        now = self._monotonic()
+        with self._lock:
+            calibration = self._calibration
+            return (
+                calibration is not None
+                and self._refresh_error is None
+                and now >= self._retry_at_monotonic
+                and now - calibration.completed_monotonic >= FAILED_REFRESH_RETRY_SECONDS
+                and now < self._next_refresh_monotonic
+                and self._consecutive_uncertainty_failures
+                >= _CONSECUTIVE_UNCERTAINTY_FAILURES_FOR_REFRESH
+            )
+
+    @property
     def validation_retry_due(self) -> bool:
         """A low-quality observation needs a new check, independent of calibration."""
         now = self._monotonic()
@@ -518,6 +551,8 @@ class BinanceSpotTestnetClock(ClockCalibration):
         if calibration is None:
             return {
                 "source": "binance-spot-testnet-server-time",
+                "clock_policy": TESTNET_CLOCK_POLICY.report(),
+                "early_recalibration_due": self.early_recalibration_due,
                 "healthy": False,
                 "placement_ready": False,
                 "reason": error or "clock_not_synchronized",
@@ -577,6 +612,8 @@ class BinanceSpotTestnetClock(ClockCalibration):
         )
         return {
             "source": "binance-spot-testnet-server-time",
+            "clock_policy": TESTNET_CLOCK_POLICY.report(),
+            "early_recalibration_due": self.early_recalibration_due,
             "healthy": healthy,
             "placement_ready": self.placement_ready,
             "reason": reason,
@@ -743,7 +780,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
     def _publish_check(self, check: TestnetClockCheck) -> None:
         self._last_check = check
         self._check_monotonic_by_id = {check.evidence_id: self._monotonic()}
-        if check.reason == "clock_offset_uncertainty_exceeds_500ms":
+        if check.reason == CLOCK_UNCERTAINTY_REASON:
             self._consecutive_uncertainty_failures += 1
         else:
             self._consecutive_uncertainty_failures = 0
@@ -786,6 +823,7 @@ __all__ = [
     "MAX_ABSOLUTE_OFFSET_MS",
     "MAX_CORRECTION_UNCERTAINTY_MS",
     "MAX_EFFECTIVE_OFFSET_MS",
+    "MAX_MEASURED_RESIDUAL_MS",
     "MAX_SAMPLE_AGE_SECONDS",
     "MAX_SAMPLE_OFFSET_SPREAD_MS",
     "MAX_SAMPLE_ROUND_TRIP_MS",

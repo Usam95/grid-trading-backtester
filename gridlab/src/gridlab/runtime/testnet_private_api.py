@@ -88,6 +88,7 @@ class BinanceSpotTestnetRestApi:
         sleep: Callable[[float], None] | None = None,
         read_deadline: Callable[[], float | None] | None = None,
         read_observer: Callable[[dict[str, object]], None] | None = None,
+        on_timestamp_rejected: Callable[[], None] | None = None,
     ) -> None:
         if not 1 <= recv_window_ms <= 60000:
             raise ValueError("recvWindow must be between 1 and 60000 milliseconds")
@@ -110,6 +111,7 @@ class BinanceSpotTestnetRestApi:
         self._sleep = sleep
         self._read_deadline = read_deadline
         self._read_observer = read_observer
+        self._on_timestamp_rejected = on_timestamp_rejected
 
     def server_time(self) -> TestnetRestEvidence:
         return self._get_public("/api/v3/time")
@@ -268,7 +270,10 @@ class BinanceSpotTestnetRestApi:
         )
         received_at = self._clock()
         if not 200 <= response.status_code < 300:
-            raise TestnetApiError(response)
+            error = TestnetApiError(response)
+            if api_key is not None and error.error_code == -1021 and self._on_timestamp_rejected is not None:
+                self._on_timestamp_rejected()
+            raise error
         if response.json_body is None:
             raise TestnetTransportError("Binance Spot Testnet REST response was not valid JSON")
         return TestnetRestEvidence(

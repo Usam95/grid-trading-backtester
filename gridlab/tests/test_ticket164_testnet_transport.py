@@ -74,6 +74,23 @@ def at(milliseconds: int = BASE_TIME_MS) -> DomainTime:
     return DomainTime(datetime.fromtimestamp(milliseconds / 1000, tz=UTC))
 
 
+def test_authenticated_timestamp_rejection_notifies_the_clock_once() -> None:
+    rejection = TestnetHttpResponse(400, {}, {"code": -1021}, '{"code":-1021}')
+    transport = RecordedTestnetTransport([
+        RecordedExchange("GET", "/api/v3/account", response=rejection),
+    ])
+    invalidations = []
+    api = BinanceSpotTestnetRestApi(
+        transport, BinanceTestnetCredential(api_key="fixture", api_secret="fixture", key_vault_version="v1"),
+        clock=at, on_timestamp_rejected=lambda: invalidations.append(True),
+    )
+    with pytest.raises(_TestnetApiError) as error:
+        api.account()
+    assert error.value.error_code == -1021
+    assert invalidations == [True]
+    assert len(transport.calls) == 1
+
+
 def exact(value: str, kind: str) -> ExactDecimal:
     return ExactDecimal.parse(value, kind=kind)
 

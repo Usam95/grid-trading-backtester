@@ -31,6 +31,7 @@ from gridlab.runtime.binance_public import (
 )
 from gridlab.runtime.clock_ports import ClockCalibration, PlacementClock
 from gridlab.runtime.contracts import MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE
+from gridlab.runtime.testnet_clock_policy import TESTNET_CLOCK_POLICY
 from gridlab.runtime.testnet_readiness import (
     TestnetReadinessDeadline, TestnetReadinessTrace, refusal_site,
 )
@@ -3457,7 +3458,8 @@ def _create_testnet_rest_api(
         **_testnet_read_options(readiness_trace),
     )
     try:
-        discipline.synchronize()
+        with _testnet_stage(readiness_trace, "clock_calibration_attempt", "rest"):
+            discipline.synchronize()
     except TestnetClockUnavailable:
         # Preserve a raw-time fallback for read/cancel/reconciliation requests;
         # placement remains blocked until independent validation succeeds.
@@ -3473,6 +3475,7 @@ def _create_testnet_rest_api(
             clock=effective_clock,
             timestamp_clock=effective_clock,
             monotonic=monotonic,
+            on_timestamp_rejected=discipline.record_timestamp_rejection,
             **_testnet_read_options(readiness_trace),
         ),
         discipline,
@@ -5098,7 +5101,7 @@ def _observed_testnet_clock_evidence(
     ):
         raise ValueError("Testnet startup requires a successful observed server-time response")
     venue_time = DomainTime(
-        datetime.fromtimestamp(server_time_ms(response.body) / 1000, tz=timezone.utc)
+        datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=server_time_ms(response.body))
     )
     round_trip = response.received_at.value - request_started_at.value
     if round_trip < timedelta(0):
@@ -5113,7 +5116,7 @@ def _observed_testnet_clock_evidence(
     else:
         condition = (
             EvidenceCondition.HEALTHY
-            if offset <= timedelta(milliseconds=500)
+            if offset <= timedelta(milliseconds=int(TESTNET_CLOCK_POLICY.max_measured_residual_ms))
             else EvidenceCondition.REJECTED
         )
     raw_hash = __import__("hashlib").sha256(response.raw_payload.encode("utf-8")).hexdigest()
@@ -6256,6 +6259,12 @@ def _run_testnet_readiness_diagnostic(
         "action": "readiness-diagnostic", "environment": "testnet",
         "symbol": config.symbol, "mode": config.mode.value,
         "order_actions": "none", "credentials_included": False,
+        "clock_policy": TESTNET_CLOCK_POLICY.report(),
+        "execution_boundary": {
+            "orders_submitted": 0, "orders_cancelled": 0, "orders_amended": 0,
+            "trading_commands": 0, "trading_journal_created": False,
+            "production_endpoint_accessed": False,
+        },
         "strategy_eligibility": {"status": "NOT_EVALUATED"},
         "strategy_observations": [],
     }
@@ -6342,6 +6351,9 @@ def _run_testnet_readiness_diagnostic(
                 try:
                     if discipline.refresh_due:
                         with trace.stage("clock_recalibration", kind="rest"):
+                            if discipline.early_recalibration_due:
+                                with trace.stage("clock_early_recalibration", kind="rest"):
+                                    return _read_testnet_clock_evidence(discipline, rest, wall)
                             return _read_testnet_clock_evidence(discipline, rest, wall)
                     return _read_testnet_clock_evidence(discipline, rest, wall)
                 finally:

@@ -2776,13 +2776,33 @@ def test_ticket164_diagnostic_order_preview_start_and_durable_dispatch(tmp_path)
         order_quote_principal=exact("10", "quote_quantity"),
         clock_calibration_identity=digest("recorded-clock-calibration"),
         clock_sample_age_seconds=Decimal("1"),
-        clock_sample_round_trip_ms=Decimal("100"),
-        clock_calibration_uncertainty_ms=Decimal("25"),
+        clock_sample_round_trip_ms=Decimal("1000"),
+        clock_calibration_uncertainty_ms=Decimal("250"),
         clock_validation_age_seconds=Decimal("1"),
-        clock_validation_round_trip_ms=Decimal("100"),
-        corrected_time_uncertainty_ms=Decimal("25"),
-        corrected_time_residual_ms=Decimal("0"),
+        clock_validation_round_trip_ms=Decimal("1000"),
+        corrected_time_uncertainty_ms=Decimal("750"),
+        corrected_time_residual_ms=Decimal("50"),
     )
+    # Exercise the inclusive 800 ms effective boundary through durable plan
+    # admission and final command dispatch, while retaining the independent
+    # 500 ms calibration uncertainty and measured residual ceilings.
+    with pytest.raises(ValueError, match="clock calibration quality"):
+        replace(readiness, corrected_time_uncertainty_ms=Decimal("750.001"))
+    with pytest.raises(ValueError, match="clock calibration quality"):
+        replace(readiness, corrected_time_residual_ms=Decimal("500"))
+    with pytest.raises(ValueError, match="clock calibration quality"):
+        replace(readiness, clock_calibration_uncertainty_ms=Decimal("500.001"))
+    with pytest.raises(ValueError, match="clock calibration quality"):
+        replace(readiness, clock_validation_round_trip_ms=Decimal("1000.001"))
+    replace(
+        readiness,
+        clock_sample_age_seconds=Decimal("90"),
+        clock_validation_age_seconds=Decimal("90"),
+        corrected_time_uncertainty_ms=Decimal("0"),
+        corrected_time_residual_ms=Decimal("500"),
+    )
+    with pytest.raises(ValueError, match="clock calibration quality"):
+        replace(readiness, corrected_time_residual_ms=Decimal("500.001"))
     preview = runtime.testnet_initial_plan_preview(
         previewed_at=decision_at,
         expires_at=DomainTime(decision_at.value + timedelta(seconds=120)),

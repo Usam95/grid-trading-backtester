@@ -238,6 +238,8 @@ class TestnetBBORefresh:
                 refusal = self._response_refusal(pending, quote)
                 if refusal is None:
                     self._record_outcome("accepted")
+                    if pending.early_retry and self._observe is not None:
+                        self._observe({"event": "rest_bbo_early_retry", "outcome": "accepted"})
                     return quote
                 self._record_outcome("superseded_or_expired", detail=refusal)
                 if (
@@ -306,6 +308,8 @@ class TestnetBBORefresh:
             future = self._submit(lambda: self._read(symbol, generation, deadline))
             early_retry = symbol in self._early_retry_symbols
             self._early_retry_symbols.discard(symbol)
+            if early_retry and self._observe is not None:
+                self._observe({"event": "rest_bbo_early_retry", "outcome": "attempted"})
             self._pending = _PendingQuote(symbol, generation, previous, future, early_retry)
             return
 

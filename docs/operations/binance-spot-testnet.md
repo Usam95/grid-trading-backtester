@@ -308,10 +308,16 @@ and a 1 ms timestamp-resolution allowance.
 
 Before new order placements, the application requires both a recent calibration
 and an independent server-time observation. The absolute corrected residual plus
-its uncertainty must remain within the existing 500 ms safety bound. Calibration
-refreshes every 60 seconds and expires after 90 seconds. A failed or stale
-refresh blocks new placements. The last corrected estimate remains available
-for reads, order cancellation, and reconciliation while the application recovers.
+its uncertainty must remain within policy
+`binance-spot-testnet-clock/v2`'s effective bound of 800 ms. The combined
+calibration and validation uncertainty is also capped at 800 ms; the
+independently measured corrected residual remains capped at 500 ms.
+Calibration uncertainty and sample spread are each capped at 500 ms, calibration
+and validation round trips at 1,000 ms, and calibration age at 90 seconds. These
+limits are inclusive and apply only to this Binance Spot Testnet composition.
+Calibration refreshes every 60 seconds. A failed or stale refresh blocks new
+placements. The last corrected estimate remains available for reads, order
+cancellation, and reconciliation while the application recovers.
 If startup never obtains a usable calibration, the local clock is used only for
 signed read/cancel attempts; the placement guard remains closed. A separate
 server-time observation must validate the corrected clock after every successful
@@ -319,8 +325,21 @@ calibration. The safety residual is computed from that independent observation,
 not from the samples used to estimate the offset. A detected wall-clock jump or
 server-time step invalidates placement readiness.
 
-Clock thresholds are fixed by the Testnet component; there are no environment
-overrides that can disable or widen the 500 ms placement bound. The read-only
+The policy keeps the existing conservative calculation: validation uncertainty
+is the validation round trip divided by two and rounded up; combined uncertainty
+is calibration uncertainty plus that contribution; and the effective bound is
+absolute corrected residual plus combined uncertainty. No observation is rounded
+down for a safety decision. Binance separately checks each signed request's
+actual timestamp: it must be less than server time plus one second, and its age
+must be within `recvWindow` both before processing and before forwarding to the
+matching engine. The Testnet client retains `recvWindow=5000` ms. The internal
+800 ms uncertainty bound is project policy, not a Binance guarantee; it does not
+guarantee acceptance of an individual request. See the [official Spot Testnet
+REST timing security rules](https://developers.binance.com/en/docs/products/spot/testnet/rest-api#timing-security).
+
+Clock limits are fixed by the Testnet component; there are no environment
+overrides that can disable or widen `binance-spot-testnet-clock/v2`. These limits do not change Paper,
+production, first-live, or generic exchange clock requirements. The read-only
 `plan-preview` and active-session evidence report includes a redacted
 `clock_sync` object. `raw_local_clock_deviation_ms` reports host-minus-server
 deviation (positive means the host clock is ahead), while
@@ -334,6 +353,33 @@ that runtime with its own `ClockSource`/`PlacementClock` implementation and do
 not import `testnet_clock.py`; the strategy engine does not change. Paper
 composition is unchanged, and a future live clock policy can use a separate
 implementation.
+
+### Historical atomic-renewal replay
+
+The preserved diagnostic
+`.studio/testnet/m3-eth-15-150-20261210-atomic-renewal.json` has SHA-256
+`aa7165fb43d97b7365c34df0c23e1100e18e6e860abb764e069b515547614ce7`.
+The replay independently reconstructs all 38 observations using
+`ceil(validation RTT / 2)`, adds the recorded calibration uncertainty, then adds
+the absolute corrected residual. The reconstructed combined uncertainties and
+effective bounds match the recorded values for all 38 observations. The first
+five startup observations and the remaining 33 scored runtime observations give:
+
+| Effective-bound limit | Startup rejected | Runtime rejected |
+| ---: | ---: | ---: |
+| 500 ms | 4/5 | 9/33 |
+| 600 ms | 1/5 | 0/33 |
+| 750 ms | 0/5 | 0/33 |
+| 800 ms | 0/5 | 0/33 |
+
+The maximum effective bound was 724.5 ms at startup and 554.5 ms during scored
+runtime; the maximum absolute scored residual was 48.5 ms. The historical
+diagnostic recorded 8.797 seconds of clock-related unavailability and 1.672
+seconds of quote-related unavailability. Holding all other runtime behavior
+fixed, removing the recorded clock interruptions gives a retrospective estimate
+of `(300 - 1.672) / 300 = 99.4427%` readiness. This is not a measured result:
+changed clock decisions can alter calibration timing, retries, and scheduling.
+Historical replay does not replace fresh external validation.
 
 The strategy receives real Testnet market observations. The application does
 not use the Paper simulator, production candles, synthetic regimes, or public

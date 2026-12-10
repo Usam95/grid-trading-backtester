@@ -281,6 +281,10 @@ def _observe_read_attempt(
         "finished_monotonic": finished,
         "duration_seconds": max(0.0, finished - started),
         "status_code": status_code,
+        "timestamp_rejected": (
+            response is not None and isinstance(response.json_body, Mapping)
+            and response.json_body.get("code") == -1021
+        ),
         "used_weight": response.used_weight if response is not None else None,
         "status_category": (
             f"{status_code // 100}xx"

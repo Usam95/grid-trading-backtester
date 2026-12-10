@@ -558,3 +558,123 @@ The quote outage demonstrated a recoverable scheduling problem after an older sn
 **The 99% acceptance criterion remains unmet.** Atomic renewal eliminated the application handoff gap, and early recalibration recovered the measured startup uncertainty. The scored window still had 8.797 s of clock-quality refusals. Even removing the whole quote interruption would leave the window below the acceptance criterion. No threshold, strategy setting, or M3 authorization changed.
 
 Verification covered **61 distinct focused cases** across the Testnet clock, readiness, BBO and transport modules, plus **7 selected application cases** including the recorded REST-source lifecycle through restart and STOP. Verification used the workspace virtual environment with `python -B -m pytest -p no:cacheprovider -o addopts= -q --tb=short`. The two additional quote cases demonstrated rejection of the old snapshot, recovery within five seconds when the replacement was current, and return to normal spacing when the retry was also stale.
+
+## Approved 800 ms Testnet clock policy
+
+The continuation began at `f1fadd3`. Policy `binance-spot-testnet-clock/v2` raises the inclusive effective and combined uncertainty limits from 500 to 800 ms for Binance Spot Testnet. The absolute measured residual remains limited to **500 ms**. Calibration separately retains 500 ms maximum uncertainty and spread, 1,000 ms maximum sample and validation RTT, 90 seconds maximum evidence age, and the 60-second periodic refresh. The existing quote expiry, risk limits, account reconciliation, STOP, and restart behavior continue to apply.
+
+Binance compares the actual signed timestamp with its server clock. A timestamp must be strictly less than one second ahead, and its age must fit the request window both initially and before forwarding. The Testnet connector retains `recvWindow=5000` ms. The internal uncertainty threshold leaves additional room for measurement quality while preserving the measured-offset gate. Request queuing, delivery delay, and exchange-side timing still affect individual signed request acceptance. [Binance Spot Testnet Timing Security](https://developers.binance.com/en/docs/products/spot/testnet/rest-api#timing-security)
+
+The clock policy performs exact Decimal comparisons. Combined uncertainty adds half the independent validation RTT rounded up to the existing calibration uncertainty. The effective bound adds the absolute residual. The Testnet clock and durable diagnostic readiness/dispatch both use the same policy. The canonical measured-offset FROZEN rule, first-live qualification, and Paper policies continue to use their existing contracts. Order and authenticated read timestamp rejections clear Testnet placement clock readiness. A rejection during renewal prevents publishing that in-flight calibration, so recovery needs a fresh calibration and independent validation. Cancels and reads retain their existing safe paths.
+
+```mermaid
+flowchart LR
+    C["Existing bounded calibration"] --> V["Independent Testnet validation"]
+    V --> R{"Absolute residual ≤ 500 ms"}
+    R -->|Pass| U{"Combined uncertainty and effective bound ≤ 800 ms"}
+    U -->|Pass| A["Atomic calibration and check publication"]
+    R -->|Fail| F["Placement clock refused"]
+    U -->|Fail| F
+    A --> G["Testnet readiness, durable validation and dispatch guard"]
+    G -->|Binance timestamp rejection| F
+    F -->|Bounded recovery| C
+```
+
+### Historical replay
+
+The prior atomic-renewal evidence SHA-256 remained `aa7165fb43d97b7365c34df0c23e1100e18e6e860abb764e069b515547614ce7`. All 38 recorded calibrations, combined uncertainties, and effective bounds were reproduced with Decimal arithmetic. Calibration reconstruction used the selected RTT, spread, wall/monotonic disagreement and 1 ms precision allowance. The historical field `validation_uncertainty_ms` is the combined uncertainty. New observations preserve that field and separately retain the validation contribution and exact numeric strings. Historical records retain their original semantics and reason codes.
+
+| Counterfactual effective bound | Rejected startup checks | Rejected scored checks |
+|---|---:|---:|
+| 500 ms | 4 / 5 | 9 / 33 |
+| 600 ms | 1 / 5 | 0 / 33 |
+| 750 ms | 0 / 5 | 0 / 33 |
+| 800 ms | 0 / 5 | 0 / 33 |
+
+The largest startup bound was 724.5 ms, the largest scored bound was 554.5 ms, and the largest scored absolute residual was 48.5 ms. Removing the prior 8.797 seconds of clock loss and retaining the 1.672-second quote loss would yield 298.328 ready seconds, or 99.4427%. This is a retrospective estimate. The changed clock decisions can change retries, calibrations, synchronization timing, and the market window.
+
+### Verification
+
+The controlled tests cover the inclusive 800 ms effective and combined bounds, the independent positive and negative 500 ms measured-residual limits, representative historical readings, and rejection just above each limit. Durable diagnostic preview/START and final dispatch pass a recorded 750 ms combined uncertainty plus 50 ms residual, exactly 800 ms. The clock tests also exercise calibration quality, stale and missing evidence, atomic renewal, early recalibration, and fail-closed timestamp rejection including a rejection during renewal. Tests that invoke START or order paths use recorded transports.
+
+Commands used the workspace virtual environment with `PYTHONPATH=gridlab/src` and `python -B -m pytest -p no:cacheprovider -o addopts= -q --tb=short`.
+
+- Clock, readiness, transport, BBO, Testnet public market, canonical safety posture, Ticket 27 adapter/signing, and Ticket 24 reconciliation selection passed 180 tests. The clock cases were superseded by the final clock-only result.
+- Clock, application and isolated Testnet runtime selection passed 143 tests, including the recorded application lifecycle, REST-source lifecycle, restart, STOP and final dispatch. The clock cases were superseded by the final clock-only result.
+- The final clock module passed 36 tests. Synchronized depth tests in `test_ticket108_binance_public.py -k 'depth_book or depth_derived_bbo or reconnect_starts_a_new_identity'` passed 41 tests.
+- No failures or skips remained in these selections. Ruff found 20 baseline findings and zero new findings on the changed Python files. `git diff --check` passed.
+
+### Single authenticated validation of the 800 ms policy
+
+The authorized ETHUSDT Testnet run used the existing 150 USDT allocation, 160 USDT managed-capital limit, 15 USDT rung principal, 5 USDT fee headroom, 25 USDT order limit, four open orders and eight intents. The CLI exited 0 with `OBSERVED`. Both read-only workers completed at the cutoff. The redacted artifact is `.studio/testnet/m3-eth-15-150-20261210-clock-policy-800ms.json` in the canonical workspace. SHA-256 `cf425dfad87ba040232ebc63e22e6b9aa2dd25c7053d0d044d9e1ecc9eed6989`.
+
+| Metric | Atomic renewal baseline | 800 ms policy |
+|---|---:|---:|
+| Effective and combined clock limits | 500 ms | 800 ms |
+| Scored duration | 300.000 s | 300.000 s |
+| Technically ready | 289.531 s (96.51%) | **299.110 s (99.70%)** |
+| Total unavailable | 10.469 s | **0.890 s** |
+| Clock downtime | 8.797 s | 0.890 s |
+| Quote downtime | 1.672 s | 0 s |
+| Kline downtime | 0 s | 0 s |
+| Longest uninterrupted ready interval | 104.344 s | 184.672 s |
+| Time to first readiness, excluded from scoring | 13.437 s | 12.812 s |
+| Startup clock refusals | 4 | 0 |
+| Runtime clock refusals | 9 | 1 |
+| Median scored validation RTT | 422 ms | 422 ms |
+| Median scored combined uncertainty | 435 ms | 456 ms |
+| P95 scored effective bound | 538.5 ms | 583 ms |
+| Maximum scored effective bound, including refusals | 554.5 ms | 2,694 ms |
+| Eligible strategy evaluations | 6 / 6 | 6 / 6 |
+| Trading commands | 0 | 0 |
+| Trading journal created | No | No |
+
+The unrounded evidence is 300.0 s observed, 299.10999999998603 s ready and 0.8900000000139698 s unavailable. Both acceptance checks passed, leaving 2.110 s of the three-second budget. The maximum outage was the single 0.890 s event.
+
+| Start–end on 2026-12-10 (CET) | Duration | Initiating and concurrent reasons | Evidence and recovery |
+|---|---:|---|---|
+| 21:30:26.935996–21:30:27.825996 | 0.890 s | `clock_round_trip_exceeded` only | A public server-time validation took 2,657 ms against the unchanged 1,000 ms limit. The bounded retry independently passed at 438 ms RTT, 6.5 ms residual and 461.5 ms effective bound. |
+
+The failed measurement also yielded a 1,129 ms corrected residual and a 2,694 ms effective bound. The diagnostic records one clock reason because the RTT check refused first. The same endpoint reported one transport error and a 250 ms backoff in the run. The recovered residual and the calibration's maximum wall/monotonic disagreement of 4.212 ms support attributing the outage to poor server-time observation quality. The evidence cannot distinguish network transit, endpoint processing and host scheduling within the round trip or establish a wall-clock step. Quote age was 1.923 s at refusal and 2.813 s at recovery. The clock kept its fail-closed behavior while the quote, Kline, account and private stream remained ready.
+
+#### Startup and clock distributions
+
+Both startup validations passed, with 293 ms calibration uncertainty, 453 ms selected calibration RTT, and effective bounds of 528 and 543 ms. No early recalibration or high-uncertainty recovery was needed during this run. The initial calibration and five scheduled replacements all succeeded. The diagnostic recorded 31 validations, of which 30 passed and one was refused. The scored subset was 28 passes and one refusal. The startup market observations initially lacked both a current BBO and a fresh closed Kline. REST supplied a qualifying Kline at 8.984 s, and the first technical readiness followed at 12.812 s. Binance timestamp rejections observed during signed reads were zero.
+
+Scored distributions below include the rejected observation. Residual is signed. Each row has 29 observations and uses the diagnostic's percentile convention.
+
+| Quantity | Min | Median | P95 | Max |
+|---|---:|---:|---:|---:|
+| Raw local clock deviation (ms) | -186.464 | -168.031 | -151.152 | -149.474 |
+| Corrected residual (ms) | -44.5 | 6.5 | 32.5 | 1,129 |
+| Calibration uncertainty (ms) | 231 | 245 | 293 | 293 |
+| Validation uncertainty contribution (ms) | 195 | 211 | 282 | 1,329 |
+| Combined uncertainty (ms) | 434 | 456 | 575 | 1,565 |
+| Effective bound (ms) | 439 | 466.5 | 583 | 2,694 |
+| Validation RTT (ms) | 390 | 422 | 563 | 2,657 |
+| Selected calibration RTT (ms) | 391 | 421 | 453 | 453 |
+| Calibration age (s) | 0.390 | 27.766 | 59.172 | 59.282 |
+
+| Effective bound strictly exceeded | Startup (2 checks) | Scored (29 checks) |
+|---|---:|---:|
+| 500 ms | 2 | 7 |
+| 600 ms | 0 | 1 |
+| 750 ms | 0 | 1 |
+
+#### Market, account and execution boundaries
+
+- Quote and Kline freshness caused zero scored interruptions. The market feed reported zero continuity events, including zero fatal events. Maximum WebSocket inter-arrival was 16.656 s for 87 book ticker frames, 16.406 s for 83 depth frames, and 34.484 s for 36 Kline frames. Maximum frame residence was 16 ms raw and 62 ms at handoff.
+- REST quote fallback made 78 requests and selected 72 snapshots. All six discarded responses had a newer quote already selected. There were zero outdated-depth refusals, so the earlier retry recorded zero attempts and zero successes. Its trigger remains covered by the focused deterministic tests. Estimated depth request weight was 390 across the observation. The largest observed one-minute weight across instrumented endpoints was 1,104 of the 6,000 limit, with no rate-limit response.
+- There were 110 successful account reads, including the origin snapshot, and 109 completed authenticated overlap stages. No reconciliation or private stream continuity failure was recorded. All six strategy checks were independently eligible. This tool records readiness and strategy observations. It does not instantiate the execution safety posture, so there is no execution-posture transition ledger.
+- Zero submissions, cancellations, amendments, or trading commands occurred, no trading journal was created, and no production endpoint was accessed. Testnet execution was outside the read-only run. The remaining M3 qualification requires actual bounded external execution and its authenticated lifecycle evidence.
+
+#### Acceptance traceability
+
+| Criteria | Verification |
+|---|---|
+| AC-01 through AC-05 | Shared Testnet policy, exact threshold and durable dispatch fixtures, and audit of Testnet validation sites |
+| AC-06 and AC-07 | Focused recovery, reconciliation, signing, market, restart and STOP regressions, plus observed bounded RTT recovery |
+| AC-08 | Exact replay of all 38 historical observations |
+| AC-09 through AC-11 | Persisted single 300-second run, 99.70% readiness and 0.890 s unavailable on unrounded measurements |
+| AC-12 and AC-13 | Existing quote, continuity and account contracts and targeted regressions. No scored market or account refusal in the run |
+| AC-14 through AC-17 | Zero execution actions, absent journal, Testnet-only policy, preserved production checks and redacted artifact |

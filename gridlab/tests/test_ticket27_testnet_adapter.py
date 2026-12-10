@@ -493,6 +493,44 @@ def test_unhealthy_clock_blocks_placement_but_allows_signed_cancel() -> None:
     assert clock.now_calls == 1
 
 
+def test_timestamp_rejection_blocks_the_next_order_before_transport() -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    placement = make_intent(n=41)
+    authorization = make_authorization(
+        preview_intent=placement, rules=rules, generation=generation, epoch_id="epoch-1",
+    )
+
+    class Clock:
+        rejected = False
+
+        def now(self) -> DomainTime:
+            return DISPATCHED_AT
+
+        def require_placement_ready(self) -> None:
+            if self.rejected:
+                raise RuntimeError("fresh venue validation required")
+
+        def record_timestamp_rejection(self) -> None:
+            self.rejected = True
+
+    transport = RecordedTestnetTransport([
+        RecordedExchange(
+            "POST", "/api/v3/order",
+            response=make_response(400, {"code": -1021, "msg": "clock rejected"}),
+        )
+    ])
+    adapter = make_adapter(
+        transport=transport, credential=credential, rules=rules, generation=generation,
+        authorization=authorization, clock=Clock(),
+    )
+    result = adapter.dispatch(placement, attempt_number=1, dispatched_at=DISPATCHED_AT)
+    assert result.reason == "clock_rejected"
+    with pytest.raises(TestnetAdmissionError, match="fresh validated clock evidence"):
+        adapter.dispatch(placement, attempt_number=2, dispatched_at=DISPATCHED_AT)
+    assert len(transport.calls) == 1
+
+
 @pytest.mark.parametrize(
     "intent_changes, rule_changes, auth_epoch_id",
     [

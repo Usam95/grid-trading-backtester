@@ -946,6 +946,15 @@ Selected by the operator on 2026-07-15: use the following balanced provisional d
 
 All ages use recorded event/received times and domain timers under the accepted continuity model. The 60-second reconciliation cadence does not make a snapshot authoritative indefinitely; a contradictory or unknown event freezes immediately. Conversely, quiet private-stream traffic alone does not imply staleness when continuity and authenticated reconciliation remain proven.
 
+The measured-offset rule above remains the 500 millisecond first-live safety
+limit. It is distinct from the approved `binance-spot-testnet-clock/v2` policy:
+that Testnet-only policy permits up to 800 milliseconds of combined uncertainty
+and effective bound while retaining the 500 millisecond maximum absolute
+corrected residual. The Testnet policy does not alter Paper qualification,
+production, first-live qualification, or generic exchange requirements, and an
+acceptable internal bound does not guarantee venue acceptance of a signed
+request.
+
 Paper evidence may tighten these deadlines without increasing risk. Loosening any deadline requires documented latency/disconnect distributions, fault-test evidence, risk review, a new quantitative profile version, and explicit approval before a new qualification period.
 
 #### Consequences

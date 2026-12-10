@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_CEILING
 import math
 from pathlib import Path
 import threading
 import time
 from typing import Callable, Iterator, Mapping
+
+from gridlab.runtime.testnet_clock_policy import TESTNET_CLOCK_POLICY
 
 
 class TestnetReadinessDeadline(TimeoutError):
@@ -50,11 +53,13 @@ class TestnetReadinessTrace:
         self._lock = threading.Lock()
         self._stages: list[dict[str, object]] = []
         self._stage_counts: Counter[str] = Counter()
+        self._stage_outcomes: dict[str, Counter[str]] = {}
         self._attempts: dict[str, dict[str, object]] = {}
         self._market_frames: Counter[str] = Counter()
         self._selected_bbo: Counter[str] = Counter()
         self._market_continuity: Counter[str] = Counter()
         self._rest_bbo_results: Counter[str] = Counter()
+        self._rest_bbo_early_retries: Counter[str] = Counter()
         self._rest_bbo_timeline: list[dict[str, object]] = []
         self._market_last_frame: dict[str, float] = {}
         self._market_frame_gaps: dict[str, Counter[int]] = {}
@@ -109,6 +114,7 @@ class TestnetReadinessTrace:
             remaining = None if self.deadline is None else _ms(self.deadline - end)
             with self._lock:
                 self._stage_counts[name] += 1
+                self._stage_outcomes.setdefault(name, Counter())[outcome] += 1
                 entry = {
                     "stage": name,
                     "kind": kind,
@@ -146,6 +152,8 @@ class TestnetReadinessTrace:
             bucket["backoff_ms"] += backoff
             bucket["max_latency_ms"] = max(bucket["max_latency_ms"], elapsed)
             bucket["status"][str(event.get("status_category", "unknown"))] += 1
+            if event.get("timestamp_rejected"):
+                bucket["timestamp_rejections"] = bucket.get("timestamp_rejections", 0) + 1
             used_weight = event.get("used_weight")
             if isinstance(used_weight, int):
                 bucket["max_reported_used_weight_1m"] = max(
@@ -160,6 +168,7 @@ class TestnetReadinessTrace:
         names = (
             "sample_server_minus_host_offset_ms",
             "raw_local_clock_deviation_ms",
+            "applied_correction_ms",
             "corrected_residual_ms",
             "sample_round_trip_ms",
             "validation_round_trip_ms",
@@ -167,22 +176,41 @@ class TestnetReadinessTrace:
             "validation_uncertainty_ms",
             "sample_spread_ms",
             "sample_age_seconds",
+            "validation_age_seconds",
             "sample_wall_monotonic_disagreement_ms",
         )
+        elapsed = self.monotonic() - self.started
+        observed_at = datetime.fromisoformat(self.started_at_utc) + timedelta(seconds=elapsed)
         observation: dict[str, object] = {
-            "elapsed_ms": _ms(self.monotonic() - self.started),
+            "elapsed_ms": _ms(elapsed),
+            "observed_at_utc": observed_at.isoformat(),
             "calibration_evidence_id": report.get("calibration_evidence_id"),
             "validation_evidence_id": report.get("validation_evidence_id"),
             "reason": report.get("reason"),
+            "accepted": report.get("placement_ready") is True,
+            "clock_policy_version": TESTNET_CLOCK_POLICY.policy_version,
+            "effective_bound_limit_ms": str(TESTNET_CLOCK_POLICY.effective_bound_ms),
+            "measured_residual_limit_ms": str(TESTNET_CLOCK_POLICY.max_measured_residual_ms),
         }
+        exact: dict[str, str] = {}
         for name in names:
             value = report.get(name)
             if isinstance(value, (str, int, float)):
-                observation[name] = round(float(value), 3)
-        if "corrected_residual_ms" in observation and "validation_uncertainty_ms" in observation:
-            observation["effective_bound_ms"] = round(
-                abs(observation["corrected_residual_ms"]) + observation["validation_uncertainty_ms"], 3
+                numeric = Decimal(str(value))
+                if numeric.is_finite():
+                    exact[name] = format(numeric, "f")
+                    observation[name] = round(float(numeric), 3)
+        if "validation_round_trip_ms" in exact:
+            contribution = (Decimal(exact["validation_round_trip_ms"]) / 2).to_integral_value(
+                rounding=ROUND_CEILING,
             )
+            exact["validation_uncertainty_contribution_ms"] = format(contribution, "f")
+            observation["validation_uncertainty_contribution_ms"] = float(contribution)
+        if "corrected_residual_ms" in exact and "validation_uncertainty_ms" in exact:
+            bound = abs(Decimal(exact["corrected_residual_ms"])) + Decimal(exact["validation_uncertainty_ms"])
+            exact["effective_bound_ms"] = format(bound, "f")
+            observation["effective_bound_ms"] = round(float(bound), 3)
+        observation["exact_measurements"] = exact
         with self._lock:
             self.clock_checks[str(observation["reason"] or "healthy")] += 1
             if len(self._clock_observations) < self._MAX_SAMPLES:
@@ -192,7 +220,7 @@ class TestnetReadinessTrace:
         fields: dict[str, list[float]] = {}
         for observation in observations:
             for name, value in observation.items():
-                if name != "elapsed_ms" and isinstance(value, (int, float)):
+                if name != "elapsed_ms" and type(value) in (int, float):
                     fields.setdefault(name, []).append(value)
         distributions = {}
         for name, values in fields.items():
@@ -220,6 +248,8 @@ class TestnetReadinessTrace:
                         "outcome": event["outcome"],
                         "detail": event["detail"],
                     })
+            elif kind == "rest_bbo_early_retry":
+                self._rest_bbo_early_retries[str(event["outcome"])] += 1
             if kind == "raw_frame_received":
                 label = str(event["stream"])
                 self._market_frames[label] += 1
@@ -269,6 +299,7 @@ class TestnetReadinessTrace:
             "selected_bbo_observations_by_source": dict(self._selected_bbo),
             "continuity_events": dict(self._market_continuity),
             "rest_bbo_results": dict(self._rest_bbo_results),
+            "rest_bbo_early_retries": dict(self._rest_bbo_early_retries),
             "rest_bbo_timeline": list(self._rest_bbo_timeline),
             "interarrival_by_stream": {
                 stream: self._distribution(histogram)
@@ -330,6 +361,7 @@ class TestnetReadinessTrace:
             market = self._market_report()
             clock_checks = dict(self.clock_checks)
             clock_observations = list(self._clock_observations)
+            stage_outcomes = {name: dict(outcomes) for name, outcomes in self._stage_outcomes.items()}
         last_end = self.started
         covered = 0.0
         for stage in sorted(stages, key=lambda span: span["start_monotonic"]):
@@ -352,11 +384,38 @@ class TestnetReadinessTrace:
             for index, (begin, reasons) in enumerate(self._timeline)
         ]
         observation_start = self.synchronized_at if self.synchronized_at is not None else last
-        observation_ms = _ms(last - observation_start)
-        observation_ready_ms = sum(
-            _ms(end - max(begin, observation_start))
+        scored_seconds = max(0.0, last - observation_start)
+        scored_ready_seconds = math.fsum(
+            max(0.0, end - max(begin, observation_start))
             for begin, end, reasons in intervals if not reasons
         )
+        observation_ms = _ms(scored_seconds)
+        observation_ready_ms = _ms(scored_ready_seconds)
+        startup_ms = _ms(startup_end - self.started)
+        observation_end_ms = _ms(last - self.started)
+        clock_observations = [
+            {**item, "phase": (
+                "startup"
+                if self.synchronized_at is None or item["elapsed_ms"] < startup_ms
+                else "after_scored_window"
+                if item["elapsed_ms"] > observation_end_ms
+                else "scored"
+            )}
+            for item in clock_observations
+        ]
+        clock_bound_comparison = {}
+        for phase in ("startup", "scored"):
+            bounds = [
+                Decimal(item["exact_measurements"]["effective_bound_ms"])
+                for item in clock_observations
+                if item["phase"] == phase and "effective_bound_ms" in item["exact_measurements"]
+            ]
+            clock_bound_comparison[phase] = {
+                "observations": len(bounds),
+                "exceedances": {
+                    str(limit): sum(bound > limit for bound in bounds) for limit in (500, 600, 750)
+                },
+            }
         recoveries = []
         interrupted_at = None
         for begin, end, reasons in intervals:
@@ -378,6 +437,7 @@ class TestnetReadinessTrace:
             "failed_stage": self.failed_stage,
             "stages": stages,
             "stage_counts": dict(self._stage_counts),
+            "stage_outcomes": stage_outcomes,
             "safe_get_by_endpoint": attempts,
             "market": market,
             "network_attempt_ms": round(sum(item["elapsed_ms"] for item in attempts.values()), 3),
@@ -385,6 +445,7 @@ class TestnetReadinessTrace:
             "clock_validation_counts": clock_checks,
             "clock_observations": clock_observations,
             "clock_distributions": self._clock_distributions(clock_observations),
+            "clock_historical_bound_comparison": clock_bound_comparison,
             "readiness": {
                 "observed_ms": _ms(measured),
                 "ready_ms": _ms(self._ready_seconds),
@@ -394,6 +455,9 @@ class TestnetReadinessTrace:
                 "post_sync_observation_ms": observation_ms,
                 "post_sync_ready_ms": round(observation_ready_ms, 3),
                 "post_sync_unavailable_ms": round(max(0.0, observation_ms - observation_ready_ms), 3),
+                "post_sync_duration_seconds_unrounded": scored_seconds,
+                "post_sync_ready_seconds_unrounded": scored_ready_seconds,
+                "post_sync_unavailable_seconds_unrounded": max(0.0, scored_seconds - scored_ready_seconds),
                 "transition_evidence": self._transition_evidence,
                 "post_sync_ready_percent": (
                     round(100 * observation_ready_ms / observation_ms, 2)

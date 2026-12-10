@@ -2756,6 +2756,11 @@ class BinanceTestnetAdapter:
         except TestnetTransportError as exc:
             return self._ambiguous(command, f"transport_failure:{exc.reason}")
 
+        if isinstance(response.json_body, Mapping) and response.json_body.get("code") == -1021:
+            invalidate_clock = getattr(self._clock, "record_timestamp_rejection", None)
+            if invalidate_clock is not None:
+                invalidate_clock()
+
         self.dispatch_count += 1
         if classification.outcome is _Outcome.AMBIGUOUS:
             return self._ambiguous(command, classification.reason)

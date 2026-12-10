@@ -36,6 +36,7 @@ from gridlab.runtime.market_data import (
     MarketKline,
     MarketTrade,
 )
+from gridlab.runtime.testnet_clock_policy import TESTNET_CLOCK_POLICY, evaluate_clock_policy
 
 if TYPE_CHECKING:
     from gridlab.runtime.testnet import TestnetAccountMarker, TestnetGeneration
@@ -637,19 +638,19 @@ class TestnetDiagnosticReadinessV1:
             raise TypeError("diagnostic readiness clock quality values must be finite Decimals")
         if (
             self.clock_sample_age_seconds < 0
-            or self.clock_sample_age_seconds > Decimal("90")
+            or self.clock_sample_age_seconds > TESTNET_CLOCK_POLICY.max_sample_age_seconds
             or self.clock_validation_age_seconds < 0
-            or self.clock_validation_age_seconds > Decimal("90")
+            or self.clock_validation_age_seconds > TESTNET_CLOCK_POLICY.max_sample_age_seconds
             or self.clock_sample_round_trip_ms < 0
-            or self.clock_sample_round_trip_ms > Decimal("1000")
+            or self.clock_sample_round_trip_ms > TESTNET_CLOCK_POLICY.max_sample_round_trip_ms
             or self.clock_validation_round_trip_ms < 0
-            or self.clock_validation_round_trip_ms > Decimal("1000")
+            or self.clock_validation_round_trip_ms > TESTNET_CLOCK_POLICY.max_sample_round_trip_ms
             or self.clock_calibration_uncertainty_ms < 0
-            or self.clock_calibration_uncertainty_ms > Decimal("500")
+            or self.clock_calibration_uncertainty_ms > TESTNET_CLOCK_POLICY.max_correction_uncertainty_ms
             or self.corrected_time_uncertainty_ms < 0
-            or self.corrected_time_uncertainty_ms > Decimal("500")
-            or abs(self.corrected_time_residual_ms) + self.corrected_time_uncertainty_ms
-            > Decimal("500")
+            or not evaluate_clock_policy(
+                self.corrected_time_residual_ms, self.corrected_time_uncertainty_ms
+            ).accepted
         ):
             raise ValueError("diagnostic readiness clock calibration quality exceeds its safety bounds")
         for value, name in (
