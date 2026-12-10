@@ -504,3 +504,30 @@ Next: a separately authorized source correction so the active overlap refresh ha
 **Preview 4 (single instrumented attempt, new database path, config verified first).** It failed at first-run market readiness with `DEPTH_BRIDGE_TIMEOUT` (a different incident from preview 3's `STALE_MARKET_EVENT`). The application printed only the incident kind, so the sequence detail of that run was not captured; the database was not created. No retry, no START, no order action. Capital reservation and economics were not reached. Preview 2, which passed the bridge, remains the only live pass of this stage.
 
 **Remaining blockers / next action.** Two consecutive live runs failed in the public depth bridge (STALE_MARKET_EVENT, then DEPTH_BRIDGE_TIMEOUT) after one pass; the Testnet depth stream or snapshot latency appears intermittently unsuitable under the current policies. The overlap fix is still not live-validated. Next, with separate authorization: one run with the now-forwarded depth detail to capture snapshot duration and update-ID ranges, then decide on a justified correction.
+## Section AC — Diagnostic propagation and preview 5 — 2026-12-10 — PREVIEW BLOCKED (market startup)
+
+Source revision for the attempt: `54162b4` (clean tree). One additional read-only `plan-preview` was authorized; no START and no Testnet order action occurred.
+
+**Diagnostic propagation (before the preview).** Early market-startup failures previously ended as an uncaught traceback with no artifact. `testnet_application.py` now raises `TestnetMarketStartupIncident` from the first-run fatal-incident path, and the CLI writes a redacted `ticket-164-m3-startup-incident/v1` artifact (`_startup_incident_report`) and exits 3. `binance_public._bootstrap_depth` additionally records `reader_frames_observed_at_snapshot_return`, bridge elapsed time, snapshot request duration/attempt, queue capacity and frame residence. One application-level test (`test_recorded_strategy_application_previews_starts_and_dispatches_first_canonical_order`, new first section) drives the real connector with a controlled monotonic clock for both `STALE_MARKET_EVENT` (2.25 s snapshot) and `DEPTH_BRIDGE_TIMEOUT`, through `start_new_testnet_application` and the CLI `main`, and asserts the artifact fields and absence of raw payload. Result: the five Ticket 164 and public modules pass (no failures).
+
+**Effective configuration (verified before network):** Testnet, strategy, ETHUSDT, principal 15, quote allocation 50, base 0, fee headroom 5, max order 25, 4 open orders, 8 intents, 100 managed capital; database `.studio/testnet/m3-eth-15-50-20261210-preview5.sqlite3` (not created).
+
+**Preview 5 result:** `DEPTH_BRIDGE_TIMEOUT` in phase `first_run_market_readiness`. Evidence: `analysis-reports/testnet/ticket-164-m3-plan-preview-20261210-preview5.json`; console `.studio/testnet/m3-eth-15-50-20261210-preview5.out.txt`.
+
+| Measure | Value |
+| --- | --- |
+| REST depth snapshot duration / attempt | 514 ms / 1 |
+| Snapshot `lastUpdateId` / expected bridge id | 2077068 / 2077069 |
+| Buffered depth frames, valid ranges, malformed, deferred | 0, 0, 0, 0 |
+| Frames the reader observed by snapshot return (any stream) | 0 |
+| Frame residence min/max | none (no frames) |
+| Bridge elapsed / deadline | 5000 ms / 5000 ms |
+| Queue capacity | 256 frames |
+
+**Interpretation.** The snapshot was fast (514 ms), so slow snapshot acquisition and aged buffered frames do NOT explain this failure. There were no frames to age, no sequence gap and no invalid continuity: the connector's reader observed zero frames of any stream (not even `bookTicker`) during the snapshot and, per `buffered_depth_frame_count=0` and `observed_update_ranges=[]`, none that formed a bridge within 5 s. This is consistent with the Testnet WebSocket delivering nothing (silent or throttled stream, or subscription not delivering) or the reader not receiving; the artifact cannot distinguish between those two. Reader/consumer scheduling delay is not supported: nothing was queued. The preview-3 stale-frame cause remains reproduced-in-test only; its live cause is still unproven. The REST-overlap fix and economics were not reached.
+
+**Not done by design:** no code change or re-run after the failure.
+
+**Remaining M3 blockers:** a live stream that delivers depth frames within the bridge deadline; REST overlap, economics, digest and expiry still unproven live. M2 stays PASS; M3 stays BLOCKED.
+
+**Recommended next action (separate authorization):** a bounded read-only probe of the Testnet public WebSocket (connect, count frames per stream for ~10 s, record connect/subscribe/first-frame timing and close codes) with no credentials, to determine whether the venue stream is silent versus the connector reader failing; only then decide on a connector correction or a retry.
