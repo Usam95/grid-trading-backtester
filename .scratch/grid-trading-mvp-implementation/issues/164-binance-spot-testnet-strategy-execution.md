@@ -165,3 +165,7 @@ The one fresh read-only strategy preview for this configuration failed at `first
 ## M3 readiness-clock correction and offline economics — 2026-12-10
 
 The Testnet readiness anchor is now the injected decision time (`testnet_readiness_started_at`, required for new journals, never reset on reopen; legacy back-fill uses the seed's original time), with deterministic boundary tests (130 focused tests passed). The earlier DNS failure did not reproduce (Windows and Python resolution and a direct TCP/TLS check succeeded); its root cause is unconfirmed. A read-only offline evaluation of ETHUSDT 15/50 with public Testnet klines and venue filters gave canonical economic PASS (net cycle margin +0.19607 USDT; reservation 49.7723 of 50) — mathematical viability only. M3 stays unaccepted: market WebSocket revalidation, authenticated balance, and full admission are not demonstrated. See Section Y of the execution report and the [offline evidence](../../../analysis-reports/testnet/ticket-164-m3-offline-economics-15-50-20261210.json).
+
+## M3 read-only preview attempt — 2026-12-10 — PREVIEW BLOCKED
+
+Market startup, authenticated reconciliation and the canonical seed passed, but the post-initialization active REST overlap refresh rejected an observation (inferred: a ~16 h old pre-existing ETHUSDT trade fails the ingress freshness limit). No digest, START or order action occurred; M2 stays PASS and M3 is not complete. See Section Z and [evidence](../../../analysis-reports/testnet/ticket-164-m3-plan-preview-blocked-20261210.json).

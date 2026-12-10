@@ -455,3 +455,18 @@ M0/M1/M2: PASS (unchanged). M3 local implementation: present, focused tests pass
 ### H. Next action
 
 The system is eligible for one future read-only M3 preview (it requires separate authorization, a fresh authenticated free-balance check, and a first-run market WebSocket revalidation). Do not confirm START without reviewing that preview.
+
+## Section Z — M3 read-only preview attempt — 2026-12-10 — PREVIEW BLOCKED
+
+Revision `eabc3dd2cefe8d6f1f095cb85dbc0e7911147590`, clean tree, repo `.venv` Python with the worktree `gridlab/src`. The `config` command confirmed (before any network call) testnet / strategy / ETHUSDT / ETH / USDT, principal 15, quote allocation 50, base 0, fee headroom 5, max order 25, 4 open orders, 8 intents, managed cap 100, 300 s readiness and active, and the explicit new database `.studio/testnet/m3-eth-15-50-20261210-preview2.sqlite3`.
+
+One `plan-preview` ran. Results:
+
+- Market connectivity: DNS, WebSocket, subscription, Kline warmup, depth bridge and BBO passed (first-run market readiness completed; the earlier DNS failure did not recur).
+- Authenticated read-only reconciliation and the canonical seed passed: reference price 1472.93 USDT, 3 rungs, obligations 0.0104/0.0101/0.0099 ETH, fee reserve 5 USDT; the seed snapshot was persisted.
+- **Failure:** the post-initialization `_refresh_testnet_active_account_overlap` raised `active Testnet REST overlap observation was rejected` (ingress receipt not admitted, FREEZE_RUNTIME backpressure). A separate GET-only query found 0 open ETHUSDT orders and one ~16 h old ETHUSDT trade (2026-12-09T16:40:41Z). The refresh re-reads `myTrades` from a null cursor, and the old execution exceeds the 1 min 15 s ingress freshness limit. This cause is inferred, not logged by the application.
+- No preview digest, expiry, run, START, order, cancel or amend. Source, capital, fee and threshold settings unchanged; no tests were run because no code changed. M2 stays PASS; M3 is BLOCKED and not complete.
+
+Evidence: [machine-readable record](../../analysis-reports/testnet/ticket-164-m3-plan-preview-blocked-20261210.json); database and console output are preserved in `.studio/testnet/` (`m3-eth-15-50-20261210-preview2.*`).
+
+Next: a separately authorized source correction so the active overlap refresh handles pre-existing historical trades (with a regression test using an old trade), then one new preview with a new database.
