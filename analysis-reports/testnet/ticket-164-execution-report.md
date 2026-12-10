@@ -1,10 +1,12 @@
 # Ticket 164 — Binance Spot Testnet execution report
 
-**Status at 2026-12-10:** M0, M1, and M2 are PASS. M2 completed one actual, bounded ETHUSDT Spot Testnet order lifecycle with exact execution accounting, STOP, and authenticated REST reconciliation; see Section S. M3 is **BLOCKED** at canonical plan economics. The latest isolated strategy startup passed public market-data bridging and authenticated read-only reconciliation, then refused the canonical plan because adjacent-cycle economics were not positive after fees, rounding allowance, and margin. It created no database or preview evidence; START, placement, and cancellation were not called. The previous `DEPTH_BRIDGE_TIMEOUT` remains a historical incident with unconfirmed root cause; bounded redacted frame/range diagnostics are now available if it recurs. The earlier `STALE_MARKET_EVENT` root cause also remains unknown. Focused local work is not exchange execution evidence. Testnet credential rotation remains deferred under the user's instruction; secret values remain confined to the ignored local file.
+**Status at 2026-12-10:** M0, M1, and M2 are PASS. M2 completed one actual, bounded ETHUSDT Spot Testnet order lifecycle with exact execution accounting, STOP, and authenticated REST reconciliation; see Section S. M3 remains **BLOCKED**. The original 6.50 USDT strategy plan passed public market startup and authenticated read-only reconciliation, then failed the canonical adjacent-cycle economics gate; the saved redacted artifact lacks the numeric inputs needed to recompute its dollar shortfall. A later one-off ETHUSDT preview with 15 USDT principal and 25 USDT allocation stopped at capital-and-fee coverage before database or preview persistence. No START, order placement, cancellation, or modification ran during this diagnosis. The prior DEPTH_BRIDGE_TIMEOUT remains a historical incident with unconfirmed root cause; bounded redacted frame/range diagnostics are available if it recurs. The earlier STALE_MARKET_EVENT root cause also remains unknown. Focused local work is not exchange execution evidence. Testnet credential rotation remains deferred under the user's instruction; secret values remain confined to the ignored local file.
 
 ## A. Executive outcome
 
-Ticket 164 has a dedicated feature branch/worktree from the authorized source revision. M0, M1, and M2 are PASS. Section S records the M2 order, fill, accounting, STOP, and final REST reconciliation. M3 remains separate from the diagnostic smoke and is **BLOCKED** because the latest read-only attempt refused the canonical plan on adjacent-cycle economics. Local M3 startup, order, fill-consequence, STOP, restart, and recovery paths have focused recorded-input coverage, but no M3 preview, START, strategy order, fill, fee, or reservation was produced on Binance. The M3 quote allocation remains 25 USDT, with 6.50 USDT grid principal, 25 USDT per order, four open orders, eight placement intents, 100 USDT managed capital, and 5 USDT fee headroom. These limits were not changed to force a plan. The user's availability of up to 250 USDT does not raise them. Clock compensation remains isolated to Testnet and retains the existing 500 ms placement gate.
+**Current diagnostic addendum (2026-12-10):** The economics review in Section V keeps M3 BLOCKED. One additional read-only ETHUSDT preview attempt with 15 USDT principal and 25 USDT allocation stopped at capital-and-fee coverage and saved no preview. No START or order action ran during this diagnosis.
+
+Ticket 164 has a dedicated feature branch/worktree from the authorized source revision. M0, M1, and M2 are PASS. Section S records the M2 order, fill, accounting, STOP, and final REST reconciliation. M3 remains separate from the diagnostic smoke and is **BLOCKED** because the reported 6.50 USDT plan failed adjacent-cycle economics; the later ETHUSDT 15/25 USDT preview attempt was refused on capital-and-fee coverage and did not supersede that result. Local M3 startup, order, fill-consequence, STOP, restart, and recovery paths have focused recorded-input coverage, but no M3 preview, START, strategy order, fill, fee, or reservation was produced on Binance. The M3 quote allocation remains 25 USDT, with 6.50 USDT grid principal, 25 USDT per order, four open orders, eight placement intents, 100 USDT managed capital, and 5 USDT fee headroom. These limits were not changed to force a plan. The user's availability of up to 250 USDT does not raise them. Clock compensation remains isolated to Testnet and retains the existing 500 ms placement gate.
 
 ## B. Source and environment provenance
 
@@ -232,3 +234,136 @@ The local runbook is [binance-spot-testnet.md](../../docs/operations/binance-spo
 - **Independent review and ownership:** `r8_test_order_diagnosis` identified the initial BUY/pair rung conflict and confirmed the regression at the canonical seam. `capital_planning_diagnosis` diagnosed the quote-envelope mismatch, identified restart authorization ordering and the in-flight placement-ack STOP race, and reviewed the corresponding fixes. `market_startup_diagnosis` traced the R2 startup boundary and added controlled local public-market coverage; the external historical timeout cause remains unknown. `fill_stop_recovery_audit` added the combined SQLite STOP/fill-race regression and reviewed its limits (runtime-seam account snapshot and 50 USDT mechanics fixture). `ticket164_spec_review` checked preview binding and the M3 BUY-only scope, and recorded the mixed-side shared-paired-target caveat. `ticket164_standards_review` found no hard standards breach and noted only maintainability concerns. These independent reviews support the local fixes described above; none is external venue evidence.
 - **Status and next action:** M0, M1, and M2 remain PASS. M3 local implementation and focused regressions are complete for this bounded continuation, but M3 acceptance is **BLOCKED** under the brief's economic gate because the latest canonical plan was refused. Do not retry an unchanged session or widen strategy terms to force a placement. One future isolated read-only preview is justified only after market conditions naturally satisfy current economics, or after a separately authorized strategy change. M3 live order submission, exchange identity, fill/follow-on behavior, controlled Testnet restart, explicit Testnet STOP, and final authenticated M3 reconciliation remain not demonstrated. M2 Section S remains unchanged.
 - **Focused M3 patch:** the final branch diff against the M2 completion commit is preserved at [ticket-164-m3-implementation.patch](ticket-164-m3-implementation.patch). The cumulative Ticket 164 patch against `8f63c6aecdf29522578ea772313dffefae9b4edf` remains available as [ticket-164-implementation.patch](ticket-164-implementation.patch).
+
+## V. M3 economic-feasibility diagnosis — 2026-12-10
+
+### Finding
+
+The original refusal is the canonical economic gate, not the managed-capital or order-capacity gate. derive_initial_epoch reached adjacent_cycle_economics and returned adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin; the activation report repeats the same failure as activation_eligibility. In this gate order, the market-evidence, current venue-rule, bounds, principal/filter, capital-and-fee, order-capacity, and inventory checks had not refused the plan. There is no evidence that the 100 USDT managed-capital ceiling was used as the quote allocation.
+
+The predicate is fail-closed and matches the stated policy. Source inspection and the focused canonical regression found no incorrect paired-price direction, quantity rounding direction, or fail-open margin comparison. No application or strategy code was changed. The evidence does not preserve the operands, so it is not possible to say whether rung spacing, lot-step loss, or their interaction contributed most to the negative result, or to give the historical shortfall in USDT. That is a reporting gap, not evidence of a calculation defect.
+
+### Original rejected plan and exact canonical calculation
+
+The readiness artifact records strategy mode, 25 USDT initial quote allocation, 6.50 USDT grid quote principal, zero initial base allocation, no third-asset fee reserves, 25 USDT per-order ceiling, four open managed orders, eight placement intents, 100 USDT managed-capital ceiling, and 5 USDT fee headroom. It records an empty open-order snapshot and successful collection of the account snapshot, trade overlap, venue rules, 120 closed warmup candles, and a current-generation BBO. It does not include the symbol, numerical reference/BBO, adaptation state, current filters, rung prices, quantities, or cycle-economics object. TestnetApplicationConfig defaults to BTCUSDT, but the evidence does not bind the attempt to that default because a process-level symbol override is possible.
+
+The current source fixes the strategy at three geometrically spaced rungs. The reference is the last closed one-minute candle close. The bounds use the 2.5% normal width or 3.0% high-volatility width, centered on the reference, with a 1.0% upward center shift only in TREND_UP; the immutable outer limits are 80% and 120% of the reference. Exact prices also depend on the missing reference, adaptation state, activation mark, and current tick size. The current ignored .env.testnet.local contains a 10 USDT grid-principal setting; the report for the rejected process records 6.50 USDT. Process environment overrides that file, so the file's current value cannot reconstruct the earlier process setting. I did not change the local file.
+
+For each adjacent BUY / paired SELL cycle, initial_epoch.py uses:
+
+| Component | Canonical calculation | Original numeric evidence |
+| --- | --- | --- |
+| BUY quantity | q_buy = floor_step(principal / buy_price, step_size) | Not retained |
+| Paired SELL quantity | q_sell = floor_step(q_buy × (1 − maker_fee), step_size) | Not retained |
+| Gross BUY notional | buy_price × q_buy | Not retained |
+| BUY fee assumption and cost | maker rate 0.001; buy_cost = buy_price × q_buy × (1 + 0.001) | Rate known; quote amount not retained |
+| Gross SELL proceeds | sell_price × q_sell | Not retained |
+| SELL fee assumption and net proceeds | maker rate 0.001; sell_proceeds = sell_price × q_sell × (1 − 0.001) | Rate known; quote amount not retained |
+| Execution allowance | 2 × tick_size × q_sell | Tick and quantity not retained |
+| Required safety margin | 1 × tick_size × q_sell | Tick and quantity not retained |
+| Net cycle margin | sell_proceeds − buy_cost − execution_allowance − safety_margin | Sign known only: ≤ 0 |
+
+The exact failed inequality is **net cycle margin > 0**. The refusal means at least one evaluated adjacent cycle had net cycle margin ≤ 0; its dollar shortfall is max(0, buy_cost + 3 × tick_size × q_sell − sell_proceeds). The report does not contain the prices, quantities, tick size, step size, or margin needed to evaluate that expression. I have not substituted M2's prior ETH fill price or another market quote for the missing M3 inputs.
+
+Both configured fees are 0.1%: the cycle gate applies the maker rate to both LIMIT_MAKER legs. The taker rate is also 0.1% and is used for bootstrap acquisition coverage; the reported run had zero base allocation and a BUY-only initial policy, so no bootstrap acquisition was required. The fee model is rate-based and does not identify a fee asset. No M3 fill occurred, so there is no actual M3 commission asset or amount to report. Runtime fill accounting preserves the actual venue fee asset and quantity when a fill exists; the empty third-asset reserve list means this run did not pre-allocate BNB or another fee asset.
+
+The BUY estimate is conservative across fee modes: it reduces received base by the maker rate and also adds that rate to quote cost. It does not claim that Binance charged the same BUY fill in both assets. This can lower estimated margin further, but without an exact fee-asset contract and the missing cycle operands it is not evidence of a calculation defect. I did not relax it.
+
+The venue returned current rules, and the original plan was refused on economics rather than a venue/filter reason. The actual tickSize, stepSize, minQty, minNotional, and any maximum filters were not included in the redacted artifact. Thus the original initial obligations reached the economics gate, but the historical paired SELL's exact order-filter status cannot be independently recomputed from this artifact.
+
+### Capital-envelope check
+
+The strategy's canonical quote envelope is the explicit 25 USDT allocation. It is intentionally distinct from the 100 USDT whole-run managed-capital ceiling. The 5 USDT fee headroom is included in the plan's quote-envelope admission check. With up to three rungs, even the conservative upper bound for the rejected 6.50 USDT principal is:
+
+| Initial BUY count | BUY principal | Fee headroom | Total vs. 25 USDT quote allocation |
+| ---: | ---: | ---: | ---: |
+| 1 | 6.50 | 5.00 | 11.50; 13.50 remaining |
+| 2 | 13.00 | 5.00 | 18.00; 7.00 remaining |
+| 3 | 19.50 | 5.00 | 24.50; 0.50 remaining |
+
+Therefore the reported rejection was not insufficient quote allocation for the 6.50 USDT plan. At the outer managed-capital check, 25 USDT quote allocation plus 5 USDT fee headroom and zero base/third-asset value is 30 USDT, below the 100 USDT ceiling. The 100 USDT ceiling does not authorize the strategy to spend 100 USDT when only 25 USDT is explicitly allocated.
+
+The original allocation prerequisite accepted 25 USDT, so free quote was at least 25 USDT at that decision boundary; the exact account balance was not retained. The run started from a fresh isolated database path and the authenticated open-order snapshot was empty, so the initial admission context had no local effective quote reservation or managed-order commitment.
+
+### Bounded alternatives and recommendation
+
+One additional Testnet plan-preview command was run read-only with ETHUSDT, 15 USDT principal, and 25 USDT quote allocation. It collected current market/account/rule evidence, then refused at capital_and_fee_coverage=planned_obligations_exceed_capital_envelope; it created no database or preview file. No order action was called. With three rungs, two or three 15 USDT BUY obligations require 35 or 50 USDT including the 5 USDT fee reserve, so that configuration cannot fit a 25 USDT quote envelope. The refusal does not establish whether its cycle economics would pass.
+
+| Alternative | Capital arithmetic | Economic / venue result | Assessment |
+| --- | --- | --- | --- |
+| Reported 6.50 principal / 25 allocation | At most 3 × 6.50 + 5 = 24.50 | Original observed cycle gate failed; exact margin and filters were not retained | Rejected at economics; allocation was sufficient |
+| 10 principal / 25 allocation | Two BUYs use 2 × 10 + 5 = 25; three would require 35 | Current ignored local config has 10, but the original planned BUY count and current-cycle margin are not recorded | Capital-feasible only if no more than two initial BUYs; not a robust recommendation |
+| 15 principal / 25 allocation | At least two BUYs exceed the envelope: minimum 35, shortfall at least 10; three require 50, shortfall 25 | The one read-only ETHUSDT attempt was refused at capital coverage before a preview was saved | Rejected alternative; economics not established |
+| **Recommended next configuration: ETHUSDT, 15 principal / 50 explicit allocation** | Up to 3 × 15 + 5 = 50; total quote allocation plus fee headroom is 55, below the fixed 100 managed-capital ceiling | The 15 USDT ETH plan reached the capital gate during the read-only attempt, but its cycle economics were not admitted or saved. The current free balance at or above 50 USDT is unverified. | Mathematically fits the existing capital limits; venue-validity and complete strategy admission still require a fresh current preview |
+
+The recommendation changes only the symbol, per-rung principal, and explicit allocation. It keeps zero initial base, no third-asset fee reserve, three geometric rungs, the 25 USDT per-order ceiling, four open orders, eight total placement intents, five USDT fee headroom, 300-second limits, and the 100 USDT managed-capital ceiling. A larger ETH order should reduce the relative effect of a fixed lot step compared with the reported 6.50 USDT order, but that is a sizing rationale, not proof of profitability. No prices or fee assumptions were changed to force a pass.
+
+| Readiness distinction | Finding |
+| --- | --- |
+| Mathematically viable | The recommended 15 / 50 capital envelope fits up to three initial rung commitments plus the unchanged fee reserve. Exact adjacent-cycle profitability is not established by the retained evidence. |
+| Valid under current Testnet rules | The read-only 15 / 25 ETH attempt reached capital coverage after market and venue-rule discovery; exact filters and a current 50 USDT free-quote check were not persisted. Full venue qualification for the recommended configuration is not claimed. |
+| Passes complete strategy admission | No. The original plan failed economics, the 15 / 25 alternative failed capital coverage, and the 15 / 50 configuration has not been previewed. |
+
+**Next M3 execution recommendation:** use ETHUSDT with GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT=15 and GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT=50, with every other bound above unchanged. The next operation must be a fresh isolated read-only plan preview. START is appropriate only after that exact preview passes all gates, including strictly positive adjacent-cycle margins, and its digest is reviewed. M3 is not locally ready for START now; the implementation is locally ready for this bounded preview path. M3 remains **BLOCKED**, and this report does not mark it PASS.
+
+### Verification and evidence limits
+
+- Focused canonical tests: python -B -m pytest gridlab/tests/test_initial_epoch.py::test_plan_admission_enforces_maximum_filters_capacity_and_inventory_commitments gridlab/tests/test_initial_epoch.py::test_positive_adjacent_cycle_report_and_post_only_policy_are_admitted_deterministically -q -p no:cacheprovider --tb=short — exit 0; both selected tests passed.
+- Allocation, intent-cap, and STOP regressions: python -B -m pytest gridlab/tests/test_ticket164_testnet_application.py::test_testnet_seed_factory_binds_only_current_testnet_inputs gridlab/tests/test_ticket164_testnet_runtime.py::test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_orders gridlab/tests/test_ticket164_testnet_runtime.py::test_ticket164_strategy_stop_cancel_race_reconciles_late_paired_sell_fill gridlab/tests/test_ticket164_testnet_application.py::test_stop_during_placement_dispatch_cancels_the_late_acknowledgement -q -p no:cacheprovider --tb=short — exit 0; five cases passed, including both values of the parameterized intent-budget test. These are recorded-input/local tests, not venue execution.
+- The eight-intent setting remains capped by the config at eight and is durably reserved at admission; STOP remains latched before dispatch, and cancellation remains limited to registry-bound managed orders. The focused STOP/cancel-race and late-ack tests passed.
+- One read-only plan-preview attempt used ETHUSDT, 15 USDT principal, 25 USDT explicit quote allocation, 100 USDT managed ceiling, 5 USDT fee headroom, four open-order maximum, and eight-intent maximum. It refused at capital coverage. The separate evidence and database paths do not exist; START, place, cancel, and modify commands were not called.
+- Only this execution report is changed by the present diagnostic. The ignored credential/configuration file was not edited. No Testnet order was placed.
+
+### Separately classified known failures
+
+- **Architecture-cycle verifier failure:** Section U records that tools/verify.py selected fast, the version contract passed, and tools/check_architecture.py failed on the dependency cycle already present at the M2 baseline. It was not rerun for this report-only diagnostic and is unrelated to the economic gate.
+- **Unverified v1 fingerprint failure:** Section U records that test_v1_order_decision_identity_remains_byte_stable failed at its input-fingerprint assertion (sha256:80f193… expected, sha256:898763… actual). Its baseline cause was not established and it was not rerun here. It remains separate from the architecture verifier and from M3 economics.
+
+## W. M3 canonical economics and the single 15/50 preview attempt — 2026-12-10
+
+**Report update:** 2026-12-10 07:35 CET (Europe/Berlin). This section records the Ticket 164 continuation in the isolated implementation worktree. The earlier M2 evidence in Section S and the historical findings in Sections U–V remain unchanged.
+
+### Implementation and evidence boundary
+
+- The canonical activation evaluator now returns a separate `InitialEpochEconomicDiagnostic` through `derive_initial_epoch_with_economic_diagnostic`. The established `derive_initial_epoch` signature and activation result remain unchanged; diagnostics are created from the same principal evaluation and do not alter its gate.
+- Each canonical rung record preserves intended and quantized prices, role, per-rung principal, pre-step and post-step base quantities, step residual, notional, and a rule rejection reason. Each adjacent-cycle record preserves the exact BUY/SELL prices, quantities, rounding residuals, gross and fee-adjusted quote amounts, tick/step/minimum filters, execution allowance, safety margin, exact `net_cycle_margin > 0` predicate, and shortfall. A fee-adjusted SELL quantity below minimum is retained as `REJECTED_FILTER` with its exact quantity and residual.
+- If filter evaluation ends before canonical obligations are complete, `quote_reservation_complete` is false and `quote_envelope_passes` is null; partial surviving obligations cannot be mistaken for a full capital approval. A successful strategy preview carries the assessment separately from its preview digest. A canonical refusal writes an exclusive, separate `REJECTED` report with no digest, START authorization, or order authorization.
+- `config` now prints the explicit per-rung principal, quote allocation, and initial base allocation. M2 mode, strategy economics, risk limits, M2 evidence, and all order submission/cancel/amend paths were left unchanged.
+
+The diagnostic fee arithmetic remains a model assumption: the strategy uses the configured 0.1% maker rate on both cycle legs, and the 0.1% taker rate for bootstrap coverage. No fee asset or actual commission is asserted without an authenticated fill.
+
+### Effective settings and capital predicates
+
+The offline `config` command reported Strategy mode, ETHUSDT/ETH/USDT, 15 USDT grid principal, 50 USDT explicit quote allocation, zero initial base, no third-asset fee reserve, 300-second readiness and active limits, four open managed orders, eight placement intents, 25 USDT per order, 100 USDT managed-capital limit, and 5 USDT fee headroom. It reported `credentials_resolved=false`; this command created no database.
+
+The 50 USDT value is the strategy's quote envelope, not proof of available account balance. Canonical admission requires the current existing quote commitment plus canonical BUY principal plus gross SELL-bootstrap quote commitment plus the 5 USDT fee reserve to fit inside that envelope. The separate managed-capital predicate values initial quote allocation, base holdings at the current best bid, fee headroom, and explicitly allocated third-asset reserves against the 100 USDT ceiling. With the supplied zero initial base and no third-asset reserve, the configured envelope plus headroom is 55 USDT, below that ceiling. This arithmetic does not establish free USDT or the actual canonical BUY/bootstrap commitments. The previous Section V three-BUY arithmetic remains a historical upper-bound illustration; it is not a substitute for the current plan's role counts and bootstrap commitment.
+
+### One fresh read-only plan-preview attempt
+
+- The one authorized fresh `plan-preview` used ETHUSDT, 15 USDT principal, and 50 USDT explicit quote allocation with the unchanged limits above, a new isolated `.studio/testnet/m3-eth-15-50-20261210.sqlite3` path, and separate preview/rejection evidence paths.
+- Startup reached first-run market readiness and stopped on the fatal public market connector incident `CONNECT_FAILED`. The failure occurred before authenticated account/open-order/trade reconciliation and before canonical plan evaluation. No cycle economics, canonical quote reservation, or account free-balance result exists for this 15/50 configuration. Venue discovery and the public Kline bootstrap had been reached, but their exact rule operands were not persisted in an artifact.
+- The post-attempt path check found no database, preview JSON, or canonical-rejection JSON. No preview digest or run ID was created. START was not confirmed; no order, cancellation, or amendment endpoint was called. No M3 open order, unresolved submission/cancellation, inventory change, or accounting difference was created.
+- Redacted machine-readable attempt record: [ticket-164-m3-preview-connect-failed-20261210.json](ticket-164-m3-preview-connect-failed-20261210.json). The exact attempt start time was not persisted by the application; the record deliberately marks that omission rather than inventing a timestamp. This was the only fresh plan-preview attempt in this continuation; there was no retry.
+
+### Readiness and milestone results
+
+| Check | Result | Evidence / limit |
+| --- | --- | --- |
+| Explicit 15/50 configuration | PASS | Offline `config` output; no credential resolution or DB creation. |
+| 100 USDT managed-cap arithmetic | PASS at configured-envelope level | 50 allocation + 5 fee headroom + zero supplied base/reserves = 55; live account state was not collected. |
+| Actual canonical quote reservation | NOT EVALUATED | Market connector failed before seed/plan derivation; BUY count and SELL-bootstrap commitment for this observation are unknown. |
+| 15/50 adjacent-cycle economics | NOT EVALUATED | No canonical plan evaluation or cycle diagnostic was reached. |
+| Current venue-rule validity for the derived plan | NOT EVALUATED | Discovery was reached, but no plan was derived and exact filter evidence was not persisted. |
+| Full Testnet startup / readiness | BLOCKED | `CONNECT_FAILED` at `first_run_market_readiness`. |
+| Ready to confirm START | NO | No successful preview digest exists. |
+| M0 / M1 / M2 | PASS, unchanged | Prior milestone evidence is in Sections S–U; this continuation did not repeat the M2 order lifecycle. |
+| M3 | BLOCKED | The 15/50 question remains unanswered because startup stopped before canonical evaluation. Strategy operation, fill/follow-on behavior, and M3 reconciliation remain not demonstrated. |
+
+The historical 6.50/25 canonical economics refusal remains as recorded in Section U, and the earlier 15/25 capital refusal remains in Section V. Neither establishes the current 15/50 outcome. The next step is to diagnose Testnet WebSocket connectivity without an order action. Another plan-preview requires a later authorization and must not be used to retry this same attempt unchanged.
+
+### Local verification and review
+
+- Final focused command, from the isolated worktree, with `PYTHONPATH` set to `<worktree>\gridlab\src`: `python -B -m pytest gridlab/tests/test_initial_epoch.py gridlab/tests/test_ticket164_testnet_application.py::test_plan_preview_command_reports_exact_runtime_digest_without_starting gridlab/tests/test_ticket164_testnet_application.py::test_rejected_canonical_plan_writes_non_actionable_economic_diagnostic gridlab/tests/test_ticket164_testnet_application.py::test_strategy_plan_preview_carries_diagnostic_separately_from_digest gridlab/tests/test_ticket164_testnet_application.py::test_testnet_seed_factory_binds_only_current_testnet_inputs -q -p no:cacheprovider --tb=short` — **38 passed**, exit 0. It covers the actual canonical formula fixture, early obligation-filter detail, paired SELL minimum-quantity rejection, preview report separation, fail-closed rejection report, and Testnet seed initial-role contract. These are local deterministic/recorded-input tests, not venue execution.
+- An earlier full run of both affected modules reported **89 passed, 1 failed**: `test_order_smoke_main_builds_epoch_free_plan_from_recorded_rest_evidence[True]` hit `testnet_readiness_deadline_expired`. Its isolated rerun passed. The final focused command above passed; the full module pair was not rerun after the later diagnostic-only coverage additions. No complete repository gate was requested or run.
+- Independent Standards review found no hard AGENTS.md violation or remaining smell concern. Independent Spec review found no remaining source-level mismatch after the rung/cycle operand and partial-capital-status additions. Both reviews were read-only; the controller applied the fixes and verified the focused tests.
+- Final `git diff --check` passed with only Git LF-to-CRLF normalization notices. The machine-readable connector-attempt JSON parsed successfully, and post-attempt checks confirm the database and preview/economic-rejection paths are absent. The implementation, ticket/map updates, and evidence are uncommitted at this report checkpoint. No merge to `main` was performed.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -617,6 +617,22 @@ class TestnetSeedBuildResult:
     account_generation: object
     account_origin_marker: object
     initial_account_state: object
+    economic_diagnostic: object | None = None
+
+
+class TestnetCanonicalPlanRejected(ValueError):
+    """A canonical strategy plan was refused with its non-actionable operands."""
+
+    def __init__(self, *, activation: object, economic_diagnostic: object | None) -> None:
+        self.activation = activation
+        self.economic_diagnostic = economic_diagnostic
+        failed_gates = tuple(
+            f"{gate.name}={gate.reason}"
+            for gate in getattr(activation, "gates", ())
+            if getattr(getattr(gate, "outcome", None), "value", None) != "PASSED"
+        )
+        reasons = "; ".join(failed_gates) or "canonical Testnet plan was refused"
+        super().__init__(f"canonical Testnet strategy plan was refused: {reasons}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -680,6 +696,7 @@ class TestnetApplicationStartupSession:
     fee_reserve_best_bid_events: tuple[object, ...] = field(default=(), repr=False)
     clock_discipline: ClockCalibration | None = field(default=None, repr=False)
     diagnostic_quote_evidence: object | None = field(default=None, repr=False)
+    economic_diagnostic: object | None = field(default=None, repr=False)
 
     def current_safety_evaluation(self, *, control_path_observed_at: DomainTime) -> object:
         """Evaluate current safety from the retained, typed Testnet evidence."""
@@ -748,7 +765,7 @@ def build_testnet_runtime_seed(
     from gridlab.canonical.initial_epoch import (
         BootstrapEvidence,
         PlanAdmissionContext,
-        derive_initial_epoch,
+        derive_initial_epoch_with_economic_diagnostic,
     )
     from gridlab.canonical.operator_controls import InventoryBasis
     from gridlab.canonical.plan import VenueRuleEvidence
@@ -1172,7 +1189,7 @@ def build_testnet_runtime_seed(
     # orders are created by canonical follow-on decisions after authenticated
     # fills establish their rung provenance.
     initial_roles = ("BUY",)
-    activation = derive_initial_epoch(
+    activation, economic_diagnostic = derive_initial_epoch_with_economic_diagnostic(
         configuration=strategy_configuration,
         observation=observation,
         decision_time=decision_time,
@@ -1184,13 +1201,10 @@ def build_testnet_runtime_seed(
         initial_roles=initial_roles,
     )
     if activation.epoch is None or not activation.ladder_placement_allowed:
-        failed_gates = tuple(
-            f"{gate.name}={gate.reason}"
-            for gate in activation.gates
-            if gate.outcome.value != "PASSED"
+        raise TestnetCanonicalPlanRejected(
+            activation=activation,
+            economic_diagnostic=economic_diagnostic,
         )
-        reasons = "; ".join(failed_gates) or "canonical Testnet plan was refused"
-        raise ValueError(f"canonical Testnet strategy plan was refused: {reasons}")
     planned_quote = activation.epoch.plan.allocation_assumptions.quote_allocation.decimal
     planned_fee_reserve = activation.epoch.plan.allocation_assumptions.fee_reserve.decimal
     if planned_quote + planned_fee_reserve > quote_allocation:
@@ -1298,6 +1312,7 @@ def build_testnet_runtime_seed(
         account_generation=account_generation,
         account_origin_marker=account_origin_marker,
         initial_account_state=account_state,
+        economic_diagnostic=economic_diagnostic,
     )
 
 
@@ -4916,6 +4931,7 @@ def start_new_testnet_application(
             ),
             clock_discipline=clock_discipline,
             diagnostic_quote_evidence=built.seed.diagnostic_quote_evidence,
+            economic_diagnostic=built.economic_diagnostic,
         )
         _attach_testnet_private_supervisor(session)
         # Seed construction and durable initialization can consume most of the
@@ -5472,6 +5488,11 @@ def main(
                 action="store_true",
                 help="collect fresh Testnet evidence and replace an unadmitted saved preview",
             )
+            command.add_argument(
+                "--economic-rejection-file",
+                type=Path,
+                help="write a canonical rejected-plan diagnostic without order authorization",
+            )
         if name == "start" or name == "restart":
             command.add_argument("--confirm-start", action="store_true")
         elif name == "stop":
@@ -5510,10 +5531,23 @@ def main(
         elif database_exists and refresh_preview and runtime_factory is None:
             opened = _open_existing_testnet_application_session(config, clock=clock)
         elif not database_exists:
-            opened = (fresh_run_factory or start_new_testnet_application)(
-                config,
-                **({"clock": clock} if fresh_run_factory is None else {}),
-            )
+            try:
+                opened = (fresh_run_factory or start_new_testnet_application)(
+                    config,
+                    **({"clock": clock} if fresh_run_factory is None else {}),
+                )
+            except TestnetCanonicalPlanRejected as rejected:
+                payload = _testnet_economic_rejection_report(config, rejected)
+                destination = getattr(args, "economic_rejection_file", None)
+                if destination is None:
+                    database_path = config.database_path.expanduser()
+                    destination = database_path.with_suffix(
+                        database_path.suffix + ".economic-rejection.json"
+                    )
+                payload["economic_rejection_file"] = str(destination.expanduser())
+                _write_exclusive_json(destination, payload)
+                print(json.dumps(payload, sort_keys=True, indent=2))
+                return 2
         else:
             opened = _open_local_testnet_runtime(config)
         if not (database_exists and runtime_factory is None and not refresh_preview):
@@ -5558,7 +5592,13 @@ def main(
                         preview = preview_writer(**preview_kwargs)
                 if preview is None:
                     raise RuntimeError("no persisted Testnet plan preview is available")
-                payload = _testnet_plan_preview_report(config, preview)
+                payload = _testnet_plan_preview_report(
+                    config,
+                    preview,
+                    economic_diagnostic=(
+                        session.economic_diagnostic if session is not None else None
+                    ),
+                )
                 if session is not None and session.clock_discipline is not None:
                     payload["clock_sync"] = session.clock_discipline.report()
             finally:
@@ -5742,6 +5782,17 @@ def _public_configuration_report(config: TestnetApplicationConfig) -> dict[str, 
         ),
         "max_managed_capital_usdt": str(limits.max_managed_capital_quote_equivalent.decimal),
         "fee_headroom_usdt": str(limits.fee_headroom_quote_equivalent.decimal),
+        "grid_quote_principal_usdt": (
+            str(config.grid_quote_principal_usdt)
+            if config.grid_quote_principal_usdt is not None
+            else None
+        ),
+        "initial_quote_allocation_usdt": (
+            str(config.initial_quote_allocation_usdt)
+            if config.initial_quote_allocation_usdt is not None
+            else None
+        ),
+        "initial_base_allocation": str(config.initial_base_allocation),
         "marketable_limit_deviation_bps": config.marketable_limit_deviation_bps,
         "capital_accounting_definition": config.capital_accounting_definition,
         "fee_reserves": [
@@ -5768,9 +5819,89 @@ def _not_initialized_report(config: TestnetApplicationConfig) -> dict[str, objec
     }
 
 
+def _economic_json_value(value: object) -> object:
+    """Render exact canonical operands without losing decimal kind or value."""
+    from collections.abc import Mapping as MappingType
+
+    from gridlab.canonical.values import ExactDecimal
+
+    if isinstance(value, ExactDecimal):
+        return value.identity_payload()
+    if isinstance(value, DomainTime):
+        return value.identity_payload()
+    if isinstance(value, Enum):
+        return value.value
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            item.name: _economic_json_value(getattr(value, item.name))
+            for item in fields(value)
+        }
+    if isinstance(value, MappingType):
+        return {str(key): _economic_json_value(item) for key, item in value.items()}
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, (tuple, list)):
+        return [_economic_json_value(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise TypeError(f"unsupported economic diagnostic value: {type(value).__name__}")
+
+
+def _testnet_economic_rejection_report(
+    config: TestnetApplicationConfig,
+    rejection: TestnetCanonicalPlanRejected,
+) -> dict[str, object]:
+    activation = rejection.activation
+    return {
+        "schema_version": "testnet-canonical-economic-rejection/v1",
+        "environment": "testnet",
+        "mode": config.mode.value,
+        "symbol": config.symbol,
+        "lifecycle_action": "plan-preview",
+        "status": "REJECTED",
+        "actionable": False,
+        "start_authorization_allowed": False,
+        "order_submission_authorized": False,
+        "preview_digest": None,
+        "plan_authorization": None,
+        "epoch_id": getattr(getattr(activation, "epoch", None), "epoch_id", None),
+        "activation_lifecycle": getattr(
+            getattr(activation, "lifecycle", None), "value", None
+        ),
+        "ladder_placement_allowed": bool(
+            getattr(activation, "ladder_placement_allowed", False)
+        ),
+        "failed_gates": [
+            {
+                "name": gate.name,
+                "outcome": getattr(gate.outcome, "value", str(gate.outcome)),
+                "reason": gate.reason,
+            }
+            for gate in getattr(activation, "gates", ())
+            if getattr(getattr(gate, "outcome", None), "value", None) != "PASSED"
+        ],
+        "economic_diagnostic": _economic_json_value(
+            rejection.economic_diagnostic
+        ),
+        "reason": str(rejection),
+        "credentials_included": False,
+        "secrets_included": False,
+    }
+
+
+def _write_exclusive_json(destination: Path, payload: Mapping[str, object]) -> None:
+    path = destination.expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rendered = json.dumps(payload, sort_keys=True, indent=2)
+    with path.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(rendered + "\n")
+
+
 def _testnet_plan_preview_report(
     config: TestnetApplicationConfig,
     preview: object,
+    *,
+    economic_diagnostic: object | None = None,
 ) -> dict[str, object]:
     from gridlab.runtime.testnet import TestnetPlanPreview
 
@@ -5812,6 +5943,11 @@ def _testnet_plan_preview_report(
         ],
         "previewed_at": preview.previewed_at.identity_payload(),
         "expires_at": preview.expires_at.identity_payload(),
+        "economic_assessment": (
+            _economic_json_value(economic_diagnostic)
+            if economic_diagnostic is not None
+            else None
+        ),
         "confirm_command": (
             "start --confirm-start --confirm-plan-digest " + preview.preview_digest
         ),

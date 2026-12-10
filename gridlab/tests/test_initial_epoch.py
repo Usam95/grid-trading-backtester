@@ -28,6 +28,7 @@ from gridlab.canonical.initial_epoch import (
     PrincipalFeasibilityReport,
     RuleFeeContract,
     derive_initial_epoch,
+    derive_initial_epoch_with_economic_diagnostic,
 )
 from gridlab.canonical.plan import (
     VenueRuleEvidence,
@@ -852,6 +853,156 @@ def test_positive_adjacent_cycle_report_and_post_only_policy_are_admitted_determ
     assert non_positive.gates[-1].reason == (
         "adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin"
     )
+
+
+def test_rejected_plan_exposes_exact_adjacent_cycle_economics_without_changing_activation() -> None:
+    configuration = replace(
+        strategy(Spacing.ARITHMETIC),
+        rung_count=3,
+        fixed_quote_principal=exact("15.00", "quote_quantity"),
+        maker_fee=exact("0.0200", "fee_rate"),
+    )
+    evidence = observation()
+    inputs = {
+        "configuration": configuration,
+        "observation": evidence,
+        "decision_time": DomainTime(BOUNDARY),
+        "activation_price": exact("100", "price"),
+        "derivation_causation_id": "sha256:" + "a" * 64,
+        "venue_rules": venue_rules(),
+        "bootstrap_evidence": BootstrapEvidence.incomplete(),
+        "initial_roles": ("BUY",),
+    }
+
+    ordinary = derive_initial_epoch(**inputs)
+    diagnosed, report = derive_initial_epoch_with_economic_diagnostic(**inputs)
+
+    assert diagnosed == ordinary
+    assert diagnosed.lifecycle is ActivationLifecycle.REJECTED
+    assert diagnosed.epoch is None
+    assert diagnosed.ladder_placement_allowed is False
+    assert report is not None
+    assert report.economic_status == "REJECTED"
+    assert report.symbol == "BTCEUR"
+    assert report.observation_id == evidence.observation_id
+    assert report.reference_price.decimal == Decimal("100.00")
+    assert report.observation_time == evidence.event_time
+    assert report.grid_lower.decimal == Decimal("96.00")
+    assert report.grid_upper.decimal == Decimal("104.00")
+    assert report.spacing is Spacing.ARITHMETIC
+    assert report.rung_count == 3
+    assert report.initial_order_count == 1
+    assert report.initial_buy_principal.decimal == Decimal("15.00")
+    assert report.quote_envelope.decimal == Decimal("250.00")
+    assert report.fee_reserve.decimal == Decimal("5.00")
+
+    cycle = report.cycles[0]
+    assert cycle.intended_buy_price.decimal == Decimal("96.00")
+    assert cycle.quantized_buy_price.decimal == Decimal("96.00")
+    assert cycle.intended_sell_price.decimal == Decimal("100.00")
+    assert cycle.quantized_sell_price.decimal == Decimal("100.00")
+    assert cycle.buy_quantity.decimal == Decimal("0.15625")
+    assert cycle.net_sell_quantity.decimal == Decimal("0.15312")
+    assert cycle.gross_buy_cost.decimal == Decimal("15.00000")
+    assert cycle.gross_sell_proceeds.decimal == Decimal("15.31200")
+    assert cycle.assumed_buy_fee_quote.decimal == Decimal("0.3000000")
+    assert cycle.assumed_sell_fee_quote.decimal == Decimal("0.30624000")
+    assert cycle.execution_rounding_allowance.decimal == Decimal("0.00306240")
+    assert cycle.required_safety_margin.decimal == Decimal("0.00153120")
+    assert cycle.net_cycle_margin.decimal == Decimal("-0.29883360")
+    assert cycle.required_inequality == "net_cycle_margin > 0"
+    assert cycle.shortfall.decimal == Decimal("0.29883360")
+    assert cycle.tick_size.decimal == Decimal("0.01")
+    assert cycle.step_size.decimal == Decimal("0.00001")
+    assert cycle.minimum_notional.decimal == Decimal("5.00")
+
+
+def test_diagnostic_preserves_quantized_operands_when_order_filter_rejects_before_cycles() -> None:
+    configuration = replace(
+        strategy(Spacing.ARITHMETIC),
+        rung_count=3,
+        fixed_quote_principal=exact("15.00", "quote_quantity"),
+    )
+    rules = replace(
+        venue_rules(),
+        minimum_quantity=exact("0.155", "base_quantity"),
+    )
+
+    activation, report = derive_initial_epoch_with_economic_diagnostic(
+        configuration=configuration,
+        observation=observation(),
+        decision_time=DomainTime(BOUNDARY),
+        activation_price=exact("100", "price"),
+        derivation_causation_id="sha256:" + "a" * 64,
+        venue_rules=rules,
+        bootstrap_evidence=BootstrapEvidence.incomplete(),
+        initial_roles=("BUY",),
+    )
+
+    assert activation.lifecycle is ActivationLifecycle.REJECTED
+    assert activation.epoch is None
+    assert report is not None
+    assert report.economic_status == "NOT_EVALUATED"
+    assert report.evaluation_reasons == ("quantized_obligation_below_minimum_quantity",)
+    assert report.quote_reservation_complete is False
+    assert report.quote_envelope_passes is None
+    assert [item.rung.role for item in report.rung_evaluations] == [
+        "BUY",
+        "INACTIVE",
+        "SELL",
+    ]
+    assert [item.rung.price.decimal for item in report.rung_evaluations] == [
+        Decimal("96.00"),
+        Decimal("100.00"),
+        Decimal("104.00"),
+    ]
+    assert report.minimum_quantity.decimal == Decimal("0.155")
+    assert report.principal_per_rung.decimal == Decimal("15.00")
+    rejected_sell = report.rung_evaluations[2]
+    assert rejected_sell.evaluation_status == "REJECTED"
+    assert rejected_sell.rejection_reason == "quantized_obligation_below_minimum_quantity"
+    assert rejected_sell.quantity_before_rounding is not None
+    assert rejected_sell.quantity_before_rounding.decimal == Decimal("15") / Decimal("104")
+    assert rejected_sell.quantized_quantity is not None
+    assert rejected_sell.quantized_quantity.decimal == Decimal("0.14423")
+    assert rejected_sell.notional is not None
+    assert rejected_sell.notional.decimal == Decimal("14.99992")
+
+
+def test_diagnostic_preserves_fee_adjusted_cycle_quantity_rejected_by_minimum() -> None:
+    configuration = replace(
+        strategy(Spacing.ARITHMETIC),
+        rung_count=3,
+        fixed_quote_principal=exact("15.00", "quote_quantity"),
+        maker_fee=exact("0.1000", "fee_rate"),
+    )
+    rules = replace(
+        venue_rules(),
+        minimum_quantity=exact("0.142", "base_quantity"),
+    )
+
+    activation, report = derive_initial_epoch_with_economic_diagnostic(
+        configuration=configuration,
+        observation=observation(),
+        decision_time=DomainTime(BOUNDARY),
+        activation_price=exact("100", "price"),
+        derivation_causation_id="sha256:" + "a" * 64,
+        venue_rules=rules,
+        bootstrap_evidence=BootstrapEvidence.incomplete(),
+        initial_roles=("BUY",),
+    )
+
+    assert activation.lifecycle is ActivationLifecycle.REJECTED
+    assert report is not None
+    assert report.economic_status == "REJECTED"
+    assert report.evaluation_reasons == ("adjacent_cycle_quantity_below_minimum_quantity",)
+    cycle = report.cycles[0]
+    assert cycle.sell_quantity_before_rounding.decimal == Decimal("0.140625")
+    assert cycle.net_sell_quantity.decimal == Decimal("0.14062")
+    assert cycle.sell_quantity_rounding_residual.decimal == Decimal("0.000005")
+    assert cycle.minimum_quantity.decimal == Decimal("0.142")
+    assert cycle.minimum_quantity_met is False
+    assert cycle.economic_status == "REJECTED_FILTER"
 
 
 @pytest.mark.parametrize(

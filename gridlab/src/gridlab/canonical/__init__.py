@@ -55,12 +55,16 @@ from gridlab.canonical.epoch_transition import (
     evaluate_epoch_transition,
 )
 from gridlab.canonical.initial_epoch import (
+    AdjacentCycleEconomicDiagnostic,
     ActivationGate,
     ActivationGateOutcome,
     ActivationLifecycle,
     BootstrapEvidence,
+    InitialEpochEconomicDiagnostic,
+    InitialEpochRungDiagnostic,
     InitialEpochActivation,
     derive_initial_epoch,
+    derive_initial_epoch_with_economic_diagnostic,
 )
 from gridlab.canonical.operator_controls import (
     GateOutcome,

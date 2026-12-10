@@ -1085,6 +1085,187 @@ def test_plan_preview_command_reports_exact_runtime_digest_without_starting(
     }
 
 
+def test_rejected_canonical_plan_writes_non_actionable_economic_diagnostic(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from gridlab.runtime.testnet_application import TestnetCanonicalPlanRejected
+
+    database = tmp_path / "eth-strategy.sqlite3"
+    rejection_file = tmp_path / "eth-strategy-rejected.json"
+    env = {
+        "GRIDLAB_TESTNET_MODE": "strategy",
+        "GRIDLAB_TESTNET_DATABASE": str(database),
+        "GRIDLAB_TESTNET_SYMBOL": "ETHUSDT",
+        "GRIDLAB_TESTNET_BASE_ASSET": "ETH",
+        "GRIDLAB_TESTNET_QUOTE_ASSET": "USDT",
+        "GRIDLAB_TESTNET_READINESS_SECONDS": "300",
+        "GRIDLAB_TESTNET_ACTIVE_SECONDS": "300",
+        "GRIDLAB_TESTNET_MAX_OPEN_ORDERS": "4",
+        "GRIDLAB_TESTNET_MAX_PLACEMENT_INTENTS": "8",
+        "GRIDLAB_TESTNET_MAX_ORDER_USDT": "25",
+        "GRIDLAB_TESTNET_MAX_MANAGED_CAPITAL_USDT": "100",
+        "GRIDLAB_TESTNET_FEE_HEADROOM_USDT": "5",
+        "GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT": "15",
+        "GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT": "50",
+        "GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION": "0",
+    }
+    config_result = application_main(["config"], environ=env)
+    config_report = json.loads(capsys.readouterr().out)
+    assert config_result == 0
+    assert config_report["mode"] == "strategy"
+    assert config_report["symbol"] == "ETHUSDT"
+    assert config_report["readiness_deadline_seconds"] == 300
+    assert config_report["active_duration_seconds"] == 300
+    assert config_report["max_open_managed_orders"] == 4
+    assert config_report["max_new_placement_intents"] == 8
+    assert config_report["max_order_quote_notional_usdt"] == "25"
+    assert config_report["max_managed_capital_usdt"] == "100"
+    assert config_report["fee_headroom_usdt"] == "5"
+    assert config_report["grid_quote_principal_usdt"] == "15"
+    assert config_report["initial_quote_allocation_usdt"] == "50"
+
+    activation = SimpleNamespace(
+        epoch=None,
+        lifecycle=SimpleNamespace(value="REJECTED"),
+        ladder_placement_allowed=False,
+        gates=(
+            SimpleNamespace(
+                name="adjacent_cycle_economics",
+                outcome=SimpleNamespace(value="FAILED"),
+                reason="adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin",
+            ),
+        ),
+    )
+    diagnostic = {
+        "schema_version": "initial-epoch-economic-diagnostic/v1",
+        "symbol": "ETHUSDT",
+        "economic_status": "REJECTED",
+        "quote_envelope": ExactDecimal.parse("50", kind="quote_quantity"),
+        "cycles": [
+            {
+                "gross_buy_cost": ExactDecimal.parse("15", kind="quote_quantity"),
+                "gross_sell_proceeds": ExactDecimal.parse("15.312", kind="quote_quantity"),
+                "net_cycle_margin": ExactDecimal.parse("-0.2988336", kind="quote_quantity"),
+                "required_inequality": "net_cycle_margin > 0",
+                "shortfall": ExactDecimal.parse("0.2988336", kind="quote_quantity"),
+            }
+        ],
+    }
+    rejected = TestnetCanonicalPlanRejected(
+        activation=activation,
+        economic_diagnostic=diagnostic,
+    )
+    factory_calls: list[TestnetApplicationConfig] = []
+
+    def reject_plan(config: TestnetApplicationConfig) -> object:
+        factory_calls.append(config)
+        raise rejected
+
+    result = application_main(
+        ["plan-preview", "--economic-rejection-file", str(rejection_file)],
+        fresh_run_factory=reject_plan,
+        clock=lambda: _NOW,
+        environ=env,
+    )
+    report = json.loads(capsys.readouterr().out)
+    artifact = json.loads(rejection_file.read_text(encoding="utf-8"))
+
+    assert result == 2
+    assert factory_calls and factory_calls[0].symbol == "ETHUSDT"
+    assert report == artifact
+    assert report["status"] == "REJECTED"
+    assert report["actionable"] is False
+    assert report["start_authorization_allowed"] is False
+    assert report["order_submission_authorized"] is False
+    assert report["preview_digest"] is None
+    assert report["plan_authorization"] is None
+    assert report["economic_diagnostic"]["cycles"][0]["net_cycle_margin"] == {
+        "kind": "quote_quantity",
+        "value": "-0.2988336",
+    }
+    assert report["economic_diagnostic"]["cycles"][0]["shortfall"]["value"] == "0.2988336"
+    assert not database.exists()
+    assert report["credentials_included"] is False
+    assert report["secrets_included"] is False
+
+
+def test_strategy_plan_preview_carries_diagnostic_separately_from_digest(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from gridlab.runtime.testnet import TestnetPlanPreview
+    from gridlab.runtime.testnet_application import TestnetApplicationStartupSession
+
+    config = TestnetApplicationConfig(
+        database_path=tmp_path / "strategy-preview.sqlite3",
+        mode=TestnetMode.STRATEGY,
+        symbol="ETHUSDT",
+        base_asset="ETH",
+        grid_quote_principal_usdt=Decimal("15"),
+        initial_quote_allocation_usdt=Decimal("50"),
+    )
+    preview = TestnetPlanPreview(
+        schema_version="testnet-plan-preview/v1",
+        epoch_id=content_identity("testnet-eth-preview-epoch/v1", 1),
+        symbol="ETHUSDT",
+        generation_id=content_identity("testnet-eth-preview-generation/v1", 1),
+        venue_rules_id=content_identity("testnet-eth-preview-rules/v1", 1),
+        rung_count=3,
+        gross_base=ExactDecimal.parse("0.15", kind="base_quantity"),
+        gross_quote=ExactDecimal.parse("30", kind="quote_quantity"),
+        previewed_at=_NOW,
+        expires_at=DomainTime(_NOW.value + timedelta(seconds=120)),
+    )
+
+    class _Runtime:
+        testnet_plan_preview = preview
+
+    diagnostic = {
+        "schema_version": "initial-epoch-economic-diagnostic/v1",
+        "economic_status": "PASS",
+        "quote_envelope": ExactDecimal.parse("50", kind="quote_quantity"),
+        "cycles": [
+            {
+                "net_cycle_margin": ExactDecimal.parse("0.12", kind="quote_quantity"),
+                "required_inequality": "net_cycle_margin > 0",
+            }
+        ],
+    }
+    session = TestnetApplicationStartupSession(
+        runtime=_Runtime(),
+        config=config,
+        credential=None,
+        rest_api=None,
+        market_pump=None,
+        private_client=None,
+        private_connection=None,
+        market_ingress=None,
+        active_market_generation=None,
+        latest_closed_klines=(),
+        venue_rules=None,
+        economic_diagnostic=diagnostic,
+    )
+
+    result = application_main(
+        ["plan-preview"],
+        runtime_factory=lambda _config: session,
+        clock=lambda: _NOW,
+        environ={"GRIDLAB_TESTNET_DATABASE": str(config.database_path)},
+    )
+    report = json.loads(capsys.readouterr().out)
+
+    assert result == 0
+    assert report["preview_digest"] == preview.preview_digest
+    assert report["economic_assessment"]["economic_status"] == "PASS"
+    assert report["economic_assessment"]["quote_envelope"] == {
+        "kind": "quote_quantity",
+        "value": "50",
+    }
+    assert report["economic_assessment"]["cycles"][0]["net_cycle_margin"]["value"] == "0.12"
+    assert report["preview_digest"] != report["economic_assessment"]
+
+
 def test_diagnostic_plan_preview_entrypoint_collects_readiness_before_preview(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -2864,13 +3045,19 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
     from gridlab.canonical import initial_epoch as canonical_initial_epoch
 
     requested_initial_roles: list[tuple[str, ...]] = []
-    derive_initial_epoch = canonical_initial_epoch.derive_initial_epoch
+    derive_initial_epoch_with_diagnostic = (
+        canonical_initial_epoch.derive_initial_epoch_with_economic_diagnostic
+    )
 
     def observe_initial_roles(*args, **kwargs):
         requested_initial_roles.append(tuple(kwargs["initial_roles"]))
-        return derive_initial_epoch(*args, **kwargs)
+        return derive_initial_epoch_with_diagnostic(*args, **kwargs)
 
-    monkeypatch.setattr(canonical_initial_epoch, "derive_initial_epoch", observe_initial_roles)
+    monkeypatch.setattr(
+        canonical_initial_epoch,
+        "derive_initial_epoch_with_economic_diagnostic",
+        observe_initial_roles,
+    )
 
     config = TestnetApplicationConfig(
         mode=TestnetMode.STRATEGY,
