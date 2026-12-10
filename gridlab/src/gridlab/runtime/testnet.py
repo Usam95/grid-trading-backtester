@@ -663,6 +663,7 @@ class TestnetStartRefusal(ValueError):
             "ACCOUNT_STATE_CHANGED",
             "SAFETY_POSTURE_REFUSED",
             "CLOCK_OR_FRESHNESS_FAILURE",
+            "STARTUP_EVIDENCE_STALE",
             "RUNTIME_NOT_STARTABLE",
             "CLASSIFICATION_UNCONFIRMED",
             "STRATEGY_ELIGIBILITY_CHANGED",

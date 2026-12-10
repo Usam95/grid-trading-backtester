@@ -10,6 +10,7 @@ import pytest
 
 import gridlab.runtime.binance_public as binance_public
 import gridlab.runtime.testnet_application as testnet_application
+from gridlab.runtime.testnet import TestnetStartRefusal
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.operator_controls import PreviewAvailability, StopDisposition
@@ -4006,6 +4007,7 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
         "operator_stopped_before_start",
         "strategy_trend_after_rollover",
         "frozen_posture_at_start",
+        "long_startup_same_bar",
     ],
 )
 def test_recorded_strategy_application_previews_starts_and_dispatches_first_canonical_order(
@@ -4168,8 +4170,12 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         def account(self):
             nonlocal account_calls
             if account_calls == 0:
-                # The BBO is already queued while authenticated REST is delayed.
-                app_clock[0] += timedelta(seconds=4)
+                # The BBO is already queued while authenticated REST is delayed;
+                # the long-startup scenario models 16 s of bootstrap preparation
+                # after the Kline window and BBO were first observed.
+                app_clock[0] += timedelta(
+                    seconds=16 if scenario == "long_startup_same_bar" else 4
+                )
             account_calls += 1
             self.reconciled_order_counts.append(len(self.open_order_rows))
             return self.evidence(
@@ -4214,6 +4220,8 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             if not self.records:
                 raise TimeoutError("recorded stream has no current BBO")
             item = self.records.pop(0)
+            if callable(item):
+                item = item()
             self.consumed.append(item)
             return item
 
@@ -4390,7 +4398,17 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     sessions: list[TestnetApplicationStartupSession] = []
 
     def fresh_run(supplied_config: TestnetApplicationConfig):
-        pump = _Pump([BinanceGenerationStarted(generation), stale_bbo, current_bbo])
+        pump = _Pump(
+            [
+                BinanceGenerationStarted(generation),
+                stale_bbo,
+                *(
+                    [lambda index=index: bbo(100 + index, clock()) for index in range(8)]
+                    if scenario == "long_startup_same_bar"
+                    else [current_bbo]
+                ),
+            ]
+        )
         pumps.append(pump)
         session = start_new_testnet_application(
             replace(supplied_config, credential_provider=_CredentialProvider()),
@@ -4424,10 +4442,25 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     startup_session = sessions[0]
     assert preview_report["preview_digest"] == preview.preview_digest
     assert preview_report["plan_confirmation_required"] is True
-    assert startup_session.rest_overlap_evidence.account_state.received_time.value - (
-        current_bbo.received_time.value
-    ) == timedelta(seconds=4)
-    assert pumps[0].consumed[1:] == [stale_bbo, current_bbo]
+    if scenario == "long_startup_same_bar":
+        # Strategy input, account, clock and BBO were each re-observed at the final
+        # boundary; none is a relabelled copy of the long-startup observation.
+        final_at = clock().value
+        assert startup_session.latest_closed_klines[-1].received_time.value >= (
+            app_start.value + timedelta(seconds=16)
+        )
+        for observed_at in (
+            startup_session.latest_closed_klines[-1].received_time,
+            startup_session.rest_overlap_evidence.account_state.received_time,
+            startup_session.clock_evidence.response_received_at,
+            startup_session.current_best_bid_event.received_time,
+        ):
+            assert timedelta(0) <= final_at - observed_at.value <= timedelta(seconds=5)
+    else:
+        assert startup_session.rest_overlap_evidence.account_state.received_time.value - (
+            current_bbo.received_time.value
+        ) == timedelta(seconds=4)
+        assert pumps[0].consumed[1:] == [stale_bbo, current_bbo]
     assert api.paths.count("/api/v3/account") >= 2
     assert preview.order_intents
     assert all(
@@ -4695,7 +4728,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         environ=env,
     )
     start_report = json.loads(capsys.readouterr().out)
-    if scenario not in {"same_bar", "completed_bar_rollover"}:
+    if scenario not in {"same_bar", "completed_bar_rollover", "long_startup_same_bar"}:
         expected_codes = {
             "venue_rules_changed_after_rollover": {"VENUE_RULES_CHANGED"},
             "digest_mismatch": {"PREVIEW_DIGEST_MISMATCH"},
@@ -5372,3 +5405,69 @@ def test_testnet_private_interruption_recovery_requires_explicit_restart(
     assert completed is False
     assert session.runtime is reopened
     assert reopened.continuation_calls == []
+
+
+def _final_readiness_session(monkeypatch, *, strategy_age, account_age, clock_age, bbo_age):
+    now = _NOW
+    ago = lambda seconds: DomainTime(now.value - timedelta(seconds=seconds))
+    bbo = SimpleNamespace(
+        symbol="ETHUSDT", received_time=ago(bbo_age), source_payload_sha256="bbo-id"
+    )
+    session = SimpleNamespace(
+        seed=SimpleNamespace(active_epoch=object()),
+        latest_closed_klines=(
+            SimpleNamespace(received_time=ago(strategy_age), source_payload_sha256="kline-id"),
+        ),
+        rest_overlap_evidence=SimpleNamespace(
+            account_state=SimpleNamespace(received_time=ago(account_age), state_identity="acct-id")
+        ),
+        clock_evidence=SimpleNamespace(response_received_at=ago(clock_age), evidence_id="clock-id"),
+        current_best_bid_event=bbo,
+        fee_reserve_best_bid_events=(),
+        config=SimpleNamespace(readiness_deadline_seconds=300),
+        eligibility_calls=[],
+    )
+    session.require_strategy_still_eligible = lambda *, at: session.eligibility_calls.append(at)
+    for name in (
+        "_refresh_testnet_strategy_input",
+        "_refresh_testnet_active_account_overlap",
+        "_refresh_testnet_startup_market_marks",
+    ):
+        monkeypatch.setattr(testnet_application, name, lambda *_a, **_k: None)
+    return session
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "evidence"),
+    [
+        ({"strategy_age": 16}, "STRATEGY_INPUT"),
+        ({"account_age": 6}, "ACCOUNT_SNAPSHOT"),
+        ({"bbo_age": 6}, "BBO:ETHUSDT"),
+        ({"clock_age": 301}, "CLOCK"),
+    ],
+)
+def test_final_readiness_refuses_each_genuinely_stale_input(monkeypatch, kwargs, evidence):
+    ages = {"strategy_age": 1, "account_age": 1, "clock_age": 1, "bbo_age": 1} | kwargs
+    session = _final_readiness_session(monkeypatch, **ages)
+
+    with pytest.raises(TestnetStartRefusal) as refusal:
+        testnet_application._establish_testnet_final_readiness(
+            session, clock=lambda: _NOW, monotonic=lambda: 0.0, deadline=10.0
+        )
+
+    assert refusal.value.reason_code == "STARTUP_EVIDENCE_STALE"
+    assert refusal.value.details["required_evidence"] == evidence
+    assert refusal.value.details["order_binding_persisted"] is False
+    assert session.eligibility_calls == []
+
+
+def test_final_readiness_accepts_mutually_current_evidence(monkeypatch):
+    session = _final_readiness_session(
+        monkeypatch, strategy_age=14, account_age=4, clock_age=4, bbo_age=4
+    )
+
+    testnet_application._establish_testnet_final_readiness(
+        session, clock=lambda: _NOW, monotonic=lambda: 0.0, deadline=10.0
+    )
+
+    assert session.eligibility_calls == [_NOW]

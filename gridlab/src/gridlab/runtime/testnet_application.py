@@ -4284,6 +4284,199 @@ def _refresh_testnet_diagnostic_readiness(
     return readiness
 
 
+_MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS = 15  # mirrors canonical.safety's strategy-input limit
+_MAX_TESTNET_FINAL_READINESS_ROUNDS = 3
+
+
+class TestnetFinalReadinessExpired(RuntimeError):
+    """Required readiness evidence was not simultaneously current at the decision boundary."""
+
+    __test__ = False
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        stage: str,
+        required_evidence: str,
+        measured_age: timedelta,
+        limit: timedelta,
+        observation_identity: str | None,
+    ) -> None:
+        super().__init__(message)
+        self.stage = stage
+        self.required_evidence = required_evidence
+        self.measured_age = measured_age
+        self.limit = limit
+        self.observation_identity = observation_identity
+
+    def refusal(self):
+        from gridlab.runtime.testnet import TestnetStartRefusal
+
+        return TestnetStartRefusal(
+            "STARTUP_EVIDENCE_STALE",
+            str(self),
+            details={
+                "failed_stage": self.stage,
+                "required_evidence": self.required_evidence,
+                "measured_age_seconds": f"{self.measured_age.total_seconds():.3f}",
+                "limit_seconds": f"{self.limit.total_seconds():.3f}",
+                "observation_identity": self.observation_identity,
+                "preview_persisted": False,
+                "order_intents_persisted": False,
+                "order_binding_persisted": False,
+            },
+        )
+
+
+def _reobserve_testnet_kline_window(
+    *,
+    config: TestnetApplicationConfig,
+    rest_api: object,
+    generation_identity: str,
+    previous: tuple[BinancePublicMarketEvent, ...],
+    clock: Callable[[], DomainTime],
+) -> tuple[BinancePublicMarketEvent, ...]:
+    """Fetch a new, overlap-verified closed-Kline observation with its true receipt time."""
+    from gridlab.runtime.testnet_rules import server_time_ms
+
+    time_evidence = rest_api.server_time()
+    if (
+        time_evidence.method != "GET"
+        or time_evidence.path != "/api/v3/time"
+        or time_evidence.status_code != 200
+        or not isinstance(time_evidence.body, Mapping)
+    ):
+        raise RuntimeError("Kline re-observation requires current REST venue time")
+    fetched = TestnetKlineBootstrap(config=config).fetch_closed_klines(
+        config.initial_kline_bars,
+        generation_identity=generation_identity,
+        received_at=clock(),
+        venue_server_time_ms=server_time_ms(time_evidence.body),
+    )
+    reconcile_testnet_kline_overlap(
+        previous_closed_klines=previous,
+        replacement_closed_klines=fetched,
+    )
+    return fetched
+
+
+def _refresh_testnet_strategy_input(
+    session: TestnetApplicationStartupSession,
+    *,
+    clock: Callable[[], DomainTime],
+) -> None:
+    """Re-observe the closed-Kline window from the venue and keep only genuine observations.
+
+    Receipt times are never rewritten: the window is re-fetched, overlap-verified
+    against the retained candles, and any strictly newer completed bar is admitted
+    through the active generation's runtime ingress.
+    """
+    generation = session.active_market_generation
+    if generation is None or not session.latest_closed_klines:
+        raise RuntimeError("final strategy-input refresh requires an active generation and Kline window")
+    fetched = _reobserve_testnet_kline_window(
+        config=session.config,
+        rest_api=session.rest_api,
+        generation_identity=generation.source_identity,
+        previous=session.latest_closed_klines,
+        clock=clock,
+    )
+    latest_known = session.latest_closed_klines[-1].source_sequence
+    new_bars = tuple(event for event in fetched if event.source_sequence > latest_known)
+    if new_bars:
+        committed_at = clock()
+        for event in fresh_testnet_klines_for_runtime_ingress(new_bars, committed_at=committed_at):
+            receipt = session.market_ingress.admit(event, committed_at=committed_at)
+            if not getattr(receipt, "admitted", False):
+                raise RuntimeError("newly completed Testnet Kline was rejected during final readiness")
+            _process_testnet_runtime_until_idle(session.runtime, clock=clock)
+    session.latest_closed_klines = fetched
+
+
+def _establish_testnet_final_readiness(
+    session: TestnetApplicationStartupSession,
+    *,
+    clock: Callable[[], DomainTime],
+    monotonic: Callable[[], float],
+    deadline: float,
+) -> None:
+    """Acquire mutually current readiness evidence at the safety-decision boundary.
+
+    Slow bootstrap and reconciliation are complete before this runs. Each bounded
+    round re-observes strategy input (15 s limit), then the account and clock, then
+    the BBO marks (5 s limit, bound to the account snapshot age). Nothing is
+    relaxed; if a round cannot complete, a later round may retry up to a fixed
+    maximum and the final failure is a structured refusal naming the stale input.
+    """
+    last_expiry: TestnetFinalReadinessExpired | None = None
+    if session.seed.active_epoch is None:
+        _refresh_testnet_active_account_overlap(session, clock=clock)
+        if session.current_best_bid_event is not None:
+            try:
+                _refresh_testnet_startup_market_marks(session, clock=clock)
+            except TestnetFinalReadinessExpired as expired:
+                raise expired.refusal() from expired
+        return
+    for _round in range(_MAX_TESTNET_FINAL_READINESS_ROUNDS):
+        if monotonic() > deadline:
+            break
+        _refresh_testnet_strategy_input(session, clock=clock)
+        _refresh_testnet_active_account_overlap(session, clock=clock)
+        try:
+            _refresh_testnet_startup_market_marks(session, clock=clock)
+        except TestnetFinalReadinessExpired as expired:
+            last_expiry = expired
+            continue
+        last_expiry = None
+        break
+    if last_expiry is not None:
+        raise last_expiry.refusal()
+
+    now = clock()
+    checks = (
+        (
+            "STRATEGY_INPUT",
+            session.latest_closed_klines[-1].received_time,
+            _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS,
+            session.latest_closed_klines[-1].source_payload_sha256,
+        ),
+        (
+            "ACCOUNT_SNAPSHOT",
+            session.rest_overlap_evidence.account_state.received_time,
+            _MAX_TESTNET_BBO_AGE_SECONDS,
+            session.rest_overlap_evidence.account_state.state_identity,
+        ),
+        (
+            "CLOCK",
+            session.clock_evidence.response_received_at,
+            session.config.readiness_deadline_seconds,
+            session.clock_evidence.evidence_id,
+        ),
+        *(
+            (
+                f"BBO:{event.symbol}",
+                event.received_time,
+                _MAX_TESTNET_BBO_AGE_SECONDS,
+                event.source_payload_sha256,
+            )
+            for event in (session.current_best_bid_event, *session.fee_reserve_best_bid_events)
+        ),
+    )
+    for name, observed_at, limit_seconds, identity in checks:
+        age = now.value - observed_at.value
+        if not timedelta(0) <= age <= timedelta(seconds=limit_seconds):
+            raise TestnetFinalReadinessExpired(
+                f"{name} is not current at the final readiness boundary",
+                stage="final_readiness_verification",
+                required_evidence=name,
+                measured_age=age,
+                limit=timedelta(seconds=limit_seconds),
+                observation_identity=identity,
+            ).refusal()
+    session.require_strategy_still_eligible(at=now)
+
+
 def _refresh_testnet_startup_market_marks(
     session: TestnetApplicationStartupSession,
     *,
@@ -4332,8 +4525,13 @@ def _refresh_testnet_startup_market_marks(
             timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS) - account_age
         )
         if remaining_account_freshness <= timedelta(0):
-            raise RuntimeError(
-                "Testnet account snapshot expired before all current BBO marks were available"
+            raise TestnetFinalReadinessExpired(
+                "Testnet account snapshot expired before all current BBO marks were available",
+                stage="final_market_mark_acquisition",
+                required_evidence="ACCOUNT_SNAPSHOT",
+                measured_age=account_age,
+                limit=timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS),
+                observation_identity=session.rest_overlap_evidence.account_state.state_identity,
             )
         try:
             record = session.market_pump.next(
@@ -5085,6 +5283,17 @@ def start_new_testnet_application(
                     monotonic_clock=monotonic_clock,
                     deadline=deadline,
                 )
+            if config.mode is TestnetMode.STRATEGY:
+                # Bootstrap preparation may exceed the strategy-input limit. Re-observe
+                # the Kline window now, so the seed is built on the freshest
+                # completed bar and its receipt time is genuine.
+                klines = _reobserve_testnet_kline_window(
+                    config=config,
+                    rest_api=rest_api,
+                    generation_identity=generation.source_identity,
+                    previous=klines,
+                    clock=wall_clock,
+                )
             decision_time = wall_clock()
             readiness = TestnetStartupReadinessEvidence(
                 clock_evidence=clock_evidence,
@@ -5162,11 +5371,14 @@ def start_new_testnet_application(
         )
         _attach_testnet_private_supervisor(session)
         # Seed construction and durable initialization can consume most of the
-        # safety freshness window. Reconcile again at the plan boundary, then
-        # admit current public marks from the same active generation.
-        _refresh_testnet_active_account_overlap(session, clock=wall_clock)
-        if session.seed.active_epoch is not None:
-            _refresh_testnet_startup_market_marks(session, clock=wall_clock)
+        # safety freshness window. Establish one mutually current readiness
+        # state at the decision boundary (no policy is relaxed).
+        _establish_testnet_final_readiness(
+            session,
+            clock=wall_clock,
+            monotonic=monotonic_clock,
+            deadline=deadline,
+        )
         return session
     except Exception as startup_error:
         _close_testnet_startup_resources_preserving_error(
@@ -5740,14 +5952,15 @@ def _open_existing_testnet_application_session(
             clock_discipline=clock_discipline,
         )
         _attach_testnet_private_supervisor(session)
-        # REST reconciliation happens before stream setup. Refresh it after the
-        # potentially slow Kline/market/private startup so safety sees a recent
-        # account snapshot and any fills that arrived during that interval.
-        _refresh_testnet_active_account_overlap(session, clock=wall_clock)
-        # Re-anchor the public valuation mark after the authenticated REST calls.
-        # Keep the existing five-second account and BBO limits intact; if a new
-        # mark cannot be observed inside that window, startup fails closed.
-        _refresh_testnet_startup_market_marks(session, clock=wall_clock)
+        # REST reconciliation happens before stream setup. Re-establish current
+        # strategy input, account, clock and marks together after the slow
+        # Kline/market/private startup; any stale input fails closed.
+        _establish_testnet_final_readiness(
+            session,
+            clock=wall_clock,
+            monotonic=monotonic_clock,
+            deadline=deadline,
+        )
         return session
     except Exception as startup_error:
         if session is not None:
@@ -5844,7 +6057,20 @@ def main(
         elif runtime_factory is not None:
             opened = runtime_factory(config)
         elif database_exists and refresh_preview and runtime_factory is None:
-            opened = _open_existing_testnet_application_session(config, clock=clock)
+            try:
+                opened = _open_existing_testnet_application_session(config, clock=clock)
+            except TestnetFinalReadinessExpired as expired:
+                opened = None
+                refusal = expired.refusal()
+                payload = refusal.report()
+                payload["action"] = "plan-preview"
+                print(json.dumps(payload, sort_keys=True, indent=2))
+                return 4
+            except TestnetStartRefusal as refusal:
+                payload = refusal.report()
+                payload["action"] = "plan-preview"
+                print(json.dumps(payload, sort_keys=True, indent=2))
+                return 4
         elif not database_exists:
             try:
                 opened = (fresh_run_factory or start_new_testnet_application)(
