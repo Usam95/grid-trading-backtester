@@ -1,287 +1,3 @@
-diff --git a/.scratch/grid-trading-mvp-implementation/issues/164-binance-spot-testnet-strategy-execution.md b/.scratch/grid-trading-mvp-implementation/issues/164-binance-spot-testnet-strategy-execution.md
-index 866b882..f5204ac 100644
---- a/.scratch/grid-trading-mvp-implementation/issues/164-binance-spot-testnet-strategy-execution.md
-+++ b/.scratch/grid-trading-mvp-implementation/issues/164-binance-spot-testnet-strategy-execution.md
-@@ -64,9 +64,9 @@ Use narrow tests for changed behavior and affected shared contracts; include Pap
- 
- ## Implementation, validation, and live status
- 
--- **Implementation:** the transport, runtime/accounting/recovery, and application/bootstrap packets are integrated in the isolated Ticket 164 worktree. The main checkout and its unrelated user changes remain untouched.
--- **Validation:** M0 and M1 PASS. The epoch-free M2 diagnostic path now has recorded-transport coverage through the actual first-run CLI preview plus confirmed START, intent-before-dispatch, partial fill, STOP/cancel race, and final REST reconciliation. The latest affected app/runtime/transport run passed 76 tests with one strategy-only fixture deselected. See the dated M2 update and [execution report](../../../analysis-reports/testnet/ticket-164-execution-report.md) for exact evidence. The excluded strategy seed fixture independently refuses because its canonical plan exceeds its explicit quote allocation; M3 work is out of this M2 implementation.
--- **Live Testnet evidence:** the Dec 8 ETHUSDT preview expired and is not actionable. No current preview digest, START, or order exists. The user explicitly deferred rotation of the Testnet credentials previously pasted in chat and authorized this bounded Testnet task using the ignored local `.env.testnet.local`; credential rotation is not the current blocker. The prior `STALE_MARKET_EVENT` was observed in the stream-dependent strategy startup path; its root cause remains unknown and is not evidence against the REST-based M2 path. M2 remains pending its fresh read-only preview and one reconciled external order lifecycle.
-+- **Implementation:** M0/M1/M2 remain PASS. M3 strategy capital uses only the explicit quote allocation; terminal strategy fill consequences are durable across deferral/restart; placement acknowledgements are admitted and reconciled against authenticated order/trade/account evidence before the next placement; and STOP rescans after an in-flight placement acknowledgement so a late-bound order is cancelled without permitting another placement. The main checkout and unrelated user changes remain untouched.
-+- **Validation:** M3 implementation and recorded-input validation are local evidence only. Exact final focused test commands, counts, independent reviews, and the known fast-verifier result are recorded in the dated M3 checkpoint of the [execution report](../../../analysis-reports/testnet/ticket-164-execution-report.md). The combined STOP/fill test also verifies no follow-on strategy intent is created after STOP. No local test result is presented as Binance execution evidence.
-+- **Live Testnet evidence:** M3 is **BLOCKED**. The latest fresh isolated strategy preview failed before database or preview creation with `DEPTH_BRIDGE_TIMEOUT`: no valid WebSocket depth range bridged the REST snapshot's `lastUpdateId+1` before the existing five-second deadline. Captured diagnostics do not establish why. A previous attempt retained only the category `canonical_plan_refused`; its exact reason was not captured. Neither attempt confirmed START or called an order endpoint. Redacted observation: [M3 readiness blocker](../../../analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261209.json). The earlier `STALE_MARKET_EVENT` root cause also remains unknown. Credential rotation remains deferred under the user's instruction.
- 
- Keep this ticket open while required milestones remain failed, blocked, or not run. The controller alone updates this ticket and links each completed criterion to actual tests or observed evidence.
- 
-@@ -86,10 +86,10 @@ This contract is the shared implementation boundary for Agents A and B. Agent B
- 
- - **M0:** PASS — authorized source revision/worktree, import resolution, baseline adapter tests, and event contract recorded.
- - **M1:** PASS — deterministic lifecycle behavior through runtime/application interfaces with recorded transport; exact accounting, STOP/restart, ambiguity, late fills, REST overlap, environment rejection, and independent review are covered. This is not live exchange evidence.
--- **M2:** local diagnostic architecture and recorded-transport lifecycle are implemented; the M2 external milestone is pending. The diagnostic seed has no strategy epoch and no Kline or public WebSocket dependency. The Dec 8 preview expired at `2026-12-08T21:52:59.986263Z`; no fresh plan/digest, START, or order exists. The user has deferred key rotation for this bounded Testnet task; credentials remain only in the ignored local file and are not included in evidence. See the latest dated update below.
--- **M3:** not run — the bounded strategy sequence remains separate from order smoke.
--- **M2 external blockers:** finish the current focused local validation, then obtain one fresh read-only plan preview and review its exact terms, digest, expiry, account scope, environment and current clock/readiness evidence. The old strategy-stream stale incident remains an M3 investigation with unknown root cause; do not carry closed-generation BBO evidence forward. Credential rotation is deferred under the user's latest instruction.
--- **Next:** use a fresh, unique diagnostic `order-smoke` database; do not reuse the expired strategy-run database as a diagnostic run. If the read-only preview passes and is reviewed, use the existing explicit digest-confirmation contract for at most one bounded diagnostic order, then STOP and reconcile all order/trade/account facts. Keep the 25 USDT allocation, 10 USDT grid principal, 25 USDT per-order cap, 50 USDT cumulative cap and 55 USDT managed-capital cap unchanged. The up-to-250-USDT availability does not raise Ticket 164 limits.
-+- **M2:** PASS — one actual bounded ETHUSDT diagnostic order lifecycle completed with exact fill accounting, explicit STOP, and authenticated final REST reconciliation in Section S of the execution report.
-+- **M3 implementation/validation:** implemented in the existing M2-based feature worktree and covered by focused recorded-input tests, including the late placement-ack STOP race and blocked follow-on consequence; local results are not Testnet order evidence. See the dated M3 closeout in the execution report.
-+- **M3 live Testnet status:** BLOCKED — current preview did not pass startup because of `DEPTH_BRIDGE_TIMEOUT`; no preview, START, or strategy order was produced. The exact five-second bridge condition and uncertainty are in the redacted observation file above. The previous `STALE_MARKET_EVENT` cause remains unknown; freshness and timeout bounds remain unchanged.
-+- **Next:** retain M0/M1/M2 acceptance and keep Ticket 164 claimed. Diagnose the depth snapshot-to-stream bridge with redacted frame/range diagnostics, keep the current freshness/deadline limits, and make another isolated read-only strategy preview only after local STOP/recovery validation passes. Do not START until a fresh exact digest passes all readiness gates. Key rotation remains deferred by the user.
- 
- ## Progress update — 2026-12-08
- 
-@@ -145,3 +145,11 @@ This contract is the shared implementation boundary for Agents A and B. Agent B
- - STOP completion initially counted 548 unchanged unrelated account assets as if they were changes. The implementation now counts only nonzero unmanaged free/locked differences while separately reporting assets examined. The final account snapshots had zero such changes. Focused regression: 8 passed; affected application module: 47 passed, one known M3 strategy-seed fixture deselected; wider bounded pre-fix suite: 276 passed, one M3 fixture deselected.
- - One initial refresh used default BTCUSDT process settings and changed only an unadmitted preview in the default ignored Testnet database. It was never started and contains no new orders; it has been preserved. The intended ETHUSDT runs used separate databases and unchanged 25/10/25/50/55 USDT caps.
- - Credential rotation remains deferred under the user's instruction. M3's strategy-seed budget fixture and prior public-stream stale-event root cause remain open; this answer does not accept or close Ticket 108, qualify Paper, or authorize live trading.
-+
-+## M3 continuation update — 2026-12-10
-+
-+M2 remains PASS and unchanged. M3 local implementation and focused recorded-input validation continue on the existing `codex/ticket-164-binance-spot-testnet` worktree from M2 commit `ba93ca0e712b869dd84f5f02e0d23ecb942926ba`. The quote-capital mismatch is corrected, initial BUY rung/pair conflicts are guarded, placement-intent capacity is reserved at admission, and recorded tests cover fill consequences, STOP/cancel races, and restart/recovery behavior.
-+
-+The one fresh isolated strategy preview reached canonical plan construction after public market startup and authenticated read-only reconciliation, then was refused because `adjacent_cycle_economics` and `activation_eligibility` were not positive after fees, rounding allowance, and margin. It created no database or preview evidence. START, order submission, cancellation, or modification was not called. M3 is **BLOCKED**; no Testnet strategy order/fill/fee/inventory change/reservation or final strategy STOP/reconciliation was demonstrated. The earlier depth bridge timeout was not reproduced; its cause and the historical `STALE_MARKET_EVENT` cause remain unknown. Redacted evidence is [ticket-164-m3-readiness-blocker-20261210.json](../../../analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261210.json); the full continuation is in [the execution report](../../../analysis-reports/testnet/ticket-164-execution-report.md#u-m3-continuation--local-strategy-validation-and-testnet-readiness--2026-12-10).
-+
-+The selected local nine-module regression passed 298 tests; the selected canonical order-decision module passed 14 tests with the unrelated pre-decision v1 fingerprint byte-stability golden excluded. `tools/verify.py` selected `fast`: version contract passed; architecture check retained the dependency cycle already recorded at the M2 baseline. The complete baseline gate was not run. Ticket 164 remains claimed and M3 remains unaccepted. Do not repeat an unchanged session or alter strategy economics to force a placement; a future attempt requires naturally qualifying market economics or a separately authorized strategy change.
-diff --git a/.scratch/grid-trading-mvp-implementation/map.md b/.scratch/grid-trading-mvp-implementation/map.md
-index 0465c63..d592b1c 100644
---- a/.scratch/grid-trading-mvp-implementation/map.md
-+++ b/.scratch/grid-trading-mvp-implementation/map.md
-@@ -805,4 +805,4 @@ Implement 129 first; serialize overlapping app.py changes with 130. These are sc
- 
- Reserved 164 after a read-only inventory of both repositories' issue files, maps, refs and 71 linked worktrees; highest occupied or reserved number was 163. Ticket 164 starts from the explicitly authorized Ticket 108 feature revision `8f63c6aecdf29522578ea772313dffefae9b4edf`; it does not merge the inherited Paper work into `main` or accept Ticket 108.
- 
--- [Ticket 164 — Binance Spot Testnet strategy execution, accounting, and recovery](issues/164-binance-spot-testnet-strategy-execution.md) — claimed; M0/M1/M2 passed. M2 used the isolated epoch-free order-smoke path and completed one authenticated ETHUSDT fill, exact allocation accounting, explicit STOP, and complete final REST reconciliation. The Testnet credentials were retained locally under the user's explicit rotation deferral. M3 remains unrun; its strategy-seed budget fixture and historical public-stream `STALE_MARKET_EVENT` root cause remain open. Full prompt: [implementation brief](briefs/ticket-164-binance-spot-testnet-implementation-brief.md). Evidence: [execution report](../../analysis-reports/testnet/ticket-164-execution-report.md).
-+- [Ticket 164 — Binance Spot Testnet strategy execution, accounting, and recovery](issues/164-binance-spot-testnet-strategy-execution.md) — claimed; M0/M1/M2 passed, including one actual ETHUSDT M2 fill and final authenticated STOP reconciliation. M3 capital/order/fill/STOP/recovery changes and selected recorded-input validation pass locally. The 2026-12-10 fresh strategy preview reached canonical planning but refused the plan because adjacent-cycle economics were not positive after fees, rounding allowance, and margin; no preview evidence, START, or strategy order was produced. The prior five-second depth bridge timeout was not reproduced and its root cause remains unknown; the historical `STALE_MARKET_EVENT` cause is also unknown. Key rotation stays deferred under the user's instruction. Full prompt: [implementation brief](briefs/ticket-164-binance-spot-testnet-implementation-brief.md). Evidence: [execution report](../../analysis-reports/testnet/ticket-164-execution-report.md), [2026-12-09 redacted blocker](../../analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261209.json), and [2026-12-10 redacted blocker](../../analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261210.json).
-diff --git a/analysis-reports/testnet/ticket-164-execution-report.md b/analysis-reports/testnet/ticket-164-execution-report.md
-index 8d28eea..5f147d0 100644
---- a/analysis-reports/testnet/ticket-164-execution-report.md
-+++ b/analysis-reports/testnet/ticket-164-execution-report.md
-@@ -1,15 +1,16 @@
- # Ticket 164 — Binance Spot Testnet execution report
- 
--**Status at 2026-12-09:** M0 and M1 pass on the isolated feature worktree. M2 has an epoch-free, REST-quote-backed diagnostic seed using the shared durable authorization, reservation, outbox, execution accounting, STOP and reconciliation path. The latest review added explicit diagnostic CLI START/dispatch, restart-recovery, terminal-balance, fee and expiry-boundary coverage; focused results are recorded below. M2 is not passed until a fresh read-only preview and one reconciled external order lifecycle complete. The user has explicitly deferred rotation of the Testnet credentials previously pasted in chat for this bounded Testnet task, so rotation is not the current blocker; values remain confined to the ignored local file. The prior `STALE_MARKET_EVENT` remains a stream-dependent M3 incident with root cause unknown; it is not a demonstrated blocker for the REST-based M2 path. M3 remains unrun.
-+**Status at 2026-12-10:** M0, M1, and M2 are PASS. M2 completed one actual, bounded ETHUSDT Spot Testnet order lifecycle with exact execution accounting, STOP, and authenticated REST reconciliation; see Section S. M3 is **BLOCKED** at canonical plan economics. The latest isolated strategy startup passed public market-data bridging and authenticated read-only reconciliation, then refused the canonical plan because adjacent-cycle economics were not positive after fees, rounding allowance, and margin. It created no database or preview evidence; START, placement, and cancellation were not called. The previous `DEPTH_BRIDGE_TIMEOUT` remains a historical incident with unconfirmed root cause; bounded redacted frame/range diagnostics are now available if it recurs. The earlier `STALE_MARKET_EVENT` root cause also remains unknown. Focused local work is not exchange execution evidence. Testnet credential rotation remains deferred under the user's instruction; secret values remain confined to the ignored local file.
- 
- ## A. Executive outcome
- 
--Ticket 164 has a dedicated feature branch/worktree from the authorized source revision. M0 and M1 are PASS. The current M2 diagnostic path is locally implemented and validated through the application preview entry point plus recorded runtime/control lifecycle tests, but no external M2 lifecycle has occurred. The Dec 8 plan expired; no current digest exists. The user has deferred credential rotation and explicitly authorized this bounded Testnet task using the ignored local credentials. Clock compensation remains isolated to Testnet and keeps the existing 500 ms placement gate. The user made up to 250 USDT available, while the run remains limited to a 25 USDT initial quote allocation, 10 USDT grid principal, 25 USDT per order, 50 USDT cumulative submitted notional and 55 USDT managed capital including fee headroom. Allocation is explicit and is not inferred from account balances.
-+Ticket 164 has a dedicated feature branch/worktree from the authorized source revision. M0, M1, and M2 are PASS. Section S records the M2 order, fill, accounting, STOP, and final REST reconciliation. M3 remains separate from the diagnostic smoke and is **BLOCKED** because the latest read-only attempt refused the canonical plan on adjacent-cycle economics. Local M3 startup, order, fill-consequence, STOP, restart, and recovery paths have focused recorded-input coverage, but no M3 preview, START, strategy order, fill, fee, or reservation was produced on Binance. The M3 quote allocation remains 25 USDT, with 6.50 USDT grid principal, 25 USDT per order, four open orders, eight placement intents, 100 USDT managed capital, and 5 USDT fee headroom. These limits were not changed to force a plan. The user's availability of up to 250 USDT does not raise them. Clock compensation remains isolated to Testnet and retains the existing 500 ms placement gate.
- 
- ## B. Source and environment provenance
- 
- - Base revision: `8f63c6aecdf29522578ea772313dffefae9b4edf` (`codex/ticket-108-local-paper-main`).
- - Feature branch: `codex/ticket-164-binance-spot-testnet`.
-+- M3 continuation base: `ba93ca0e712b869dd84f5f02e0d23ecb942926ba` (completed and committed M2).
- - Implementation worktree: `C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester`.
- - Original Ticket 108 worktree was inspected at the same revision and remains unchanged. It contains only the pre-existing untracked `tools/ticket108_consumer_probe.py` and `analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-ef521a2949938876.json`; both remain preserved there.
- - Main checkout has unrelated user changes and was not edited. The 38 inherited Paper commits were not merged into main.
-@@ -44,12 +45,13 @@ The main checkout's unrelated user changes remain untouched. `.env.testnet.local
- | `gridlab/src/gridlab/runtime/testnet.py`, `testnet_rules.py`, `testnet_signing.py`, `testnet_transport.py`, `testnet_private_api.py`, `testnet_user_stream.py`, `testnet_reconciliation.py` | Credential redaction, venue evidence, REST reads, signed private stream, execution/order decoding, overlap and ambiguity resolution | Testnet endpoint restriction and typed authenticated facts | `test_ticket164_testnet_transport.py`, `test_ticket27_testnet_adapter.py` |
- | `gridlab/src/gridlab/runtime/clock_ports.py`, `testnet_clock.py` | Replaceable clock ports and Testnet clock calibration | Apply offset through one clock instance; preserve independent calibration-quality and 500 ms placement gates | `test_ticket164_testnet_clock.py`, application tests |
- | `gridlab/src/gridlab/runtime/binance_public.py` | Bounded public-market startup queue/incident diagnostics for M3 strategy path | Preserve bounded event handling without carrying strategy WebSocket requirements into M2 | application and Ticket 108 public-feed tests |
-+| `gridlab/src/gridlab/canonical/order_decisions.py` | Initial canonical order rung-conflict and paired-rung checks | Keep selected BUY-only initial orders from occupying one another's paired rungs | `test_ticket117_order_decisions.py`, Ticket 164 runtime tests |
- | `gridlab/src/gridlab/accounting/allocation.py`, `gridlab/src/gridlab/runtime/paper_fill_economics.py` | Shared reservation settlement invariants and fee semantics | Support exact Testnet partial-fill accounting while retaining Paper regression coverage | Ticket 164 runtime and Ticket 108 accounting/Paper tests |
- | `gridlab/tests/test_ticket164_testnet_application.py`, `test_ticket164_testnet_runtime.py`, `test_ticket164_testnet_transport.py`, `test_ticket164_testnet_clock.py` | Recorded REST, controlled clocks, CLI START/reopen/ambiguous dispatch, accounting, expiry and recovery | Deterministic M2 behavior evidence | All four Ticket 164 modules |
- | `gridlab/tests/test_ticket27_testnet_adapter.py`, `test_ticket108_binance_public.py`, `test_ticket108_paper_reservations.py`, `test_ticket108_reserved_fill_settlement.py` | Existing adapter, public-feed and Paper/accounting regression contracts | Verify reused adapter and Paper paths remain compatible | Listed Ticket 27/Ticket 108 modules |
- | `docs/operations/binance-spot-testnet.md`, `docs/architecture/06-runtime-view.md` | Runbook and runtime architecture | Document component boundary, modes, credential policy, limits, safety semantics and replacement | `git diff --check` |
- | `.scratch/grid-trading-mvp-implementation/issues/164-binance-spot-testnet-strategy-execution.md`, `map.md`, `briefs/ticket-164-binance-spot-testnet-implementation-brief.md` | Ticket status/evidence, map, preserved implementation brief | Maintain issue-tracker and handoff state | Manual source review |
--| `analysis-reports/testnet/ticket-164-execution-report.md`, `ticket-164-readiness-incident-20261209.json`, `.gitignore` | Consolidated evidence, prior redacted incident, secret/database ignores | Preserve provenance and prevent local credentials/state from entering Git | Report review; `git diff --check` |
-+| `analysis-reports/testnet/ticket-164-execution-report.md`, `ticket-164-readiness-incident-20261209.json`, `ticket-164-m3-readiness-blocker-20261209.json`, `ticket-164-m3-readiness-blocker-20261210.json`, `.gitignore` | Consolidated evidence, chronological redacted incidents, secret/database ignores | Preserve provenance and prevent local credentials/state from entering Git | Report review; `git diff --check` |
- 
- ## D. Requirements and definitions of done
- 
-@@ -58,12 +60,12 @@ The main checkout's unrelated user changes remain untouched. `.env.testnet.local
- | R1–R12 | Runtime, Testnet transport, and launcher | Focused runtime, application, transport, adapter, and shared-accounting tests; see Section G | Implemented locally | Actual venue behavior remains unverified until M2/M3 |
- | M0 | Ticket 164 worktree/import/test selection and published event contract | Import assertion; Ticket 27 modules: 62 passed; contract in Ticket 164 | PASS | M0 is source/setup evidence only, not exchange evidence |
- | M1 | `contracts.py`, `isolated.py`, Testnet transport/application and tests | Recorded transport lifecycle, runtime/application suites, controller review | PASS | Evidence is deterministic/local; it does not prove venue connectivity |
--| M2 | `build_testnet_diagnostic_runtime_seed`, `main(plan-preview/start)`, `TestnetApplicationControl`, diagnostic runtime plan/dispatch/STOP/reconciliation | Recorded REST response application-entry tests plus runtime/control preview → START → dispatch → fill/cancel race → restart recovery → final REST reconciliation; see Section Q | Implemented and focused-local-tested; external milestone not passed | Run final focused validation, obtain one fresh read-only preview and complete one bounded application-submitted order lifecycle; credential rotation is deferred by user instruction |
--| M3 | Pending | None | Not run | No actual bounded strategy session |
-+| M2 | `build_testnet_diagnostic_runtime_seed`, `main(plan-preview/start)`, `TestnetApplicationControl`, diagnostic runtime plan/dispatch/STOP/reconciliation | Actual Testnet lifecycle and final REST reconciliation in Section S; recorded application/runtime lifecycle coverage in Section R | PASS | Integration evidence only; not strategy qualification or production authority |
-+| M3 | Canonical strategy seed/admission, durable fill consequence, STOP cancellation, and continuation/recovery paths | Focused local regression in Sections T/U; latest isolated read-only attempt reached canonical plan construction and was refused on adjacent-cycle economics | Local implementation; external readiness **BLOCKED** | No M3 preview evidence, START, or Testnet strategy order; prior depth-timeout and stale-event causes remain unknown |
- 
- ## E. Important design decisions and assumptions
- 
--Current verification checkpoint: M1 and the local M2 diagnostic lifecycle are implemented and covered by deterministic recorded inputs. The previous read-only preview evidence in Sections K–P is historical; its digest expired, and it cannot authorize another plan or order. No current preview or order lifecycle exists.
-+Current verification checkpoint: M0/M1/M2 are complete. The Dec 8 preview in Sections K–P remains expired historical evidence and cannot authorize another plan or order. Section S records the separate actual M2 lifecycle. M3's explicit allocation, durable strategy-fill consequence, per-placement authenticated overlap, and recovery/STOP paths have local recorded-input coverage. On 2026-12-10, the isolated M3 startup reached canonical plan construction but the plan failed the existing adjacent-cycle economics rule; no preview was saved and no START or strategy order exists. The earlier depth bridge timeout was not reproduced, and its root cause remains unknown. Section U records the current outcome and evidence limits.
- 
- The normalized contract is published in Ticket 164 and implemented in `contracts.py`, `testnet.py`, and related runtime modules. It separates `TestnetOrderUpdate`, `TestnetExecution`, and `TestnetAccountState`. Trade identity is `content_identity("binance-testnet-trade/v1", {environment, account_scope_id, generation_id, symbol, trade_id})`, excluding receipt time/channel; conflicting economic facts raise a typed conflict. Cumulative quantities detect gaps but never create fills. ExactDecimal amounts, original commission asset, explicit source provenance, durable intent-registry binding, and versioned ingress serialization remain the accounting/recovery boundary.
- 
-@@ -101,9 +103,9 @@ The baseline findings above were source-confirmed at `8f63c6a`; the current impl
- - **Latest independent M2 application/runtime/transport regression:** `python -m pytest gridlab/tests/test_ticket164_testnet_application.py gridlab/tests/test_ticket164_testnet_runtime.py gridlab/tests/test_ticket164_testnet_transport.py -k 'not test_testnet_seed_factory_binds_only_current_testnet_inputs' -o addopts= -q -p no:cacheprovider --tb=short` — **76 passed, 1 deselected**. The excluded strategy-only fixture is recorded as an M3 blocker in Section Q. The M2 application-entry test uses timestamped recorded REST responses and a controlled clock report; it makes no network call.
- - Full baseline/release verification was not requested and was not run.
- 
--## H. Actual Testnet execution evidence
-+## H. Pre-M2 Testnet checkpoint — historical
- 
--Read-only authenticated Testnet preview requests completed historically on Dec 8 for ETHUSDT. That preview expired before the user's Dec 9 authorization and cannot be reused. Later strategy-mode attempts encountered clock skew (before the isolated clock was added), public-stream DNS, stale queued depth frames, and safety-accounting freshness mismatches. The observed `STALE_MARKET_EVENT` belongs to the stream-dependent strategy startup path; its exact triggering frame/cause remains unknown. No fresh preview was saved. No START or order endpoint was called, and there is no exchange order ID, fill, commission, cancellation, or post-order reconciliation. No external request has yet been made after implementing the independent M2 path; credential rotation is explicitly deferred by the user's latest instruction and is not a prerequisite for the bounded Testnet preview.
-+At this historical checkpoint, read-only authenticated Testnet previews had completed on Dec 8 for ETHUSDT, then expired before the user's Dec 9 authorization. Later strategy-mode attempts encountered clock skew (before the isolated clock was added), public-stream DNS, stale queued depth frames, and safety-accounting freshness mismatches. The observed `STALE_MARKET_EVENT` belongs to the stream-dependent strategy startup path; its exact triggering frame/cause remains unknown. No START or order endpoint had been called at the time of this checkpoint. Section S records the later actual M2 lifecycle; M3 remains a separate strategy sequence. Credential rotation is deferred under the user's instruction.
- 
- ## I. Controller review and orchestration
- 
-@@ -117,7 +119,7 @@ Read-only authenticated Testnet preview requests completed historically on Dec 8
- 
- ## J. Reproduction and remaining work
- 
--The local runbook is [binance-spot-testnet.md](../../docs/operations/binance-spot-testnet.md). The historical Dec 8 ETHUSDT digest expired at `2026-12-08T21:52:59.986263Z` and is not actionable. The old strategy database cannot be converted into a diagnostic run; use the fresh, unique diagnostic database selected for this M2 attempt. Credential rotation is deferred under the user's current instruction. Current next steps are one fresh read-only M2 preview, exact-term/digest/expiry/environment/account review, and then one bounded lifecycle only if the preview passes. The historical public-stream incident remains M3 with unknown root cause and is not a basis for weakening generation or freshness checks.
-+The local runbook is [binance-spot-testnet.md](../../docs/operations/binance-spot-testnet.md). The historical Dec 8 ETHUSDT digest expired and did not authorize the M2 lifecycle in Section S. M2 is complete and its isolated database/evidence remain preserved. The latest M3 startup passed the depth bridge and authenticated read-only reconciliation but refused the plan on adjacent-cycle economics, so it did not save a digest. Do not retry an unchanged session or widen strategy terms to force a plan. A future M3 preview is justified only after market conditions naturally satisfy the unchanged canonical economics or a separately authorized strategy change is made; review exact terms and all readiness evidence before any explicit START. If a depth bridge timeout recurs, preserve the bounded diagnostics described in the runbook. The prior `STALE_MARKET_EVENT` incident remains unexplained; neither failure justifies weakening generation or freshness checks.
- 
- ## K. Read-only preview checkpoint — 2026-12-08
- 
-@@ -199,3 +201,34 @@ The local runbook is [binance-spot-testnet.md](../../docs/operations/binance-spo
- - **Fail-closed attempts and local-state note:** an earlier intended database was more than its 300-second readiness deadline old; START refused, latched STOP, and its durable journal shows zero placement intents, outbox dispatches, and order bindings. A second fresh run also refused at the saved-order eligibility check before dispatch and STOP-latched with zero placement counters/bindings. Separately, one refresh process omitted process-level symbol/database overrides and selected the default BTCUSDT `.studio/testnet/spot-runtime.sqlite3`; it wrote only an unadmitted local preview. That database is preserved, still has zero order bindings/outbox/authorized intents/operator commands, and was not used for START. The successful ETHUSDT run uses its own database; no local state was reset or deleted.
- - **Reproduction artifacts:** the final run database and redacted preview/start/final-STOP JSON are ignored under `.studio/testnet/`; `.env.testnet.local` remains ignored and no credential value is in the report, commit, or patch. The implementation patch is `analysis-reports/testnet/ticket-164-implementation.patch`, generated against `8f63c6aecdf29522578ea772313dffefae9b4edf`.
- - **Remaining scope:** M3 strategy execution remains unrun and separate. The M3 seed-budget fixture failure and historical strategy public-stream stale-event root cause remain open. Testnet-key rotation remains deferred under the user's instruction. M2 does not grant live-trading authority or profitability evidence.
-+
-+## T. M3 implementation, local verification, and blocked readiness — 2026-12-09
-+
-+- **Source baseline:** M3 continues from completed M2 commit `ba93ca0e712b869dd84f5f02e0d23ecb942926ba` on branch `codex/ticket-164-binance-spot-testnet` in the existing isolated worktree. M0/M1/M2 remain PASS. No main-branch change was made.
-+- **Capital-planning diagnosis (R1):** `build_testnet_runtime_seed` derived `StrategyConfiguration.maximum_quote_capital` from the remaining 100 USDT managed-capacity ceiling after principal, fee headroom, initial base valuation, and third-asset reserves. That could exceed the actual explicit quote allocation. It now sets the canonical quote envelope to the configured quote allocation alone; base holdings and third-asset fee reserves remain separately valued in the managed-capital check. With the recorded 25 USDT allocation, 6.50 USDT grid principal, and 5 USDT fee headroom, the strategy stays inside the unchanged four-order/eight-intent/25-USDT-per-order/100-USDT managed-capital limits. A 15 USDT allocation still refuses the canonical plan. The previously deselected seed-factory test now passes.
-+- **Order dispatch and authenticated account facts:** the Testnet application now admits and processes the adapter's typed dispatch observation instead of dropping the returned ingress item. After each placement acknowledgement it reads authenticated open orders, trade overlap, and a full account snapshot, and validates the snapshot against the durable allocation/reservation journal before another placement is dispatched. The account-divergence gate remains fail-closed. The recorded START test models the venue's free-to-locked balance change and verifies reconciliation occurs between initial canonical intents.
-+- **Fill consequences and restart:** terminal registry-bound strategy fills produce durable `ADMITTED`, `DEFERRED`, `REFUSED`, or `NOT_ELIGIBLE` consequence records. Blocked dispositions require a durable reason. A recovered REST fill can remain deferred until current safety evidence is available. Review found restart had been resolving the deferred consequence before renewing same-plan authorization; restart now validates and persists continuation authorization first, then re-evaluates the saved consequence. The restart regression asserts `continue` precedes `resolve`, while preserving the original active time, intent count, and plan identity.
-+- **STOP and cancellation/fill race coverage (R8; complements R5):** the combined SQLite runtime regression `test_ticket164_strategy_stop_cancel_race_reconciles_late_paired_sell_fill` opens multiple canonical BUYs, fills one BUY and creates/dispatches its paired SELL, applies STOP, cancels only the remaining registry-bound BUY and SELL orders, admits a partial SELL trade after terminal CANCELED, reconciles the later cumulative order state and full account snapshot, and asserts retained base inventory, exact USDT proceeds/fee, deduplicated trade posting, terminal reservation release, zero open/unresolved orders, ready recovery/account state, a latched STOP, and no new dispatch. It then resolves the late partial SELL consequence as refused and proves no new canonical placement intent was admitted after STOP. Its recorded account snapshot is injected directly at the runtime seam, and its 50 USDT fixture exceeds the current 25 USDT M3 quote allocation; it demonstrates runtime mechanics, not the current allocation under a real REST response.
-+- **STOP during an in-flight placement:** `test_stop_during_placement_dispatch_cancels_the_late_acknowledgement` simulates the initial STOP scan observing a `DISPATCHING` order with no venue binding, then an accepted acknowledgement. The application reconciles the acknowledged order, rescans and queues its registry-bound cancel, and drains in cancel-only mode. This is an application-orchestration test with a fake runtime and mocked REST overlap; it is not exchange evidence.
-+- **Public market startup:** the local market-startup tests use controlled clocks and recorded inputs. The historical `STALE_MARKET_EVENT` root cause remains unknown. The latest fresh isolated M3 preview attempt failed with `DEPTH_BRIDGE_TIMEOUT`: after the REST depth snapshot, the connector did not observe a valid WebSocket update range bridging `lastUpdateId+1` before the existing 5.0-second deadline. Frame counts and observed update ranges were not captured, so this is the exact failed condition, not a confirmed upstream cause. No deadline or freshness policy was extended.
-+- **Focused recorded-input checks:** final counts and the selected regression below include the application STOP-during-dispatch test, the corrected seed-factory and same-plan restart-order cases, the combined SQLite STOP/fill regression, and three controlled public-market tests. No claim is made from these tests about Binance execution.
-+- **Final selected local regression:** `$env:PYTHONPATH='C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester\gridlab\src'; & 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' -m pytest gridlab/tests/test_ticket164_testnet_application.py gridlab/tests/test_ticket164_testnet_runtime.py gridlab/tests/test_ticket164_testnet_public_market.py gridlab/tests/test_ticket164_testnet_transport.py gridlab/tests/test_ticket164_testnet_clock.py gridlab/tests/test_ticket27_testnet_adapter.py gridlab/tests/test_ticket108_paper_reservations.py gridlab/tests/test_ticket108_reserved_fill_settlement.py gridlab/tests/test_ticket108_binance_public.py -q -p no:cacheprovider --tb=short` — **296 tests collected; execution reached 100% and exited 0**, with no deselections. A companion collect-only run confirmed the count. The worktree `gridlab/src` was on `PYTHONPATH`; Python 3.12.10 came from the existing environment. This is recorded-input/unit evidence, not exchange connectivity.
-+- **Situation-aware verifier:** `python tools/verify.py` selected profile `fast`; `tools/version_contract.py` passed. `tools/check_architecture.py` failed on the dependency cycle `contracts -> isolated -> online_decisions -> paper -> paper_acceptance -> paper_adaptation -> paper_clock_venue -> paper_current_safety -> paper_economics -> paper_fill_economics -> paper_snapshot_codec -> paper_store -> paper_strategy_freshness -> paper_transaction -> testnet -> testnet_private_api -> testnet_rules -> testnet_signing`. The same cycle was recorded at the M2 baseline before this M3 continuation; no broad architectural refactor or baseline change was made. `verify_baseline.py` was not run because a complete/release gate was not requested.
-+- **Independent work and review:** the capital-planning audit diagnosed the quote-envelope mismatch, identified the restart authorization ordering issue, and confirmed its correction. Its follow-up found the in-flight placement-ack STOP race; the application now rescans and drains cancel-only, and that reviewer confirmed the fix closes the reported case with no remaining blocker. The fill/recovery audit added the combined SQLite STOP/fill regression; its review noted that the test injects the final account snapshot at the runtime seam and uses a 50 USDT mechanics fixture, above the current M3 quote allocation. The test now labels R8 separately from R5, resolves the late consequence after STOP, and asserts that no additional canonical placement intent is created. The market-startup audit added controlled public-market tests and confirmed the M0/M1/M2 versus M3 readiness claims are consistent. These are local runtime/orchestration reviews, not independent venue evidence.
-+- **Read-only Testnet readiness:** local `status` against the fresh isolated path returned `NOT_INITIALIZED` with no credential resolution or network access. The first strategy preview attempt recorded only `canonical_plan_refused`; its wrapper did not preserve the exact reason. A second attempt on `.studio/testnet/m3-strategy-20261209b.sqlite3` failed before database or preview creation with the depth bridge timeout above. The redacted observation is [ticket-164-m3-readiness-blocker-20261209.json](ticket-164-m3-readiness-blocker-20261209.json). Neither attempt confirmed START or called an order endpoint; no strategy order, fill, fee, inventory change, or reservation was produced. No live M3 run will proceed from this failed readiness state.
-+- **Next action and acceptance:** M3 is **BLOCKED** at external readiness. Capture redacted depth frame counts and update ranges at the existing bridge boundary, diagnose the failed bridge without widening its limits, retain the passing local STOP/recovery regressions, then attempt one new isolated read-only preview. START remains contingent on a new current digest passing all readiness gates. M3's live strategy order, venue fill, and authenticated final reconciliation remain not demonstrated; M2's Section S is unchanged historical evidence.
-+
-+## U. M3 continuation — local strategy validation and Testnet readiness — 2026-12-10
-+
-+- **Source and branch:** M3 continues from M2 completion commit `ba93ca0e712b869dd84f5f02e0d23ecb942926ba` in the existing worktree `C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester` on `codex/ticket-164-binance-spot-testnet`. The implementation checkpoint at the start of this continuation was `08d45511a07a1793764e248c16af1a8dc801e703`; implementation and evidence were committed as `aeaafcf9d9c687b02efee188293862408868a169`. The review-ownership/report addendum is a direct follow-up on the same feature branch. No main checkout or main branch change was made. The final handoff revision is the branch tip reported with this report.
-+- **Capital planning (R1):** the prior correction makes `StrategyConfiguration.maximum_quote_capital` equal the explicit quote allocation, not unused room beneath the managed-capital ceiling. Base holdings and configured third-asset reserves remain separately valued in managed capital. The valid 25 USDT allocation / 6.50 USDT grid principal plan fixture passes, while a 15 USDT allocation remains refused. Per-order, open-order, intent, managed-capital, and fee-headroom limits did not change.
-+- **Canonical orders and admission:** the M3 BUY-only initial plan now skips a later order if its source rung is reserved as an earlier order's paired rung, and refuses conflicts with existing managed order/pair occupancy. This avoids starting two BUYs whose rungs contend with their paired SELL consequences. A canonical regression demonstrates the previous conflict and the one safe selected intent. Placement-intent capacity, including initial intents and follow-on consequences, is reserved durably at admission so an over-budget command cannot be admitted and only rejected later at dispatch. The saved preview binds the resulting exact intent set.
-+- **Strategy runtime, fill, STOP, and restart:** M3 stays on the shared canonical order decision, Testnet adapter, durable outbox, authenticated execution ingress, accounting/reservations, operator controls, and reconciliation. The local recorded-input suite covers first-order authorization and account reconciliation between placements; exact trade/commission posting; terminal fill consequences and deferred recovery; preservation of active-time and intent budgets; registry-bound STOP cancellation; and late fill/cancel reconciliation with retained base holdings and no post-STOP exposure. The combined STOP/cancel-race runtime fixture injects its final account snapshot at a runtime seam and uses a 50 USDT mechanics fixture, above the configured 25 USDT M3 quote allocation. These are local runtime/orchestration tests and do not establish Testnet execution. No new separate M3 engine was added.
-+- **Canonical order review scope:** the independent canonical-order/spec review confirmed the new guard covers Ticket 164's BUY-only initial policy. Mixed-side callers can still select intents with a shared paired target; their follow-ons remain subject to fill-time occupancy checks. The M3 strategy path starts BUY-only, and its regression asserts unique paired target rungs. This limited mixed-role caveat is recorded rather than generalized as a guarantee for other callers.
-+- **Market startup (R2):** the historical 2026-12-09 `DEPTH_BRIDGE_TIMEOUT` root cause remains unknown; its original attempt did not retain frame counts/ranges. The public connector now attaches bounded redacted diagnostics at that timeout: snapshot and expected next update IDs, capped sampled update ranges, buffered/valid/malformed/deferred counts, configured stream, and deadline. It does not extend the five-second bridge or other freshness limits and does not include raw frames or secrets. The 2026-12-10 attempt passed the depth bridge, observed current-generation BBO after the closed-Kline warmup, and reached canonical plan construction. The earlier `STALE_MARKET_EVENT` root cause remains unknown.
-+- **Read-only Testnet attempt:** preflight `status` against the fresh isolated path returned `NOT_INITIALIZED` without network access or credential resolution. A single strategy `plan-preview` attempt then collected public market startup, authenticated user-stream subscription, an empty open-order snapshot, account state, trade overlap, and current venue rules. Canonical plan construction refused with `adjacent_cycle_economics=adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin` and `activation_eligibility=adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin`. No database or preview evidence was created. START, placement, cancellation, and order modification were not called. The read-only authenticated order/account/trade queries are recorded as such; they are not described as an absence of all order queries. Exact redacted evidence: [ticket-164-m3-readiness-blocker-20261210.json](ticket-164-m3-readiness-blocker-20261210.json). No M3 strategy order, fill, fee, inventory change, or reservation was produced. No live M3 open order or unresolved M3 obligation was created.
-+- **Local verification:** the selected nine-module M3/M2/Testnet/Paper command completed successfully with **298 tests passed**: `gridlab/tests/test_ticket164_testnet_application.py`, `test_ticket164_testnet_runtime.py`, `test_ticket164_testnet_public_market.py`, `test_ticket164_testnet_transport.py`, `test_ticket164_testnet_clock.py`, `test_ticket27_testnet_adapter.py`, `test_ticket108_paper_reservations.py`, `test_ticket108_reserved_fill_settlement.py`, and `test_ticket108_binance_public.py`. The selected canonical order-decision module run excluding `test_v1_order_decision_identity_remains_byte_stable` passed **14 tests**. That excluded byte-stability test fails at its pre-decision input-fingerprint assertion (`sha256:80f193…` expected, `sha256:898763…` actual); this continuation did not establish the baseline cause, and it is not counted as a pass. Final focused reruns also passed: `python -m pytest gridlab/tests/test_ticket164_testnet_runtime.py -k test_ticket164_strategy_stop_cancel_race_reconciles_late_paired_sell_fill -q -p no:cacheprovider --tb=short` — **1 passed**; `python -m pytest gridlab/tests/test_ticket117_order_decisions.py -k 'test_initial_buy_plan_skips_rung_reserved_by_prior_buy_pair and not v1_order_decision_identity_remains_byte_stable' -q -p no:cacheprovider --tb=short` — **1 passed**. JSON validation passed. `git diff --check` was clean on implementation, tests, and docs. The whole staged check also reports trailing whitespace embedded in the generated patch artifact, matching the existing cumulative patch convention that preserves source whitespace; Git separately emitted existing line-ending normalization warnings.
-+- **Situation-aware verifier:** `python tools/verify.py` selected `fast`; `tools/version_contract.py` passed and `tools/check_architecture.py` failed on the dependency cycle listed in Section T. That cycle was already present at the M2 baseline. The failure is preserved without a broad refactor or baseline change. The complete `verify_baseline.py` gate was not requested or run.
-+- **Independent review and ownership:** `r8_test_order_diagnosis` identified the initial BUY/pair rung conflict and confirmed the regression at the canonical seam. `capital_planning_diagnosis` diagnosed the quote-envelope mismatch, identified restart authorization ordering and the in-flight placement-ack STOP race, and reviewed the corresponding fixes. `market_startup_diagnosis` traced the R2 startup boundary and added controlled local public-market coverage; the external historical timeout cause remains unknown. `fill_stop_recovery_audit` added the combined SQLite STOP/fill-race regression and reviewed its limits (runtime-seam account snapshot and 50 USDT mechanics fixture). `ticket164_spec_review` checked preview binding and the M3 BUY-only scope, and recorded the mixed-side shared-paired-target caveat. `ticket164_standards_review` found no hard standards breach and noted only maintainability concerns. These independent reviews support the local fixes described above; none is external venue evidence.
-+- **Status and next action:** M0, M1, and M2 remain PASS. M3 local implementation and focused regressions are complete for this bounded continuation, but M3 acceptance is **BLOCKED** under the brief's economic gate because the latest canonical plan was refused. Do not retry an unchanged session or widen strategy terms to force a placement. One future isolated read-only preview is justified only after market conditions naturally satisfy current economics, or after a separately authorized strategy change. M3 live order submission, exchange identity, fill/follow-on behavior, controlled Testnet restart, explicit Testnet STOP, and final authenticated M3 reconciliation remain not demonstrated. M2 Section S remains unchanged.
-+- **Focused M3 patch:** the final branch diff against the M2 completion commit is preserved at [ticket-164-m3-implementation.patch](ticket-164-m3-implementation.patch). The cumulative Ticket 164 patch against `8f63c6aecdf29522578ea772313dffefae9b4edf` remains available as [ticket-164-implementation.patch](ticket-164-implementation.patch).
-diff --git a/analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261209.json b/analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261209.json
-new file mode 100644
-index 0000000..ef91bf0
---- /dev/null
-+++ b/analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261209.json
-@@ -0,0 +1,50 @@
-+{
-+  "schema_version": "ticket-164-m3-readiness-blocker/v1",
-+  "observed_date": "2026-12-09",
-+  "milestone": "M3",
-+  "status": "BLOCKED",
-+  "mode": "strategy",
-+  "configured_bounds": {
-+    "readiness_deadline_seconds": 300,
-+    "active_duration_seconds": 300,
-+    "max_open_managed_orders": 4,
-+    "max_new_placement_intents": 8,
-+    "max_order_quote_notional_usdt": 25,
-+    "max_managed_capital_usdt": 100,
-+    "fee_headroom_usdt": 5,
-+    "initial_quote_allocation_usdt": 25,
-+    "grid_quote_principal_usdt": 6.5,
-+    "initial_base_allocation": "0",
-+    "third_asset_fee_reserves": []
-+  },
-+  "attempts": [
-+    {
-+      "database_path": ".studio/testnet/m3-strategy-20261209.sqlite3",
-+      "result": "canonical_plan_refused",
-+      "detail_capture": "The wrapper retained the refusal category only; its exact reason was not preserved.",
-+      "database_created": false,
-+      "preview_evidence_created": false,
-+      "start_called": false,
-+      "order_endpoint_called": false
-+    },
-+    {
-+      "database_path": ".studio/testnet/m3-strategy-20261209b.sqlite3",
-+      "preview_evidence_path": ".studio/testnet/m3-strategy-20261209b-preview.json",
-+      "result": "DEPTH_BRIDGE_TIMEOUT",
-+      "connector": "Binance Spot Testnet public market connector",
-+      "observed_condition": "After the REST depth snapshot, no valid WebSocket depth update range bridged lastUpdateId+1 before the configured 5.0-second deadline.",
-+      "depth_timeout_seconds": 5.0,
-+      "stream_frame_counts_or_update_ranges_captured": false,
-+      "root_cause_confirmed": false,
-+      "database_created": false,
-+      "preview_evidence_created": false,
-+      "start_called": false,
-+      "order_endpoint_called": false
-+    }
-+  ],
-+  "prior_stale_market_event_root_cause": "unknown",
-+  "external_strategy_order_submitted": false,
-+  "external_strategy_fill_observed": false,
-+  "credential_or_signed_request_material_included": false,
-+  "next_action": "Diagnose and instrument the bounded depth snapshot-to-stream bridge without increasing freshness or timeout limits, then make one new isolated read-only strategy preview attempt only after local STOP and restart gates pass."
-+}
-diff --git a/analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261210.json b/analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261210.json
-new file mode 100644
-index 0000000..7fa8387
---- /dev/null
-+++ b/analysis-reports/testnet/ticket-164-m3-readiness-blocker-20261210.json
-@@ -0,0 +1,58 @@
-+{
-+  "schema_version": "ticket-164-m3-readiness-blocker/v1",
-+  "observed_date": "2026-12-10",
-+  "milestone": "M3",
-+  "status": "BLOCKED",
-+  "mode": "strategy",
-+  "configured_bounds": {
-+    "readiness_deadline_seconds": 300,
-+    "active_duration_seconds": 300,
-+    "max_open_managed_orders": 4,
-+    "max_new_placement_intents": 8,
-+    "max_order_quote_notional_usdt": 25,
-+    "max_managed_capital_usdt": 100,
-+    "fee_headroom_usdt": 5,
-+    "initial_quote_allocation_usdt": 25,
-+    "grid_quote_principal_usdt": 6.5,
-+    "initial_base_allocation": "0",
-+    "third_asset_fee_reserves": []
-+  },
-+  "preflight": {
-+    "status": "NOT_INITIALIZED",
-+    "network_access": false,
-+    "credentials_resolved": false
-+  },
-+  "attempt": {
-+    "database_path": ".studio/testnet/m3-strategy-20261210a.sqlite3",
-+    "preview_evidence_path": ".studio/testnet/m3-strategy-20261210a-preview.json",
-+    "result": "canonical_plan_refused",
-+    "refusal_reasons": [
-+      "adjacent_cycle_economics=adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin",
-+      "activation_eligibility=adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin"
-+    ],
-+    "public_market_startup": {
-+      "depth_snapshot_stream_bridge": "passed",
-+      "current_generation_bbo_observed": true,
-+      "closed_kline_warmup_count": 120,
-+      "authenticated_user_stream_subscription": "opened"
-+    },
-+    "authenticated_read_only_reconciliation": {
-+      "open_orders": "empty",
-+      "account_snapshot": "collected",
-+      "trade_overlap": "collected",
-+      "venue_rules": "discovered"
-+    },
-+    "database_created": false,
-+    "preview_evidence_created": false,
-+    "start_called": false,
-+    "read_only_order_queries_called": true,
-+    "order_submission_or_cancel_called": false
-+  },
-+  "m3_strategy_order_submitted": false,
-+  "m3_fill_or_fee_observed": false,
-+  "m3_inventory_or_reservation_change": false,
-+  "prior_depth_bridge_timeout_root_cause": "unknown; not reproduced on this attempt",
-+  "prior_stale_market_event_root_cause": "unknown",
-+  "credential_or_signed_request_material_included": false,
-+  "next_action": "Do not start this refused plan. Consider one new isolated read-only preview only after market conditions naturally satisfy the unchanged canonical economics or after a separately authorized strategy change; do not widen terms or repeat unchanged sessions to force a placement."
-+}
 diff --git a/docs/architecture/06-runtime-view.md b/docs/architecture/06-runtime-view.md
 index 6e83f73..b19ef49 100644
 --- a/docs/architecture/06-runtime-view.md
@@ -404,6 +120,675 @@ index 66eea20..bea581e 100644
  ## Testnet server-time compensation
  
  The Testnet application uses a process-local clock discipline implemented in
+diff --git a/gridlab/src/gridlab/canonical/__init__.py b/gridlab/src/gridlab/canonical/__init__.py
+index 1ebabc6..6d2ee05 100644
+--- a/gridlab/src/gridlab/canonical/__init__.py
++++ b/gridlab/src/gridlab/canonical/__init__.py
+@@ -55,12 +55,16 @@ from gridlab.canonical.epoch_transition import (
+     evaluate_epoch_transition,
+ )
+ from gridlab.canonical.initial_epoch import (
++    AdjacentCycleEconomicDiagnostic,
+     ActivationGate,
+     ActivationGateOutcome,
+     ActivationLifecycle,
+     BootstrapEvidence,
++    InitialEpochEconomicDiagnostic,
++    InitialEpochRungDiagnostic,
+     InitialEpochActivation,
+     derive_initial_epoch,
++    derive_initial_epoch_with_economic_diagnostic,
+ )
+ from gridlab.canonical.operator_controls import (
+     GateOutcome,
+diff --git a/gridlab/src/gridlab/canonical/initial_epoch.py b/gridlab/src/gridlab/canonical/initial_epoch.py
+index 454f771..62e9174 100644
+--- a/gridlab/src/gridlab/canonical/initial_epoch.py
++++ b/gridlab/src/gridlab/canonical/initial_epoch.py
+@@ -1,5 +1,6 @@
+ from __future__ import annotations
+ 
++from collections.abc import Callable
+ from dataclasses import dataclass
+ from datetime import timedelta
+ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
+@@ -198,6 +199,111 @@ class AdjacentCycleEconomics:
+             raise ValueError("adjacent-cycle economics reason is required")
+ 
+ 
++@dataclass(frozen=True, slots=True)
++class AdjacentCycleEconomicDiagnostic:
++    buy_rung_index: int
++    sell_rung_index: int
++    intended_buy_price: ExactDecimal
++    quantized_buy_price: ExactDecimal
++    intended_sell_price: ExactDecimal
++    quantized_sell_price: ExactDecimal
++    buy_quantity_before_rounding: ExactDecimal
++    buy_quantity: ExactDecimal
++    buy_quantity_rounding_residual: ExactDecimal
++    sell_quantity_before_rounding: ExactDecimal
++    net_sell_quantity: ExactDecimal
++    sell_quantity_rounding_residual: ExactDecimal
++    minimum_quantity: ExactDecimal
++    minimum_quantity_met: bool
++    gross_buy_cost: ExactDecimal
++    assumed_buy_fee_quote: ExactDecimal
++    buy_cost_after_assumed_fee: ExactDecimal
++    gross_sell_proceeds: ExactDecimal
++    assumed_sell_fee_quote: ExactDecimal
++    sell_proceeds_after_assumed_fee: ExactDecimal
++    buy_notional: ExactDecimal
++    paired_sell_notional: ExactDecimal
++    buy_minimum_notional_met: bool
++    paired_sell_minimum_notional_met: bool
++    maker_fee_rate: ExactDecimal
++    tick_size: ExactDecimal
++    step_size: ExactDecimal
++    minimum_notional: ExactDecimal
++    execution_rounding_allowance: ExactDecimal
++    required_safety_margin: ExactDecimal
++    net_cycle_margin: ExactDecimal
++    required_minimum_margin: ExactDecimal
++    required_inequality: str
++    shortfall: ExactDecimal
++    economic_status: str
++
++
++@dataclass(frozen=True, slots=True)
++class InitialEpochRungDiagnostic:
++    rung: QuantizedRung
++    intended_price: ExactDecimal
++    principal_per_rung: ExactDecimal
++    quantity_before_rounding: ExactDecimal | None
++    quantized_quantity: ExactDecimal | None
++    quantity_rounding_residual: ExactDecimal | None
++    notional: ExactDecimal | None
++    evaluation_status: str
++    rejection_reason: str | None
++
++
++@dataclass(frozen=True, slots=True)
++class InitialEpochEconomicDiagnostic:
++    schema_version: str
++    symbol: str
++    observation_id: str
++    market_source_system: str
++    market_source_stream: str
++    reference_price: ExactDecimal
++    observation_time: DomainTime
++    decision_time: DomainTime
++    activation_price: ExactDecimal
++    grid_lower: ExactDecimal
++    grid_upper: ExactDecimal
++    grid_width: ExactDecimal
++    spacing: Spacing
++    rung_count: int
++    rung_evaluations: tuple[InitialEpochRungDiagnostic, ...]
++    evaluation_reasons: tuple[str, ...]
++    initial_order_roles: tuple[str, ...]
++    initial_order_count: int
++    initial_buy_order_count: int
++    planned_buy_rung_count: int
++    planned_sell_rung_count: int
++    principal_per_rung: ExactDecimal
++    initial_buy_principal: ExactDecimal
++    buy_principal_commitment: ExactDecimal
++    bootstrap_quote_commitment: ExactDecimal
++    existing_quote_commitment: ExactDecimal
++    total_quote_reservation: ExactDecimal
++    fee_reserve: ExactDecimal
++    quote_envelope: ExactDecimal
++    quote_reservation_complete: bool
++    quote_envelope_passes: bool | None
++    venue_rules_id: str
++    venue_environment: str
++    venue_source_system: str
++    venue_source_stream: str
++    venue_rules_observed_at: DomainTime
++    tick_size: ExactDecimal
++    step_size: ExactDecimal
++    minimum_price: ExactDecimal
++    maximum_price: ExactDecimal | None
++    minimum_quantity: ExactDecimal
++    maximum_quantity: ExactDecimal | None
++    minimum_notional: ExactDecimal
++    maximum_notional: ExactDecimal | None
++    maker_fee_rate: ExactDecimal
++    taker_fee_rate: ExactDecimal
++    fee_asset_treatment: str
++    cycles: tuple[AdjacentCycleEconomicDiagnostic, ...]
++    economic_status: str
++
++
+ @dataclass(frozen=True, slots=True)
+ class PrincipalFeasibilityPoint:
+     principal: ExactDecimal
+@@ -359,7 +465,10 @@ class _PrincipalEvaluation:
+     bootstrap_inventory: Decimal
+     bootstrap_quote_commitment: Decimal
+     maximum_inventory: Decimal
++    rung_diagnostics: tuple[InitialEpochRungDiagnostic, ...]
++    obligations_complete: bool
+     cycle_economics: tuple[AdjacentCycleEconomics, ...]
++    cycle_diagnostics: tuple[AdjacentCycleEconomicDiagnostic, ...]
+     reasons: tuple[str, ...]
+ 
+ 
+@@ -498,53 +607,154 @@ def _evaluate_principal(
+     venue_rules: VenueRuleEvidence,
+     admission_context: PlanAdmissionContext,
+     activation_price: Decimal,
++    intended_rung_prices: tuple[Decimal, ...] | None = None,
+ ) -> _PrincipalEvaluation:
+     reasons: list[str] = []
+     obligations: list[GridObligation] = []
++    rung_diagnostics: list[InitialEpochRungDiagnostic] = []
+     buy_principal = Decimal("0")
+     bootstrap_inventory = Decimal("0")
+     cycle_economics: list[AdjacentCycleEconomics] = []
++    cycle_diagnostics: list[AdjacentCycleEconomicDiagnostic] = []
+     quantities_by_rung: dict[int, Decimal] = {}
+ 
++    def record_rung(
++        rung: QuantizedRung,
++        *,
++        status: str,
++        reason: str | None = None,
++        quantity_before_rounding: Decimal | None = None,
++        quantity: Decimal | None = None,
++        notional: Decimal | None = None,
++    ) -> None:
++        intended_price = (
++            intended_rung_prices[rung.index]
++            if intended_rung_prices is not None
++            else rung.price.decimal
++        )
++        rung_diagnostics.append(
++            InitialEpochRungDiagnostic(
++                rung=rung,
++                intended_price=_exact(intended_price, "price"),
++                principal_per_rung=_exact(principal, "quote_quantity"),
++                quantity_before_rounding=(
++                    _exact(quantity_before_rounding, "base_quantity")
++                    if quantity_before_rounding is not None
++                    else None
++                ),
++                quantized_quantity=(
++                    _exact(quantity, "base_quantity") if quantity is not None else None
++                ),
++                quantity_rounding_residual=(
++                    _exact(quantity_before_rounding - quantity, "base_quantity")
++                    if quantity_before_rounding is not None and quantity is not None
++                    else None
++                ),
++                notional=(
++                    _exact(notional, "quote_quantity") if notional is not None else None
++                ),
++                evaluation_status=status,
++                rejection_reason=reason,
++            )
++        )
++
+     for rung in quantized_rungs:
+         if rung.role == "INACTIVE":
++            record_rung(rung, status="NOT_REQUIRED")
+             continue
+         if rung.price.decimal < venue_rules.minimum_price.decimal:
+-            reasons.append("quantized_price_below_minimum_price")
++            reason = "quantized_price_below_minimum_price"
++            reasons.append(reason)
++            record_rung(rung, status="REJECTED", reason=reason)
+             continue
+         if (
+             venue_rules.maximum_price is not None
+             and rung.price.decimal > venue_rules.maximum_price.decimal
+         ):
+-            reasons.append("quantized_price_above_maximum_price")
++            reason = "quantized_price_above_maximum_price"
++            reasons.append(reason)
++            record_rung(rung, status="REJECTED", reason=reason)
+             continue
++        quantity_before_rounding = principal / rung.price.decimal
+         base_quantity = _round_to_increment(
+-            principal / rung.price.decimal,
++            quantity_before_rounding,
+             venue_rules.step_size.decimal,
+             rounding=ROUND_FLOOR,
+         )
++        notional = rung.price.decimal * base_quantity
+         if base_quantity <= 0:
+-            reasons.append("quantized_obligation_zero_quantity")
++            reason = "quantized_obligation_zero_quantity"
++            reasons.append(reason)
++            record_rung(
++                rung,
++                status="REJECTED",
++                reason=reason,
++                quantity_before_rounding=quantity_before_rounding,
++                quantity=base_quantity,
++                notional=notional,
++            )
+             continue
+         if base_quantity < venue_rules.minimum_quantity.decimal:
+-            reasons.append("quantized_obligation_below_minimum_quantity")
++            reason = "quantized_obligation_below_minimum_quantity"
++            reasons.append(reason)
++            record_rung(
++                rung,
++                status="REJECTED",
++                reason=reason,
++                quantity_before_rounding=quantity_before_rounding,
++                quantity=base_quantity,
++                notional=notional,
++            )
+             continue
+         if (
+             venue_rules.maximum_quantity is not None
+             and base_quantity > venue_rules.maximum_quantity.decimal
+         ):
+-            reasons.append("quantized_obligation_above_maximum_quantity")
++            reason = "quantized_obligation_above_maximum_quantity"
++            reasons.append(reason)
++            record_rung(
++                rung,
++                status="REJECTED",
++                reason=reason,
++                quantity_before_rounding=quantity_before_rounding,
++                quantity=base_quantity,
++                notional=notional,
++            )
+             continue
+-        notional = rung.price.decimal * base_quantity
+         if notional < venue_rules.minimum_notional.decimal:
+-            reasons.append("quantized_obligation_below_minimum_notional")
++            reason = "quantized_obligation_below_minimum_notional"
++            reasons.append(reason)
++            record_rung(
++                rung,
++                status="REJECTED",
++                reason=reason,
++                quantity_before_rounding=quantity_before_rounding,
++                quantity=base_quantity,
++                notional=notional,
++            )
+             continue
+         if (
+             venue_rules.maximum_notional is not None
+             and notional > venue_rules.maximum_notional.decimal
+         ):
+-            reasons.append("quantized_obligation_above_maximum_notional")
++            reason = "quantized_obligation_above_maximum_notional"
++            reasons.append(reason)
++            record_rung(
++                rung,
++                status="REJECTED",
++                reason=reason,
++                quantity_before_rounding=quantity_before_rounding,
++                quantity=base_quantity,
++                notional=notional,
++            )
+             continue
++        record_rung(
++            rung,
++            status="PASSED",
++            quantity_before_rounding=quantity_before_rounding,
++            quantity=base_quantity,
++            notional=notional,
++        )
+         quantity = _exact(base_quantity, "base_quantity")
+         obligations.append(
+             GridObligation(
+@@ -567,7 +777,10 @@ def _evaluate_principal(
+             bootstrap_inventory=bootstrap_inventory,
+             bootstrap_quote_commitment=Decimal("0"),
+             maximum_inventory=Decimal("0"),
++            rung_diagnostics=tuple(rung_diagnostics),
++            obligations_complete=False,
+             cycle_economics=(),
++            cycle_diagnostics=(),
+             reasons=tuple(dict.fromkeys(reasons)),
+         )
+ 
+@@ -591,26 +804,97 @@ def _evaluate_principal(
+         if left.role != "BUY" or right.role not in {"SELL", "INACTIVE"}:
+             continue
+         assert right.sell_price is not None
++        buy_quantity = quantities_by_rung[left.index]
++        buy_quantity_before_rounding = principal / left.price.decimal
++        sell_quantity_before_rounding = (
++            buy_quantity * (Decimal("1") - configuration.maker_fee.decimal)
++        )
+         acquired = _round_to_increment(
+-            quantities_by_rung[left.index] * (Decimal("1") - configuration.maker_fee.decimal),
++            sell_quantity_before_rounding,
+             venue_rules.step_size.decimal,
+             rounding=ROUND_FLOOR,
+         )
+-        if acquired < venue_rules.minimum_quantity.decimal:
+-            reasons.append("adjacent_cycle_quantity_below_minimum_quantity")
+-            continue
+         execution_allowance = venue_rules.tick_size.decimal * acquired * Decimal("2")
+         safety_margin = venue_rules.tick_size.decimal * acquired
+-        buy_cost = (
+-            left.price.decimal
+-            * quantities_by_rung[left.index]
+-            * (Decimal("1") + configuration.maker_fee.decimal)
+-        )
+-        sell_proceeds = (
+-            right.sell_price.decimal * acquired * (Decimal("1") - configuration.maker_fee.decimal)
+-        )
++        gross_buy_cost = left.price.decimal * buy_quantity
++        buy_cost = gross_buy_cost * (Decimal("1") + configuration.maker_fee.decimal)
++        assumed_buy_fee_quote = buy_cost - gross_buy_cost
++        gross_sell_proceeds = right.sell_price.decimal * acquired
++        sell_proceeds = gross_sell_proceeds * (Decimal("1") - configuration.maker_fee.decimal)
++        assumed_sell_fee_quote = gross_sell_proceeds - sell_proceeds
+         net_margin = sell_proceeds - buy_cost - execution_allowance - safety_margin
+         positive = net_margin > 0
++        minimum_quantity_met = acquired >= venue_rules.minimum_quantity.decimal
++        intended_buy_price = (
++            intended_rung_prices[left.index]
++            if intended_rung_prices is not None
++            else left.price.decimal
++        )
++        intended_sell_price = (
++            intended_rung_prices[right.index]
++            if intended_rung_prices is not None
++            else right.sell_price.decimal
++        )
++        cycle_diagnostics.append(
++            AdjacentCycleEconomicDiagnostic(
++                buy_rung_index=left.index,
++                sell_rung_index=right.index,
++                intended_buy_price=_exact(intended_buy_price, "price"),
++                quantized_buy_price=left.buy_price or left.price,
++                intended_sell_price=_exact(intended_sell_price, "price"),
++                quantized_sell_price=right.sell_price,
++                buy_quantity_before_rounding=_exact(
++                    buy_quantity_before_rounding, "base_quantity"
++                ),
++                buy_quantity=_exact(buy_quantity, "base_quantity"),
++                buy_quantity_rounding_residual=_exact(
++                    buy_quantity_before_rounding - buy_quantity, "base_quantity"
++                ),
++                sell_quantity_before_rounding=_exact(
++                    sell_quantity_before_rounding, "base_quantity"
++                ),
++                net_sell_quantity=_exact(acquired, "base_quantity"),
++                sell_quantity_rounding_residual=_exact(
++                    sell_quantity_before_rounding - acquired, "base_quantity"
++                ),
++                minimum_quantity=venue_rules.minimum_quantity,
++                minimum_quantity_met=minimum_quantity_met,
++                gross_buy_cost=_exact(gross_buy_cost, "quote_quantity"),
++                assumed_buy_fee_quote=_exact(assumed_buy_fee_quote, "quote_quantity"),
++                buy_cost_after_assumed_fee=_exact(buy_cost, "quote_quantity"),
++                gross_sell_proceeds=_exact(gross_sell_proceeds, "quote_quantity"),
++                assumed_sell_fee_quote=_exact(assumed_sell_fee_quote, "quote_quantity"),
++                sell_proceeds_after_assumed_fee=_exact(sell_proceeds, "quote_quantity"),
++                buy_notional=_exact(gross_buy_cost, "quote_quantity"),
++                paired_sell_notional=_exact(gross_sell_proceeds, "quote_quantity"),
++                buy_minimum_notional_met=gross_buy_cost >= venue_rules.minimum_notional.decimal,
++                paired_sell_minimum_notional_met=(
++                    gross_sell_proceeds >= venue_rules.minimum_notional.decimal
++                ),
++                maker_fee_rate=configuration.maker_fee,
++                tick_size=venue_rules.tick_size,
++                step_size=venue_rules.step_size,
++                minimum_notional=venue_rules.minimum_notional,
++                execution_rounding_allowance=_exact(
++                    execution_allowance, "quote_quantity"
++                ),
++                required_safety_margin=_exact(safety_margin, "quote_quantity"),
++                net_cycle_margin=_exact(net_margin, "quote_quantity"),
++                required_minimum_margin=_exact(Decimal("0"), "quote_quantity"),
++                required_inequality="net_cycle_margin > 0",
++                shortfall=_exact(max(Decimal("0"), -net_margin), "quote_quantity"),
++                economic_status=(
++                    "REJECTED_FILTER"
++                    if not minimum_quantity_met
++                    else "PASS"
++                    if positive
++                    else "REJECTED"
++                ),
++            )
++        )
++        if not minimum_quantity_met:
++            reasons.append("adjacent_cycle_quantity_below_minimum_quantity")
++            continue
+         cycle_economics.append(
+             AdjacentCycleEconomics(
+                 schema_version="adjacent-cycle-economics/v1",
+@@ -635,11 +919,120 @@ def _evaluate_principal(
+         bootstrap_inventory=bootstrap_inventory,
+         bootstrap_quote_commitment=bootstrap_quote_commitment,
+         maximum_inventory=maximum_inventory,
++        rung_diagnostics=tuple(rung_diagnostics),
++        obligations_complete=True,
+         cycle_economics=tuple(cycle_economics),
++        cycle_diagnostics=tuple(cycle_diagnostics),
+         reasons=tuple(dict.fromkeys(reasons)),
+     )
+ 
+ 
++def _initial_epoch_economic_diagnostic(
++    *,
++    configuration: StrategyConfiguration,
++    observation: AdaptationObservation,
++    decision_time: DomainTime,
++    activation_price: ExactDecimal,
++    lower: Decimal,
++    upper: Decimal,
++    width: Decimal,
++    intended_rung_prices: tuple[Decimal, ...],
++    quantized_rungs: tuple[QuantizedRung, ...],
++    initial_roles: tuple[str, ...],
++    evaluation: _PrincipalEvaluation,
++    admission_context: PlanAdmissionContext,
++    venue_rules: VenueRuleEvidence,
++) -> InitialEpochEconomicDiagnostic:
++    initial_buy_order_count = sum(
++        1 for rung in quantized_rungs if rung.role == "BUY" and "BUY" in initial_roles
++    )
++    initial_order_count = sum(
++        1 for rung in quantized_rungs if rung.role in initial_roles
++    )
++    planned_buy_rung_count = sum(
++        1 for obligation in evaluation.obligations if obligation.role == "BUY"
++    )
++    planned_sell_rung_count = sum(
++        1 for obligation in evaluation.obligations if obligation.role == "SELL"
++    )
++    total_quote_commitment = (
++        admission_context.still_effective_quote_commitment.decimal
++        + evaluation.buy_principal
++        + evaluation.bootstrap_quote_commitment
++    )
++    total_quote_reservation = total_quote_commitment + configuration.fee_reserve.decimal
++    if not evaluation.cycle_diagnostics:
++        economic_status = "NOT_EVALUATED"
++    elif all(item.economic_status == "PASS" for item in evaluation.cycle_diagnostics):
++        economic_status = "PASS"
++    else:
++        economic_status = "REJECTED"
++    return InitialEpochEconomicDiagnostic(
++        schema_version="initial-epoch-economic-diagnostic/v1",
++        symbol=configuration.symbol,
++        observation_id=observation.observation_id,
++        market_source_system=observation.source.system,
++        market_source_stream=observation.source.stream,
++        reference_price=observation.reference_price,
++        observation_time=observation.event_time,
++        decision_time=decision_time,
++        activation_price=activation_price,
++        grid_lower=_exact(lower, "price"),
++        grid_upper=_exact(upper, "price"),
++        grid_width=_exact(width, "ratio"),
++        spacing=configuration.spacing,
++        rung_count=configuration.rung_count,
++        rung_evaluations=evaluation.rung_diagnostics,
++        evaluation_reasons=evaluation.reasons,
++        initial_order_roles=initial_roles,
++        initial_order_count=initial_order_count,
++        initial_buy_order_count=initial_buy_order_count,
++        planned_buy_rung_count=planned_buy_rung_count,
++        planned_sell_rung_count=planned_sell_rung_count,
++        principal_per_rung=configuration.fixed_quote_principal,
++        initial_buy_principal=_exact(
++            configuration.fixed_quote_principal.decimal * initial_buy_order_count,
++            "quote_quantity",
++        ),
++        buy_principal_commitment=_exact(evaluation.buy_principal, "quote_quantity"),
++        bootstrap_quote_commitment=_exact(
++            evaluation.bootstrap_quote_commitment, "quote_quantity"
++        ),
++        existing_quote_commitment=admission_context.still_effective_quote_commitment,
++        total_quote_reservation=_exact(total_quote_reservation, "quote_quantity"),
++        fee_reserve=configuration.fee_reserve,
++        quote_envelope=configuration.maximum_quote_capital,
++        quote_reservation_complete=evaluation.obligations_complete,
++        quote_envelope_passes=(
++            total_quote_reservation <= configuration.maximum_quote_capital.decimal
++            if evaluation.obligations_complete
++            else None
++        ),
++        venue_rules_id=venue_rules.evidence_id,
++        venue_environment=venue_rules.environment,
++        venue_source_system=venue_rules.source.system,
++        venue_source_stream=venue_rules.source.stream,
++        venue_rules_observed_at=venue_rules.observed_at,
++        tick_size=venue_rules.tick_size,
++        step_size=venue_rules.step_size,
++        minimum_price=venue_rules.minimum_price,
++        maximum_price=venue_rules.maximum_price,
++        minimum_quantity=venue_rules.minimum_quantity,
++        maximum_quantity=venue_rules.maximum_quantity,
++        minimum_notional=venue_rules.minimum_notional,
++        maximum_notional=venue_rules.maximum_notional,
++        maker_fee_rate=configuration.maker_fee,
++        taker_fee_rate=configuration.taker_fee,
++        fee_asset_treatment=(
++            "Rate-only contract; the canonical cycle adds the maker rate to gross BUY quote cost, "
++            "reduces acquired base before SELL lot-step flooring, and deducts the maker rate "
++            "from gross SELL quote proceeds. No actual fee asset is observed or inferred."
++        ),
++        cycles=evaluation.cycle_diagnostics,
++        economic_status=economic_status,
++    )
++
++
+ def _admission_failures(
+     *,
+     evaluation: _PrincipalEvaluation,
+@@ -721,7 +1114,7 @@ def _principal_feasibility(
+     )
+ 
+ 
+-def derive_initial_epoch(
++def _derive_initial_epoch(
+     *,
+     configuration: StrategyConfiguration,
+     observation: AdaptationObservation,
+@@ -732,6 +1125,7 @@ def derive_initial_epoch(
+     bootstrap_evidence: BootstrapEvidence,
+     admission_context: PlanAdmissionContext | None = None,
+     initial_roles: tuple[str, ...] = ("BUY", "SELL"),
++    economic_diagnostic_sink: Callable[[InitialEpochEconomicDiagnostic], None] | None = None,
+ ) -> InitialEpochActivation:
+     # Import locally to keep canonical package initialization independent from
+     # the legacy execution package's convenience exports.
+@@ -910,7 +1304,26 @@ def derive_initial_epoch(
+         venue_rules=venue_rules,
+         admission_context=context,
+         activation_price=activation_price.decimal,
++        intended_rung_prices=tuple(unquantized),
+     )
++    if economic_diagnostic_sink is not None:
++        economic_diagnostic_sink(
++            _initial_epoch_economic_diagnostic(
++                configuration=configuration,
++                observation=observation,
++                decision_time=decision_time,
++                activation_price=activation_price,
++                lower=lower,
++                upper=upper,
++                width=width,
++                intended_rung_prices=tuple(unquantized),
++                quantized_rungs=quantized_rung_tuple,
++                initial_roles=initial_roles,
++                evaluation=evaluation,
++                admission_context=context,
++                venue_rules=venue_rules,
++            )
++        )
+     if evaluation.reasons:
+         return _rejected(
+             decision_state=decision.state,
+@@ -1200,3 +1613,63 @@ def derive_initial_epoch(
+         bootstrap_evidence=bootstrap_evidence,
+         ladder_placement_allowed=bootstrap_complete,
+     )
++
++
++def derive_initial_epoch_with_economic_diagnostic(
++    *,
++    configuration: StrategyConfiguration,
++    observation: AdaptationObservation,
++    decision_time: DomainTime,
++    activation_price: ExactDecimal,
++    derivation_causation_id: str,
++    venue_rules: VenueRuleEvidence,
++    bootstrap_evidence: BootstrapEvidence,
++    admission_context: PlanAdmissionContext | None = None,
++    initial_roles: tuple[str, ...] = ("BUY", "SELL"),
++) -> tuple[InitialEpochActivation, InitialEpochEconomicDiagnostic | None]:
++    """Return the ordinary activation and exact operands from its canonical plan evaluation.
++
++    The diagnostic is observational: it is emitted from the same principal
++    evaluation that gates activation and cannot change the resulting plan or
++    lifecycle.
++    """
++    diagnostics: list[InitialEpochEconomicDiagnostic] = []
++    activation = _derive_initial_epoch(
++        configuration=configuration,
++        observation=observation,
++        decision_time=decision_time,
++        activation_price=activation_price,
++        derivation_causation_id=derivation_causation_id,
++        venue_rules=venue_rules,
++        bootstrap_evidence=bootstrap_evidence,
++        admission_context=admission_context,
++        initial_roles=initial_roles,
++        economic_diagnostic_sink=diagnostics.append,
++    )
++    return activation, diagnostics[0] if diagnostics else None
++
++
++def derive_initial_epoch(
++    *,
++    configuration: StrategyConfiguration,
++    observation: AdaptationObservation,
++    decision_time: DomainTime,
++    activation_price: ExactDecimal,
++    derivation_causation_id: str,
++    venue_rules: VenueRuleEvidence,
++    bootstrap_evidence: BootstrapEvidence,
++    admission_context: PlanAdmissionContext | None = None,
++    initial_roles: tuple[str, ...] = ("BUY", "SELL"),
++) -> InitialEpochActivation:
++    """Derive a canonical plan using the established activation API."""
++    return _derive_initial_epoch(
++        configuration=configuration,
++        observation=observation,
++        decision_time=decision_time,
++        activation_price=activation_price,
++        derivation_causation_id=derivation_causation_id,
++        venue_rules=venue_rules,
++        bootstrap_evidence=bootstrap_evidence,
++        admission_context=admission_context,
++        initial_roles=initial_roles,
++    )
 diff --git a/gridlab/src/gridlab/canonical/order_decisions.py b/gridlab/src/gridlab/canonical/order_decisions.py
 index 18ffcae..236475c 100644
 --- a/gridlab/src/gridlab/canonical/order_decisions.py
@@ -1704,10 +2089,59 @@ index c8f244b..fbcdad2 100644
  
      def dispatch_next(
 diff --git a/gridlab/src/gridlab/runtime/testnet_application.py b/gridlab/src/gridlab/runtime/testnet_application.py
-index 24a29d8..1917881 100644
+index 24a29d8..0edf189 100644
 --- a/gridlab/src/gridlab/runtime/testnet_application.py
 +++ b/gridlab/src/gridlab/runtime/testnet_application.py
-@@ -1096,14 +1096,15 @@ def build_testnet_runtime_seed(
+@@ -3,7 +3,7 @@
+ from __future__ import annotations
+ 
+ import argparse
+-from dataclasses import dataclass, field
++from dataclasses import dataclass, field, fields, is_dataclass
+ from datetime import datetime, timedelta, timezone
+ from decimal import Decimal, InvalidOperation
+ from enum import Enum
+@@ -617,6 +617,22 @@ class TestnetSeedBuildResult:
+     account_generation: object
+     account_origin_marker: object
+     initial_account_state: object
++    economic_diagnostic: object | None = None
++
++
++class TestnetCanonicalPlanRejected(ValueError):
++    """A canonical strategy plan was refused with its non-actionable operands."""
++
++    def __init__(self, *, activation: object, economic_diagnostic: object | None) -> None:
++        self.activation = activation
++        self.economic_diagnostic = economic_diagnostic
++        failed_gates = tuple(
++            f"{gate.name}={gate.reason}"
++            for gate in getattr(activation, "gates", ())
++            if getattr(getattr(gate, "outcome", None), "value", None) != "PASSED"
++        )
++        reasons = "; ".join(failed_gates) or "canonical Testnet plan was refused"
++        super().__init__(f"canonical Testnet strategy plan was refused: {reasons}")
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -680,6 +696,7 @@ class TestnetApplicationStartupSession:
+     fee_reserve_best_bid_events: tuple[object, ...] = field(default=(), repr=False)
+     clock_discipline: ClockCalibration | None = field(default=None, repr=False)
+     diagnostic_quote_evidence: object | None = field(default=None, repr=False)
++    economic_diagnostic: object | None = field(default=None, repr=False)
+ 
+     def current_safety_evaluation(self, *, control_path_observed_at: DomainTime) -> object:
+         """Evaluate current safety from the retained, typed Testnet evidence."""
+@@ -748,7 +765,7 @@ def build_testnet_runtime_seed(
+     from gridlab.canonical.initial_epoch import (
+         BootstrapEvidence,
+         PlanAdmissionContext,
+-        derive_initial_epoch,
++        derive_initial_epoch_with_economic_diagnostic,
+     )
+     from gridlab.canonical.operator_controls import InventoryBasis
+     from gridlab.canonical.plan import VenueRuleEvidence
+@@ -1096,14 +1113,15 @@ def build_testnet_runtime_seed(
          maximum_width=ExactDecimal.parse("0.03", kind="ratio"),
          maximum_upward_shift=ExactDecimal.parse("0.01", kind="ratio"),
      )
@@ -1731,9 +2165,29 @@ index 24a29d8..1917881 100644
      strategy_configuration = StrategyConfiguration(
          schema_version="strategy-configuration/v1",
          symbol=config.symbol,
-@@ -1191,8 +1192,11 @@ def build_testnet_runtime_seed(
-         reasons = "; ".join(failed_gates) or "canonical Testnet plan was refused"
-         raise ValueError(f"canonical Testnet strategy plan was refused: {reasons}")
+@@ -1171,7 +1189,7 @@ def build_testnet_runtime_seed(
+     # orders are created by canonical follow-on decisions after authenticated
+     # fills establish their rung provenance.
+     initial_roles = ("BUY",)
+-    activation = derive_initial_epoch(
++    activation, economic_diagnostic = derive_initial_epoch_with_economic_diagnostic(
+         configuration=strategy_configuration,
+         observation=observation,
+         decision_time=decision_time,
+@@ -1183,16 +1201,16 @@ def build_testnet_runtime_seed(
+         initial_roles=initial_roles,
+     )
+     if activation.epoch is None or not activation.ladder_placement_allowed:
+-        failed_gates = tuple(
+-            f"{gate.name}={gate.reason}"
+-            for gate in activation.gates
+-            if gate.outcome.value != "PASSED"
++        raise TestnetCanonicalPlanRejected(
++            activation=activation,
++            economic_diagnostic=economic_diagnostic,
+         )
+-        reasons = "; ".join(failed_gates) or "canonical Testnet plan was refused"
+-        raise ValueError(f"canonical Testnet strategy plan was refused: {reasons}")
      planned_quote = activation.epoch.plan.allocation_assumptions.quote_allocation.decimal
 -    if planned_quote > quote_allocation:
 -        raise ValueError("canonical Testnet plan exceeds the explicitly allocated quote budget")
@@ -1745,7 +2199,15 @@ index 24a29d8..1917881 100644
  
      if safety_evaluation is None:
          if not isinstance(startup_readiness, TestnetStartupReadinessEvidence):
-@@ -2952,6 +2956,15 @@ class TestnetApplicationControl:
+@@ -1294,6 +1312,7 @@ def build_testnet_runtime_seed(
+         account_generation=account_generation,
+         account_origin_marker=account_origin_marker,
+         initial_account_state=account_state,
++        economic_diagnostic=economic_diagnostic,
+     )
+ 
+ 
+@@ -2952,6 +2971,15 @@ class TestnetApplicationControl:
                      raise RuntimeError(
                          "runtime did not persist active authorization for the continued Testnet plan"
                      )
@@ -1761,7 +2223,7 @@ index 24a29d8..1917881 100644
              except Exception:
                  # START is already confirmed. Freeze the runtime if exact
                  # continuation authorization cannot be restored.
-@@ -2970,6 +2983,11 @@ class TestnetApplicationControl:
+@@ -2970,6 +2998,11 @@ class TestnetApplicationControl:
                  runtime,
                  requested_at=self._clock(),
              )
@@ -1773,7 +2235,7 @@ index 24a29d8..1917881 100644
          report = testnet_application_evidence_report(
              self._config,
              runtime,
-@@ -3018,6 +3036,127 @@ def _queue_testnet_diagnostic_stop_cancellations(
+@@ -3018,6 +3051,127 @@ def _queue_testnet_diagnostic_stop_cancellations(
      return queued
  
  
@@ -1901,7 +2363,7 @@ index 24a29d8..1917881 100644
  def _utc_now() -> DomainTime:
      return DomainTime(datetime.now(tz=timezone.utc))
  
-@@ -3370,6 +3509,37 @@ def _dispatch_testnet_outbox_until_idle(
+@@ -3370,6 +3524,37 @@ def _dispatch_testnet_outbox_until_idle(
          result = session.runtime.dispatch_next(adapter, dispatched_at=clock())
          if result is None:
              return dispatched
@@ -1939,7 +2401,7 @@ index 24a29d8..1917881 100644
          dispatched += 1
      raise RuntimeError("Testnet dispatch exceeded its bounded outbox drain")
  
-@@ -3554,6 +3724,7 @@ def _admit_testnet_private_frame(
+@@ -3554,6 +3739,7 @@ def _admit_testnet_private_frame(
          raise RuntimeError("authenticated Testnet private observation was rejected")
      _process_testnet_runtime_until_idle(session.runtime, clock=clock)
      session.private_stream_last_received_at = received_at
@@ -1947,7 +2409,7 @@ index 24a29d8..1917881 100644
      if (
          event_type == "executionReport"
          and getattr(receipt, "admitted", False)
-@@ -3563,6 +3734,7 @@ def _admit_testnet_private_frame(
+@@ -3563,6 +3749,7 @@ def _admit_testnet_private_frame(
          )
      ):
          overlap = _refresh_testnet_active_account_overlap(session, clock=clock)
@@ -1955,7 +2417,7 @@ index 24a29d8..1917881 100644
          if order_update.order_status == "FILLED":
              if session.private_gap_open.is_set() or (
                  session.seed is not None
-@@ -3581,36 +3753,15 @@ def _admit_testnet_private_frame(
+@@ -3581,36 +3768,15 @@ def _admit_testnet_private_frame(
                  raise RuntimeError(
                      "authenticated FILLED Testnet order has no matching REST trade evidence"
                  )
@@ -2000,7 +2462,7 @@ index 24a29d8..1917881 100644
      return True
  
  
-@@ -3720,6 +3871,7 @@ def _refresh_testnet_active_account_overlap(
+@@ -3720,6 +3886,7 @@ def _refresh_testnet_active_account_overlap(
          clock_discipline=session.clock_discipline,
      )
      session.clock_evidence = clock_evidence
@@ -2008,7 +2470,7 @@ index 24a29d8..1917881 100644
      return overlap
  
  
-@@ -4008,6 +4160,8 @@ def _refresh_testnet_startup_market_marks(
+@@ -4008,6 +4175,8 @@ def _refresh_testnet_startup_market_marks(
              _process_testnet_runtime_until_idle(session.runtime, clock=clock)
          _retain_testnet_live_market_evidence(session, record)
  
@@ -2017,7 +2479,7 @@ index 24a29d8..1917881 100644
  
  def _refresh_testnet_clock_if_due(
      session: TestnetApplicationStartupSession,
-@@ -4112,6 +4266,10 @@ def run_testnet_active_session(
+@@ -4112,6 +4281,10 @@ def run_testnet_active_session(
                      session.market_reconciled_symbols
                  ):
                      session.market_gap_open = False
@@ -2028,7 +2490,15 @@ index 24a29d8..1917881 100644
              return True
          raise RuntimeError("Testnet public market pump emitted an unrecognized record")
  
-@@ -4932,6 +5090,14 @@ def reopen_testnet_application(
+@@ -4758,6 +4931,7 @@ def start_new_testnet_application(
+             ),
+             clock_discipline=clock_discipline,
+             diagnostic_quote_evidence=built.seed.diagnostic_quote_evidence,
++            economic_diagnostic=built.economic_diagnostic,
+         )
+         _attach_testnet_private_supervisor(session)
+         # Seed construction and durable initialization can consume most of the
+@@ -4932,6 +5106,14 @@ def reopen_testnet_application(
          authenticated_observations=tuple(recovery_observations),
          recovered_at=(clock or _utc_now)(),
      )
@@ -2043,6 +2513,350 @@ index 24a29d8..1917881 100644
      if evidence_sink is not None:
          evidence_sink(rest_overlap)
      return runtime
+@@ -5306,6 +5488,11 @@ def main(
+                 action="store_true",
+                 help="collect fresh Testnet evidence and replace an unadmitted saved preview",
+             )
++            command.add_argument(
++                "--economic-rejection-file",
++                type=Path,
++                help="write a canonical rejected-plan diagnostic without order authorization",
++            )
+         if name == "start" or name == "restart":
+             command.add_argument("--confirm-start", action="store_true")
+         elif name == "stop":
+@@ -5344,10 +5531,23 @@ def main(
+         elif database_exists and refresh_preview and runtime_factory is None:
+             opened = _open_existing_testnet_application_session(config, clock=clock)
+         elif not database_exists:
+-            opened = (fresh_run_factory or start_new_testnet_application)(
+-                config,
+-                **({"clock": clock} if fresh_run_factory is None else {}),
+-            )
++            try:
++                opened = (fresh_run_factory or start_new_testnet_application)(
++                    config,
++                    **({"clock": clock} if fresh_run_factory is None else {}),
++                )
++            except TestnetCanonicalPlanRejected as rejected:
++                payload = _testnet_economic_rejection_report(config, rejected)
++                destination = getattr(args, "economic_rejection_file", None)
++                if destination is None:
++                    database_path = config.database_path.expanduser()
++                    destination = database_path.with_suffix(
++                        database_path.suffix + ".economic-rejection.json"
++                    )
++                payload["economic_rejection_file"] = str(destination.expanduser())
++                _write_exclusive_json(destination, payload)
++                print(json.dumps(payload, sort_keys=True, indent=2))
++                return 2
+         else:
+             opened = _open_local_testnet_runtime(config)
+         if not (database_exists and runtime_factory is None and not refresh_preview):
+@@ -5392,7 +5592,13 @@ def main(
+                         preview = preview_writer(**preview_kwargs)
+                 if preview is None:
+                     raise RuntimeError("no persisted Testnet plan preview is available")
+-                payload = _testnet_plan_preview_report(config, preview)
++                payload = _testnet_plan_preview_report(
++                    config,
++                    preview,
++                    economic_diagnostic=(
++                        session.economic_diagnostic if session is not None else None
++                    ),
++                )
+                 if session is not None and session.clock_discipline is not None:
+                     payload["clock_sync"] = session.clock_discipline.report()
+             finally:
+@@ -5576,6 +5782,17 @@ def _public_configuration_report(config: TestnetApplicationConfig) -> dict[str,
+         ),
+         "max_managed_capital_usdt": str(limits.max_managed_capital_quote_equivalent.decimal),
+         "fee_headroom_usdt": str(limits.fee_headroom_quote_equivalent.decimal),
++        "grid_quote_principal_usdt": (
++            str(config.grid_quote_principal_usdt)
++            if config.grid_quote_principal_usdt is not None
++            else None
++        ),
++        "initial_quote_allocation_usdt": (
++            str(config.initial_quote_allocation_usdt)
++            if config.initial_quote_allocation_usdt is not None
++            else None
++        ),
++        "initial_base_allocation": str(config.initial_base_allocation),
+         "marketable_limit_deviation_bps": config.marketable_limit_deviation_bps,
+         "capital_accounting_definition": config.capital_accounting_definition,
+         "fee_reserves": [
+@@ -5602,9 +5819,89 @@ def _not_initialized_report(config: TestnetApplicationConfig) -> dict[str, objec
+     }
+ 
+ 
++def _economic_json_value(value: object) -> object:
++    """Render exact canonical operands without losing decimal kind or value."""
++    from collections.abc import Mapping as MappingType
++
++    from gridlab.canonical.values import ExactDecimal
++
++    if isinstance(value, ExactDecimal):
++        return value.identity_payload()
++    if isinstance(value, DomainTime):
++        return value.identity_payload()
++    if isinstance(value, Enum):
++        return value.value
++    if is_dataclass(value) and not isinstance(value, type):
++        return {
++            item.name: _economic_json_value(getattr(value, item.name))
++            for item in fields(value)
++        }
++    if isinstance(value, MappingType):
++        return {str(key): _economic_json_value(item) for key, item in value.items()}
++    if isinstance(value, Decimal):
++        return format(value, "f")
++    if isinstance(value, (tuple, list)):
++        return [_economic_json_value(item) for item in value]
++    if value is None or isinstance(value, (str, int, float, bool)):
++        return value
++    raise TypeError(f"unsupported economic diagnostic value: {type(value).__name__}")
++
++
++def _testnet_economic_rejection_report(
++    config: TestnetApplicationConfig,
++    rejection: TestnetCanonicalPlanRejected,
++) -> dict[str, object]:
++    activation = rejection.activation
++    return {
++        "schema_version": "testnet-canonical-economic-rejection/v1",
++        "environment": "testnet",
++        "mode": config.mode.value,
++        "symbol": config.symbol,
++        "lifecycle_action": "plan-preview",
++        "status": "REJECTED",
++        "actionable": False,
++        "start_authorization_allowed": False,
++        "order_submission_authorized": False,
++        "preview_digest": None,
++        "plan_authorization": None,
++        "epoch_id": getattr(getattr(activation, "epoch", None), "epoch_id", None),
++        "activation_lifecycle": getattr(
++            getattr(activation, "lifecycle", None), "value", None
++        ),
++        "ladder_placement_allowed": bool(
++            getattr(activation, "ladder_placement_allowed", False)
++        ),
++        "failed_gates": [
++            {
++                "name": gate.name,
++                "outcome": getattr(gate.outcome, "value", str(gate.outcome)),
++                "reason": gate.reason,
++            }
++            for gate in getattr(activation, "gates", ())
++            if getattr(getattr(gate, "outcome", None), "value", None) != "PASSED"
++        ],
++        "economic_diagnostic": _economic_json_value(
++            rejection.economic_diagnostic
++        ),
++        "reason": str(rejection),
++        "credentials_included": False,
++        "secrets_included": False,
++    }
++
++
++def _write_exclusive_json(destination: Path, payload: Mapping[str, object]) -> None:
++    path = destination.expanduser()
++    path.parent.mkdir(parents=True, exist_ok=True)
++    rendered = json.dumps(payload, sort_keys=True, indent=2)
++    with path.open("x", encoding="utf-8", newline="\n") as stream:
++        stream.write(rendered + "\n")
++
++
+ def _testnet_plan_preview_report(
+     config: TestnetApplicationConfig,
+     preview: object,
++    *,
++    economic_diagnostic: object | None = None,
+ ) -> dict[str, object]:
+     from gridlab.runtime.testnet import TestnetPlanPreview
+ 
+@@ -5646,6 +5943,11 @@ def _testnet_plan_preview_report(
+         ],
+         "previewed_at": preview.previewed_at.identity_payload(),
+         "expires_at": preview.expires_at.identity_payload(),
++        "economic_assessment": (
++            _economic_json_value(economic_diagnostic)
++            if economic_diagnostic is not None
++            else None
++        ),
+         "confirm_command": (
+             "start --confirm-start --confirm-plan-digest " + preview.preview_digest
+         ),
+diff --git a/gridlab/tests/test_initial_epoch.py b/gridlab/tests/test_initial_epoch.py
+index 782b105..30ec5d4 100644
+--- a/gridlab/tests/test_initial_epoch.py
++++ b/gridlab/tests/test_initial_epoch.py
+@@ -28,6 +28,7 @@ from gridlab.canonical.initial_epoch import (
+     PrincipalFeasibilityReport,
+     RuleFeeContract,
+     derive_initial_epoch,
++    derive_initial_epoch_with_economic_diagnostic,
+ )
+ from gridlab.canonical.plan import (
+     VenueRuleEvidence,
+@@ -854,6 +855,156 @@ def test_positive_adjacent_cycle_report_and_post_only_policy_are_admitted_determ
+     )
+ 
+ 
++def test_rejected_plan_exposes_exact_adjacent_cycle_economics_without_changing_activation() -> None:
++    configuration = replace(
++        strategy(Spacing.ARITHMETIC),
++        rung_count=3,
++        fixed_quote_principal=exact("15.00", "quote_quantity"),
++        maker_fee=exact("0.0200", "fee_rate"),
++    )
++    evidence = observation()
++    inputs = {
++        "configuration": configuration,
++        "observation": evidence,
++        "decision_time": DomainTime(BOUNDARY),
++        "activation_price": exact("100", "price"),
++        "derivation_causation_id": "sha256:" + "a" * 64,
++        "venue_rules": venue_rules(),
++        "bootstrap_evidence": BootstrapEvidence.incomplete(),
++        "initial_roles": ("BUY",),
++    }
++
++    ordinary = derive_initial_epoch(**inputs)
++    diagnosed, report = derive_initial_epoch_with_economic_diagnostic(**inputs)
++
++    assert diagnosed == ordinary
++    assert diagnosed.lifecycle is ActivationLifecycle.REJECTED
++    assert diagnosed.epoch is None
++    assert diagnosed.ladder_placement_allowed is False
++    assert report is not None
++    assert report.economic_status == "REJECTED"
++    assert report.symbol == "BTCEUR"
++    assert report.observation_id == evidence.observation_id
++    assert report.reference_price.decimal == Decimal("100.00")
++    assert report.observation_time == evidence.event_time
++    assert report.grid_lower.decimal == Decimal("96.00")
++    assert report.grid_upper.decimal == Decimal("104.00")
++    assert report.spacing is Spacing.ARITHMETIC
++    assert report.rung_count == 3
++    assert report.initial_order_count == 1
++    assert report.initial_buy_principal.decimal == Decimal("15.00")
++    assert report.quote_envelope.decimal == Decimal("250.00")
++    assert report.fee_reserve.decimal == Decimal("5.00")
++
++    cycle = report.cycles[0]
++    assert cycle.intended_buy_price.decimal == Decimal("96.00")
++    assert cycle.quantized_buy_price.decimal == Decimal("96.00")
++    assert cycle.intended_sell_price.decimal == Decimal("100.00")
++    assert cycle.quantized_sell_price.decimal == Decimal("100.00")
++    assert cycle.buy_quantity.decimal == Decimal("0.15625")
++    assert cycle.net_sell_quantity.decimal == Decimal("0.15312")
++    assert cycle.gross_buy_cost.decimal == Decimal("15.00000")
++    assert cycle.gross_sell_proceeds.decimal == Decimal("15.31200")
++    assert cycle.assumed_buy_fee_quote.decimal == Decimal("0.3000000")
++    assert cycle.assumed_sell_fee_quote.decimal == Decimal("0.30624000")
++    assert cycle.execution_rounding_allowance.decimal == Decimal("0.00306240")
++    assert cycle.required_safety_margin.decimal == Decimal("0.00153120")
++    assert cycle.net_cycle_margin.decimal == Decimal("-0.29883360")
++    assert cycle.required_inequality == "net_cycle_margin > 0"
++    assert cycle.shortfall.decimal == Decimal("0.29883360")
++    assert cycle.tick_size.decimal == Decimal("0.01")
++    assert cycle.step_size.decimal == Decimal("0.00001")
++    assert cycle.minimum_notional.decimal == Decimal("5.00")
++
++
++def test_diagnostic_preserves_quantized_operands_when_order_filter_rejects_before_cycles() -> None:
++    configuration = replace(
++        strategy(Spacing.ARITHMETIC),
++        rung_count=3,
++        fixed_quote_principal=exact("15.00", "quote_quantity"),
++    )
++    rules = replace(
++        venue_rules(),
++        minimum_quantity=exact("0.155", "base_quantity"),
++    )
++
++    activation, report = derive_initial_epoch_with_economic_diagnostic(
++        configuration=configuration,
++        observation=observation(),
++        decision_time=DomainTime(BOUNDARY),
++        activation_price=exact("100", "price"),
++        derivation_causation_id="sha256:" + "a" * 64,
++        venue_rules=rules,
++        bootstrap_evidence=BootstrapEvidence.incomplete(),
++        initial_roles=("BUY",),
++    )
++
++    assert activation.lifecycle is ActivationLifecycle.REJECTED
++    assert activation.epoch is None
++    assert report is not None
++    assert report.economic_status == "NOT_EVALUATED"
++    assert report.evaluation_reasons == ("quantized_obligation_below_minimum_quantity",)
++    assert report.quote_reservation_complete is False
++    assert report.quote_envelope_passes is None
++    assert [item.rung.role for item in report.rung_evaluations] == [
++        "BUY",
++        "INACTIVE",
++        "SELL",
++    ]
++    assert [item.rung.price.decimal for item in report.rung_evaluations] == [
++        Decimal("96.00"),
++        Decimal("100.00"),
++        Decimal("104.00"),
++    ]
++    assert report.minimum_quantity.decimal == Decimal("0.155")
++    assert report.principal_per_rung.decimal == Decimal("15.00")
++    rejected_sell = report.rung_evaluations[2]
++    assert rejected_sell.evaluation_status == "REJECTED"
++    assert rejected_sell.rejection_reason == "quantized_obligation_below_minimum_quantity"
++    assert rejected_sell.quantity_before_rounding is not None
++    assert rejected_sell.quantity_before_rounding.decimal == Decimal("15") / Decimal("104")
++    assert rejected_sell.quantized_quantity is not None
++    assert rejected_sell.quantized_quantity.decimal == Decimal("0.14423")
++    assert rejected_sell.notional is not None
++    assert rejected_sell.notional.decimal == Decimal("14.99992")
++
++
++def test_diagnostic_preserves_fee_adjusted_cycle_quantity_rejected_by_minimum() -> None:
++    configuration = replace(
++        strategy(Spacing.ARITHMETIC),
++        rung_count=3,
++        fixed_quote_principal=exact("15.00", "quote_quantity"),
++        maker_fee=exact("0.1000", "fee_rate"),
++    )
++    rules = replace(
++        venue_rules(),
++        minimum_quantity=exact("0.142", "base_quantity"),
++    )
++
++    activation, report = derive_initial_epoch_with_economic_diagnostic(
++        configuration=configuration,
++        observation=observation(),
++        decision_time=DomainTime(BOUNDARY),
++        activation_price=exact("100", "price"),
++        derivation_causation_id="sha256:" + "a" * 64,
++        venue_rules=rules,
++        bootstrap_evidence=BootstrapEvidence.incomplete(),
++        initial_roles=("BUY",),
++    )
++
++    assert activation.lifecycle is ActivationLifecycle.REJECTED
++    assert report is not None
++    assert report.economic_status == "REJECTED"
++    assert report.evaluation_reasons == ("adjacent_cycle_quantity_below_minimum_quantity",)
++    cycle = report.cycles[0]
++    assert cycle.sell_quantity_before_rounding.decimal == Decimal("0.140625")
++    assert cycle.net_sell_quantity.decimal == Decimal("0.14062")
++    assert cycle.sell_quantity_rounding_residual.decimal == Decimal("0.000005")
++    assert cycle.minimum_quantity.decimal == Decimal("0.142")
++    assert cycle.minimum_quantity_met is False
++    assert cycle.economic_status == "REJECTED_FILTER"
++
++
+ @pytest.mark.parametrize(
+     ("trend", "volatility", "state"),
+     [
 diff --git a/gridlab/tests/test_ticket117_order_decisions.py b/gridlab/tests/test_ticket117_order_decisions.py
 index 5234d39..abe3b43 100644
 --- a/gridlab/tests/test_ticket117_order_decisions.py
@@ -2090,10 +2904,198 @@ index 5234d39..abe3b43 100644
      projection = AllocationProjection.initial("run-1", "allocation-1")
      projection = replace(
 diff --git a/gridlab/tests/test_ticket164_testnet_application.py b/gridlab/tests/test_ticket164_testnet_application.py
-index b2bab9e..1c8e4c9 100644
+index b2bab9e..93bbd5a 100644
 --- a/gridlab/tests/test_ticket164_testnet_application.py
 +++ b/gridlab/tests/test_ticket164_testnet_application.py
-@@ -1712,7 +1712,14 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
+@@ -1085,6 +1085,187 @@ def test_plan_preview_command_reports_exact_runtime_digest_without_starting(
+     }
+ 
+ 
++def test_rejected_canonical_plan_writes_non_actionable_economic_diagnostic(
++    tmp_path: Path,
++    capsys: pytest.CaptureFixture[str],
++) -> None:
++    from gridlab.runtime.testnet_application import TestnetCanonicalPlanRejected
++
++    database = tmp_path / "eth-strategy.sqlite3"
++    rejection_file = tmp_path / "eth-strategy-rejected.json"
++    env = {
++        "GRIDLAB_TESTNET_MODE": "strategy",
++        "GRIDLAB_TESTNET_DATABASE": str(database),
++        "GRIDLAB_TESTNET_SYMBOL": "ETHUSDT",
++        "GRIDLAB_TESTNET_BASE_ASSET": "ETH",
++        "GRIDLAB_TESTNET_QUOTE_ASSET": "USDT",
++        "GRIDLAB_TESTNET_READINESS_SECONDS": "300",
++        "GRIDLAB_TESTNET_ACTIVE_SECONDS": "300",
++        "GRIDLAB_TESTNET_MAX_OPEN_ORDERS": "4",
++        "GRIDLAB_TESTNET_MAX_PLACEMENT_INTENTS": "8",
++        "GRIDLAB_TESTNET_MAX_ORDER_USDT": "25",
++        "GRIDLAB_TESTNET_MAX_MANAGED_CAPITAL_USDT": "100",
++        "GRIDLAB_TESTNET_FEE_HEADROOM_USDT": "5",
++        "GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT": "15",
++        "GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT": "50",
++        "GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION": "0",
++    }
++    config_result = application_main(["config"], environ=env)
++    config_report = json.loads(capsys.readouterr().out)
++    assert config_result == 0
++    assert config_report["mode"] == "strategy"
++    assert config_report["symbol"] == "ETHUSDT"
++    assert config_report["readiness_deadline_seconds"] == 300
++    assert config_report["active_duration_seconds"] == 300
++    assert config_report["max_open_managed_orders"] == 4
++    assert config_report["max_new_placement_intents"] == 8
++    assert config_report["max_order_quote_notional_usdt"] == "25"
++    assert config_report["max_managed_capital_usdt"] == "100"
++    assert config_report["fee_headroom_usdt"] == "5"
++    assert config_report["grid_quote_principal_usdt"] == "15"
++    assert config_report["initial_quote_allocation_usdt"] == "50"
++
++    activation = SimpleNamespace(
++        epoch=None,
++        lifecycle=SimpleNamespace(value="REJECTED"),
++        ladder_placement_allowed=False,
++        gates=(
++            SimpleNamespace(
++                name="adjacent_cycle_economics",
++                outcome=SimpleNamespace(value="FAILED"),
++                reason="adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin",
++            ),
++        ),
++    )
++    diagnostic = {
++        "schema_version": "initial-epoch-economic-diagnostic/v1",
++        "symbol": "ETHUSDT",
++        "economic_status": "REJECTED",
++        "quote_envelope": ExactDecimal.parse("50", kind="quote_quantity"),
++        "cycles": [
++            {
++                "gross_buy_cost": ExactDecimal.parse("15", kind="quote_quantity"),
++                "gross_sell_proceeds": ExactDecimal.parse("15.312", kind="quote_quantity"),
++                "net_cycle_margin": ExactDecimal.parse("-0.2988336", kind="quote_quantity"),
++                "required_inequality": "net_cycle_margin > 0",
++                "shortfall": ExactDecimal.parse("0.2988336", kind="quote_quantity"),
++            }
++        ],
++    }
++    rejected = TestnetCanonicalPlanRejected(
++        activation=activation,
++        economic_diagnostic=diagnostic,
++    )
++    factory_calls: list[TestnetApplicationConfig] = []
++
++    def reject_plan(config: TestnetApplicationConfig) -> object:
++        factory_calls.append(config)
++        raise rejected
++
++    result = application_main(
++        ["plan-preview", "--economic-rejection-file", str(rejection_file)],
++        fresh_run_factory=reject_plan,
++        clock=lambda: _NOW,
++        environ=env,
++    )
++    report = json.loads(capsys.readouterr().out)
++    artifact = json.loads(rejection_file.read_text(encoding="utf-8"))
++
++    assert result == 2
++    assert factory_calls and factory_calls[0].symbol == "ETHUSDT"
++    assert report == artifact
++    assert report["status"] == "REJECTED"
++    assert report["actionable"] is False
++    assert report["start_authorization_allowed"] is False
++    assert report["order_submission_authorized"] is False
++    assert report["preview_digest"] is None
++    assert report["plan_authorization"] is None
++    assert report["economic_diagnostic"]["cycles"][0]["net_cycle_margin"] == {
++        "kind": "quote_quantity",
++        "value": "-0.2988336",
++    }
++    assert report["economic_diagnostic"]["cycles"][0]["shortfall"]["value"] == "0.2988336"
++    assert not database.exists()
++    assert report["credentials_included"] is False
++    assert report["secrets_included"] is False
++
++
++def test_strategy_plan_preview_carries_diagnostic_separately_from_digest(
++    tmp_path: Path,
++    capsys: pytest.CaptureFixture[str],
++) -> None:
++    from gridlab.runtime.testnet import TestnetPlanPreview
++    from gridlab.runtime.testnet_application import TestnetApplicationStartupSession
++
++    config = TestnetApplicationConfig(
++        database_path=tmp_path / "strategy-preview.sqlite3",
++        mode=TestnetMode.STRATEGY,
++        symbol="ETHUSDT",
++        base_asset="ETH",
++        grid_quote_principal_usdt=Decimal("15"),
++        initial_quote_allocation_usdt=Decimal("50"),
++    )
++    preview = TestnetPlanPreview(
++        schema_version="testnet-plan-preview/v1",
++        epoch_id=content_identity("testnet-eth-preview-epoch/v1", 1),
++        symbol="ETHUSDT",
++        generation_id=content_identity("testnet-eth-preview-generation/v1", 1),
++        venue_rules_id=content_identity("testnet-eth-preview-rules/v1", 1),
++        rung_count=3,
++        gross_base=ExactDecimal.parse("0.15", kind="base_quantity"),
++        gross_quote=ExactDecimal.parse("30", kind="quote_quantity"),
++        previewed_at=_NOW,
++        expires_at=DomainTime(_NOW.value + timedelta(seconds=120)),
++    )
++
++    class _Runtime:
++        testnet_plan_preview = preview
++
++    diagnostic = {
++        "schema_version": "initial-epoch-economic-diagnostic/v1",
++        "economic_status": "PASS",
++        "quote_envelope": ExactDecimal.parse("50", kind="quote_quantity"),
++        "cycles": [
++            {
++                "net_cycle_margin": ExactDecimal.parse("0.12", kind="quote_quantity"),
++                "required_inequality": "net_cycle_margin > 0",
++            }
++        ],
++    }
++    session = TestnetApplicationStartupSession(
++        runtime=_Runtime(),
++        config=config,
++        credential=None,
++        rest_api=None,
++        market_pump=None,
++        private_client=None,
++        private_connection=None,
++        market_ingress=None,
++        active_market_generation=None,
++        latest_closed_klines=(),
++        venue_rules=None,
++        economic_diagnostic=diagnostic,
++    )
++
++    result = application_main(
++        ["plan-preview"],
++        runtime_factory=lambda _config: session,
++        clock=lambda: _NOW,
++        environ={"GRIDLAB_TESTNET_DATABASE": str(config.database_path)},
++    )
++    report = json.loads(capsys.readouterr().out)
++
++    assert result == 0
++    assert report["preview_digest"] == preview.preview_digest
++    assert report["economic_assessment"]["economic_status"] == "PASS"
++    assert report["economic_assessment"]["quote_envelope"] == {
++        "kind": "quote_quantity",
++        "value": "50",
++    }
++    assert report["economic_assessment"]["cycles"][0]["net_cycle_margin"]["value"] == "0.12"
++    assert report["preview_digest"] != report["economic_assessment"]
++
++
+ def test_diagnostic_plan_preview_entrypoint_collects_readiness_before_preview(
+     tmp_path: Path,
+     capsys: pytest.CaptureFixture[str],
+@@ -1712,7 +1893,14 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
          def __init__(self) -> None:
              self.operator_requests = []
              self.continuation_calls = []
@@ -2108,7 +3110,7 @@ index b2bab9e..1c8e4c9 100644
  
          def projection(self):
              return SimpleNamespace(run_id=content_identity("restart-continuation-run", 1))
-@@ -1736,6 +1743,7 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
+@@ -1736,6 +1924,7 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
  
          def continue_testnet_plan(self, *, preview_digest, operator_id, continued_at):
              self.continuation_calls.append((preview_digest, operator_id, continued_at))
@@ -2116,7 +3118,7 @@ index b2bab9e..1c8e4c9 100644
              authorization_id = content_identity(
                  "testnet-plan-authorization/v1",
                  {
-@@ -1757,6 +1765,29 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
+@@ -1757,6 +1946,29 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
              self.testnet_plan_authorization = authorization
              return authorization
  
@@ -2146,7 +3148,7 @@ index b2bab9e..1c8e4c9 100644
      runtime = _Runtime()
      monkeypatch.setattr(
          testnet_application,
-@@ -1780,19 +1811,28 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
+@@ -1780,19 +1992,28 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
      assert runtime.continuation_calls == [
          (preview.preview_digest, "operator-1", _NOW)
      ]
@@ -2177,7 +3179,7 @@ index b2bab9e..1c8e4c9 100644
          TestnetApplicationControl(config=config, clock=lambda: _NOW).invoke(
              failed_runtime,
              action="restart",
-@@ -1804,6 +1844,10 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
+@@ -1804,6 +2025,10 @@ def test_testnet_restart_confirms_start_then_continues_same_plan_after_preview_e
          "START",
          "OPERATOR_STOP",
      ]
@@ -2188,7 +3190,7 @@ index b2bab9e..1c8e4c9 100644
      assert failed_runtime.testnet_plan_authorization is None
  
  
-@@ -2033,6 +2077,9 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
+@@ -2033,6 +2258,9 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
          def process_next(self, *, committed_at):
              return None
  
@@ -2198,7 +3200,7 @@ index b2bab9e..1c8e4c9 100644
          def dispatch_next(self, adapter, *, dispatched_at):
              self.dispatch_calls.append((adapter, dispatched_at, self.stopped))
              if not self.stopped and self.placement_pending:
-@@ -2091,6 +2138,11 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
+@@ -2091,6 +2319,11 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
          "reopen_testnet_application",
          lambda *_args, **_kwargs: runtime,
      )
@@ -2210,7 +3212,7 @@ index b2bab9e..1c8e4c9 100644
      monkeypatch.setattr(
          testnet_application,
          "testnet_application_evidence_report",
-@@ -2391,12 +2443,15 @@ def test_testnet_cli_start_stop_use_explicit_durable_operator_confirmation(
+@@ -2391,12 +2624,15 @@ def test_testnet_cli_start_stop_use_explicit_durable_operator_confirmation(
                  operator_id="operator-1",
              )
              self.admitted_preview_digests = []
@@ -2226,7 +3228,7 @@ index b2bab9e..1c8e4c9 100644
              )
  
          def testnet_budget_snapshot(self):
-@@ -2425,6 +2480,8 @@ def test_testnet_cli_start_stop_use_explicit_durable_operator_confirmation(
+@@ -2425,6 +2661,8 @@ def test_testnet_cli_start_stop_use_explicit_durable_operator_confirmation(
              )
  
          def confirm_operator_command(self, command_id, *, confirmed_at):
@@ -2235,7 +3237,7 @@ index b2bab9e..1c8e4c9 100644
              return SimpleNamespace(
                  admitted=True,
                  command_id=command_id,
-@@ -2662,8 +2719,26 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
+@@ -2662,8 +2900,26 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
      ]
      trade_raw = json.dumps(trade_payload, separators=(",", ":"))
  
@@ -2262,7 +3264,7 @@ index b2bab9e..1c8e4c9 100644
  
          @classmethod
          def load_testnet_seed_snapshot(cls, _path):
-@@ -2694,7 +2769,7 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
+@@ -2694,7 +2950,7 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
          @classmethod
          def reopen_testnet(cls, _path, **kwargs):
              cls.captured = kwargs
@@ -2271,7 +3273,7 @@ index b2bab9e..1c8e4c9 100644
  
      class _RestApi:
          trade_cursor = None
-@@ -2747,7 +2822,7 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
+@@ -2747,7 +3003,7 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
          evidence_sink=retained_overlap.append,
      )
  
@@ -2280,7 +3282,7 @@ index b2bab9e..1c8e4c9 100644
      assert len(retained_overlap) == 1
      assert type(retained_overlap[0]) is TestnetRestOverlapEvidence
      assert retained_overlap[0].trade_history_complete is True
-@@ -2757,6 +2832,19 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
+@@ -2757,6 +3013,19 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
      assert any(getattr(item, "trade_id", None) == 0 for item in observations)
      assert _RuntimeAPI.captured["observed_at"] == _NOW
      assert "synthetic-recovery-secret" not in repr(credential)
@@ -2300,7 +3302,29 @@ index b2bab9e..1c8e4c9 100644
  
  
  def test_testnet_seed_factory_binds_only_current_testnet_inputs(
-@@ -2789,6 +2877,7 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
+@@ -2776,19 +3045,26 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
+     from gridlab.canonical import initial_epoch as canonical_initial_epoch
+ 
+     requested_initial_roles: list[tuple[str, ...]] = []
+-    derive_initial_epoch = canonical_initial_epoch.derive_initial_epoch
++    derive_initial_epoch_with_diagnostic = (
++        canonical_initial_epoch.derive_initial_epoch_with_economic_diagnostic
++    )
+ 
+     def observe_initial_roles(*args, **kwargs):
+         requested_initial_roles.append(tuple(kwargs["initial_roles"]))
+-        return derive_initial_epoch(*args, **kwargs)
++        return derive_initial_epoch_with_diagnostic(*args, **kwargs)
+ 
+-    monkeypatch.setattr(canonical_initial_epoch, "derive_initial_epoch", observe_initial_roles)
++    monkeypatch.setattr(
++        canonical_initial_epoch,
++        "derive_initial_epoch_with_economic_diagnostic",
++        observe_initial_roles,
++    )
+ 
+     config = TestnetApplicationConfig(
+         mode=TestnetMode.STRATEGY,
          database_path=tmp_path / "seed.sqlite3",
          initial_quote_allocation_usdt=Decimal("25"),
          initial_base_allocation=Decimal("0.001"),
@@ -2308,7 +3332,7 @@ index b2bab9e..1c8e4c9 100644
          fee_reserves=(
              TestnetFeeReserveConfig(asset="BNB", quantity=Decimal("0.01")),
          ),
-@@ -2976,22 +3065,53 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
+@@ -2976,22 +3252,53 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
          decision_time=decision_time,
      )
  
@@ -2365,7 +3389,7 @@ index b2bab9e..1c8e4c9 100644
      assert built.initial_quote_allocation_usdt == Decimal("25")
      assert built.context.account_scope_id == identity.account_scope_id
      assert built.context.generation_id == identity.generation_id
-@@ -3341,14 +3461,14 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
+@@ -3341,14 +3648,14 @@ def test_testnet_seed_factory_binds_only_current_testnet_inputs(
  
  
  @pytest.mark.parametrize(
@@ -2383,7 +3407,7 @@ index b2bab9e..1c8e4c9 100644
  ) -> None:
      import hashlib
  
-@@ -3455,7 +3575,8 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
+@@ -3455,7 +3762,8 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
  
          def __init__(self) -> None:
              self.observations = []
@@ -2393,7 +3417,7 @@ index b2bab9e..1c8e4c9 100644
              self.marker = None
  
          def admit_testnet_observation(self, **kwargs):
-@@ -3477,11 +3598,21 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
+@@ -3477,11 +3785,21 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
                  observed_at=account_state.received_time,
              )
  
@@ -2418,7 +3442,7 @@ index b2bab9e..1c8e4c9 100644
      session = TestnetApplicationStartupSession(
          runtime=runtime,
          config=TestnetApplicationConfig(database_path=tmp_path / "active-fill.sqlite3"),
-@@ -3494,6 +3625,7 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
+@@ -3494,6 +3812,7 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
          active_market_generation=object(),
          latest_closed_klines=(),
          venue_rules=object(),
@@ -2426,7 +3450,7 @@ index b2bab9e..1c8e4c9 100644
      )
      monkeypatch.setattr(
          TestnetApplicationStartupSession,
-@@ -3538,10 +3670,15 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
+@@ -3538,10 +3857,15 @@ def test_authenticated_active_fill_refreshes_rest_and_only_full_fill_admits_cons
      assert runtime.marker is not None
      assert any("execution" in item for item in runtime.observations)
      assert any("account_state" in item for item in runtime.observations)
@@ -2446,7 +3470,7 @@ index b2bab9e..1c8e4c9 100644
  
  
  def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
-@@ -3602,3 +3739,1086 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
+@@ -3602,3 +3926,1086 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
      assert session.latest_closed_klines[0].source_sequence == 2
      assert session.current_best_bid_event is current_btc
      assert session.fee_reserve_best_bid_events == (current_fee,)
