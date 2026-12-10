@@ -348,6 +348,51 @@ def test_independent_observation_latency_and_residual_preserve_500ms_bound() -> 
     assert abs(residual_check.residual_ms) + residual_check.uncertainty_ms > Decimal("500")
 
 
+def test_slow_offset_check_fails_closed_and_can_revalidate_before_next_calibration() -> None:
+    source, transport, discipline = _discipline(source=_ManualTime(
+        server_minus_host_ms=120, round_trip_seconds=0.420,
+    ))
+    discipline.synchronize()
+    assert _independent_observation(discipline, transport).healthy
+    source.round_trip_seconds = 0.547
+    source.response_residual_ms = 25
+    failed = _independent_observation(discipline, transport)
+    assert failed.reason == "corrected_clock_offset_exceeds_500ms"
+    assert abs(failed.residual_ms) + failed.uncertainty_ms > Decimal("500")
+    assert not discipline.placement_ready
+    assert not discipline.refresh_due
+    assert not discipline.validation_retry_due
+
+    source.advance(0.5)
+    assert discipline.validation_retry_due
+    source.round_trip_seconds = 0.420
+    source.response_residual_ms = 0
+    assert _independent_observation(discipline, transport).healthy
+    assert discipline.placement_ready
+    assert not discipline.validation_retry_due
+
+
+def test_repeated_uncertainty_failures_recalibrate_before_routine_refresh() -> None:
+    source, transport, discipline = _discipline(source=_ManualTime(round_trip_seconds=0.516))
+    discipline.synchronize()
+    source.round_trip_seconds = 0.500
+    assert _independent_observation(discipline, transport).reason == "clock_offset_uncertainty_exceeds_500ms"
+    assert not discipline.refresh_due
+    source.advance(0.5)
+    assert _independent_observation(discipline, transport).reason == "clock_offset_uncertainty_exceeds_500ms"
+    assert not discipline.refresh_due
+    source.advance(5)
+    assert discipline.refresh_due
+    assert not discipline.placement_ready
+
+    source.round_trip_seconds = 0.390
+    assert discipline.refresh_if_due()
+    assert not discipline.refresh_due
+    assert not discipline.placement_ready
+    assert _independent_observation(discipline, transport).healthy
+    assert discipline.placement_ready
+
+
 def test_wall_clock_jump_during_calibration_is_rejected() -> None:
     source = _ManualTime(wall_jump_ms=125)
     _, _, discipline = _discipline(source=source)

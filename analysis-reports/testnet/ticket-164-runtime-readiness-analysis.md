@@ -331,3 +331,122 @@ Files changed in the hybrid continuation:
 Keep external M3 blocked. The hybrid improved observed quote readiness, and the five-minute result still had material clock downtime, a brief account freshness loss, and one quote freshness loss. Preserve the existing gates. Partial-depth cadence and independently comparable frame-by-frame public delivery remain unverified. A REST timeout, rate limit, stale snapshot, or public generation failure can still remove decision readiness. The run exercises the actual read-only connectors and market selection, while the trading lifecycle, order consequences and STOP remain recorded-fixture evidence for this change.
 
 Initial diagnostic evidence is `.studio/testnet/m3-eth-15-150-20261210-readiness-initial.json`. Follow-up evidence is `.studio/testnet/m3-eth-15-150-20261210-readiness-follow-up.json`. Their SHA-256 hashes are respectively `99581519d62fb75a18063128949dc00cd9ca462fe680f05bb94b7d4de554b6fb` and `afc5579bb007a650f9dec62dcf1fb359857ea5b7a03c9fd95899f719bbb87069`. Both diagnostics exercise read-only inputs. Neither establishes live M3 PASS.
+
+## Clock validation and recovery from the 94.09% baseline
+
+The `c4cbdf3` artifact establishes that a validation crossed the effective 500 ms bound. It also establishes why unavailability lasted 14.735 seconds. A failed clock check stayed in force until the next routine check, and the diagnostic published the resulting typed clock evidence only when the shared account/Kline worker completed. The artifact has final clock metrics and stage timings without the failed check's individual RTT, residual, or uncertainty. That prevents exact retrospective attribution to server timing, request-path delay or host scheduling within the round trip.
+
+| Time from diagnostic start | Evidence |
+|---:|---|
+| 74.187–75.843 s | Previous scheduled recalibration and independent validation stage, 1.656 s total |
+| 130.015–130.562 s | Later validation stage took 547 ms |
+| 130.671–143.500 s | `corrected_clock_offset_exceeds_500ms` for 12.829 s |
+| 143.500–143.937 s | `clock_not_validated` during replacement calibration verification |
+| 143.937–145.406 s | Live discipline was validated while the consumer still retained the old rejected clock evidence, pending account overlap |
+
+### Clock lifecycle and controlled reproduction
+
+Calibration attempts three public server-time samples inside the shared REST budget. Each sample measures raw server-minus-host offset from the UTC wall midpoint, RTT from monotonic elapsed time, and the disagreement of the elapsed clocks. The sample filter requires RTT at most 1,000 ms, absolute raw offset at most 5,000 ms and wall/monotonic disagreement at most 100 ms. At least two samples must agree within a 500 ms offset spread. The lowest-RTT usable sample supplies the effective epoch. The calibration uncertainty rounds up half its RTT, half the offset spread, wall/monotonic disagreement, and a 1 ms allowance. Signing and independent observations use the effective time advanced by monotonic elapsed time. The OS wall clock is used for calibration and raw offset diagnostics.
+
+The independent check compares Binance time with the effective request/receipt midpoint. It adds half that check's RTT, rounded up, to calibration uncertainty. The gate requires absolute corrected residual plus combined uncertainty at most **500 ms**. A calibration alone grants no readiness. Scheduled recalibration is every 60 seconds and calibration/validation must stay within the existing 90-second age bound. A rejected recalibration remains fail-closed with the existing refresh retry schedule.
+
+The deterministic fixture calibrates with a +120 ms raw server-minus-host offset and about 420 ms RTT, advances wall and monotonic clocks together, then validates with 547 ms RTT and +25 ms residual. The same refusal results from about 211 ms calibration uncertainty plus 274 ms independent-read uncertainty and the residual, despite a stable host clock. A later short successful read restores readiness; a rejected reading never opens the gate. The fixture establishes that modest latency and residual together are sufficient. It does not reconstruct the exact failed sample. A large raw offset alone is corrected, and changing Windows time was neither required nor performed. Windows Time service status was unavailable to the process, so the historical host synchronization state remains unverified. [Spot Testnet server-time endpoint](https://developers.binance.com/en/docs/products/spot/testnet/rest-api#check-server-time)
+
+The application rechecks a rejected independent sample after at least 0.5 s, with one clock read in flight. The diagnostic publishes each completed clock result independently from the account/Kline worker, keeps sampling market evidence, and retains per-check offset, residual, RTT, uncertainty, calibration age and wall-versus-monotonic disagreement distributions. Becoming eligible again still requires a passing independent measurement. There is a bounded gap while a freshly installed calibration awaits its independent check. The runtime's active path also uses the failed-validation retry schedule.
+
+```mermaid
+sequenceDiagram
+    participant C as Testnet clock
+    participant T as Public server time
+    participant D as Readiness diagnostic
+    participant A as Account and Kline worker
+    C->>T: Three bounded calibration samples
+    T-->>C: Epoch and measured round trips
+    C->>T: Independent validation
+    par Clock recovery
+        T-->>C: Corrected bound exceeds 500 ms
+        C-->>D: Publish clock refusal
+        Note over C: Wait at least 0.5 s
+        C->>T: New independent validation
+        T-->>C: Passing corrected bound
+        C-->>D: Publish fresh validated clock evidence
+    and Account and market
+        A-->>D: Publish authenticated account and Kline evidence
+        Note over D: Continue consuming quote records
+    end
+```
+
+### Completed public depth comparison
+
+The collector opened its evidence file exclusively before opening its WebSocket. The writable location is the canonical workspace's local `.studio/testnet/` directory, while the feature checkout remains the source directory. This directory is untracked on the current main checkout. Use an absolute fresh path there and preflight create/write/close permissions before any authenticated diagnostic. The original evidence was preserved.
+
+The credential-free ETHUSDT capture measured 295.029 s connected. `bookTicker`, incremental depth and partial depth5 produced 87, 94 and 63 frames. Their largest gaps were 16.713, 16.417 and 16.984 s. Partial depth5 median gap was 2.986 s, and 21 of its gaps exceeded five seconds. Partial depth continued in all 22 ticker gaps over five seconds. Incremental depth continued in 21 of those gaps, with no observed update-range gaps or regressions across the capture. The single receive timeout coincided with the planned observation end. That establishes sampling continuity evidence, while payloads outside the captured update ranges remain unknown.
+
+Exact decimal comparisons at shared native update IDs matched on price and quantity on both sides for all 19 ticker/partial pairs, all 19 REST/partial pairs and all 7 REST/ticker pairs. There were 20 successful small public REST reads at 291.918 ms median latency. This establishes agreement for the comparable pairs and confirms that a WebSocket can keep delivering other valid data while the ticker is quiet. Partial depth5 itself did not meet the five-second freshness condition in this window. [Spot Testnet stream semantics](https://developers.binance.com/en/docs/products/spot/testnet/web-socket-streams)
+
+Evidence file `.studio/testnet/m3-eth-20261210-public-depth-comparison-verified.json` in the canonical workspace. SHA-256 `1ae61e60d69cc8e2d2171f34291185755c9e877c0f241a1f8b84c580726c8d00`.
+
+The quote fallback review found one in-flight bounded read, a one-second global schedule and three-second per-symbol schedule, existing safe-GET retry and throttle handling, and independent sequencing of WebSocket ingestion. Completion is rejected on generation replacement, a newer selected mark, an older update ID than observed depth, or request/receipt expiry. Same-update disagreement fails closed. The durable projection also compares observed and received times. No quote-source policy changes were made for clock recovery.
+
+### Authenticated five-minute result
+
+The same ETHUSDT profile ran once through the actual read-only connectors with `readiness-diagnostic --observe-seconds 300`. The process exited 0 with `OBSERVED`, zero order actions and no journal created. The startup-to-first-ready time was 63.844 s and the total process span was 369.172 s. One account transport operation was pending at cutoff, and the clock worker finished inside the window.
+
+| Metric | Baseline `c4cbdf3` | Clock recovery build |
+|---|---:|---:|
+| Post-sync observation | 300.000 s | 300.000 s |
+| Technical readiness | 282.279 s / 94.09% | 294.689 s / 98.23% |
+| Total unavailable | 17.721 s | 5.311 s |
+| Longest uninterrupted ready interval | 66.609 s | 54.844 s |
+| Largest interruption | 14.735 s, clock validation and publication | 1.437 s, quote freshness |
+| Selected quote sources over capture | 83 ticker, 70 REST | 113 ticker, 91 REST |
+| REST quote confirmations over capture | 77 attempts, 385 weight units | 102 attempts, 510 weight units, all 2xx |
+| Selected / superseded or expired REST quotes | 70 / 7 | 91 / 11 |
+| REST quote RTT mean / max | 418 / 657 ms | 447 / 1,469 ms |
+| bookTicker p50/p95/max interarrival | 594 / 16,360 / 16,656 ms | 0 / 16,250 / 16,656 ms |
+| Diff depth p50/p95/max interarrival | 907 / 10,735 / 16,563 ms | 1,516 / 12,297 / 16,406 ms |
+| Raw and handoff max queue residence | 16 and 0 ms | 16 and 47 ms |
+| Last quote, account and Kline receipt age | 1.594 / 0.187 / 6.719 s | 2.312 / 2.391 / 7.031 s |
+| Market continuity | One bridged snapshot, zero failures | One bridged snapshot, zero generation closures or fatal incidents |
+
+#### Every post-sync interruption
+
+| Start after synchronization | Duration | Observed cause |
+|---:|---:|---|
+| 52.438 s | 1.437 s | `current_bbo_unavailable` |
+| 61.031 s | 0.328 s | `clock_not_validated` during scheduled calibration verification |
+| 96.359 s | 0.875 s | `corrected_clock_offset_exceeds_500ms`, 44 ms residual + 468 ms uncertainty = 512 ms |
+| 122.172 s | 0.437 s | `clock_not_validated` during scheduled calibration verification |
+| 145.641 s | 1.000 s | `corrected_clock_offset_exceeds_500ms`, 51 ms residual + 457 ms uncertainty = 508 ms |
+| 183.469 s | 0.344 s | `clock_not_validated` during scheduled calibration verification |
+| 197.188 s | 0.437 s | `closed_kline_evidence_stale` |
+| 244.703 s | 0.453 s | `clock_not_validated` during scheduled calibration verification |
+
+All eight interruptions recovered within the window. Scheduled verification gaps accounted for 1.562 s and the two corrected-offset refusals accounted for 1.875 s. The quote and Kline losses accounted for the other 1.874 s. The trace reports the quote and Kline freshness gate causes. It does not tie the quote loss to a particular unselected response or establish the underlying Kline delivery delay. There were no post-sync account-age interruptions.
+
+#### Clock distributions
+
+There were 29 post-sync checks, of which 27 passed. Distribution values are in milliseconds unless marked seconds. The artifact includes the individual observations and the separate startup-inclusive distribution.
+
+| Measurement | Minimum | p50 | p95 | Maximum |
+|---|---:|---:|---:|---:|
+| Raw host minus effective time | -75.013 | -64.711 | -53.398 | -52.070 |
+| Selected raw server-minus-host offset | 61.218 | 65.013 | 73.600 | 73.600 |
+| Corrected residual | -23.5 | 11 | 44 | 51 |
+| Selected calibration RTT | 390 | 391 | 406 | 406 |
+| Independent validation RTT | 375 | 422 | 484 | 515 |
+| Calibration uncertainty | 199 | 216 | 241 | 241 |
+| Combined validation uncertainty | 402 | 429 | 468 | 468 |
+| Effective bound | 402.5 | 444 | 508 | 512 |
+| Selected sample wall/monotonic disagreement | 0.654 | 7.728 | 11 | 11 |
+| Calibration age (s) | 0.375 | 23.484 | 59.281 | 59.375 |
+
+Before synchronization, the initial calibration selected a 516 ms RTT sample with 94.724 ms sample spread and a 313 ms calibration uncertainty. It caused 57 `clock_offset_uncertainty_exceeds_500ms` refusals. Even a 390 ms independent read gave a 508 ms combined bound before adding any residual. Effective raw offset stayed within tens of milliseconds and calibration age was within bounds. A lower-uncertainty recalibration allowed readiness. This is measured evidence of RTT and calibration uncertainty consuming the safety budget. It does not indicate a 500 ms Windows wall-clock error.
+
+The sustained run used the independent revalidation worker and short retry. In response to the observed startup failure, the final code additionally makes recalibration due after two consecutive uncertainty-only failures, with at least five seconds between calibrations and the existing five-second backoff after recalibration failure. This avoids repeating a check for a full 60-second cycle when the installed estimate cannot validate. The replacement still requires an independent passing check. The early recalibration was added and verified locally after the only authorized external run. Its sustained Testnet effect remains unmeasured.
+
+The engineering threshold remains **unmet** by 2.311 s of unavailable time. Periodic calibration verification, occasional latency/residual excursions, and quote and Kline freshness remain measured blockers. The last separate strategy classification was a `TestnetStartRefusal`; the captured build retained its category only. The final code retains its structured reason code in future diagnostics. External M3 remains blocked and needs separate strategy and order-lifecycle qualification.
+
+Evidence file `.studio/testnet/m3-eth-15-150-20261210-clock-recovery.json` in the canonical workspace. SHA-256 `acb4c60ea0df50bcf2d84cb025bcf03e40171a736a0a01e47bfc1f4541b92046`.
+
+Focused verification passed **29 clock, readiness, and BBO cases** including the separately selected diagnostic refusal-code case, plus **7 selected application tests** including the recorded REST-source lifecycle through restart and STOP. The two controlled clock regressions exercise fail-closed revalidation and the bounded early-recalibration trigger.

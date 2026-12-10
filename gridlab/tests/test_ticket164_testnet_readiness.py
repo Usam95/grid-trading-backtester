@@ -21,6 +21,33 @@ from gridlab.runtime.testnet_readiness import (
 from test_ticket164_testnet_application import _FIRST_OPEN_MS, _RecordedKlineTransport, _kline
 
 
+def test_readiness_retains_failed_clock_evidence_after_successful_recheck():
+    ticks = [1.0]
+    trace = ReadinessTrace(monotonic=lambda: ticks[0], startup_seconds=10)
+    trace.observe_clock({
+        "reason": "corrected_clock_offset_exceeds_500ms",
+        "corrected_residual_ms": "-25",
+        "validation_uncertainty_ms": "484",
+        "validation_round_trip_ms": "547",
+    })
+    ticks[0] += 0.9
+    trace.observe_clock({
+        "reason": None,
+        "corrected_residual_ms": "3",
+        "validation_uncertainty_ms": "422",
+        "validation_round_trip_ms": "420",
+    })
+
+    report = trace.report()
+    assert report["clock_validation_counts"] == {
+        "corrected_clock_offset_exceeds_500ms": 1, "healthy": 1,
+    }
+    assert report["clock_observations"][0]["effective_bound_ms"] == 509
+    assert report["clock_distributions"]["validation_round_trip_ms"] == {
+        "count": 2, "min": 420, "p50": 420, "p95": 547, "max": 547,
+    }
+
+
 def test_readiness_trace_binds_deadline_and_measures_elapsed_intervals():
     ticks = [1.0]
     trace = ReadinessTrace(monotonic=lambda: ticks[0], startup_seconds=10)
@@ -123,9 +150,12 @@ def test_preview_preserves_stage_evidence_when_initial_reads_exhaust_shared_budg
     assert "fixture-secret" not in evidence_file.read_text()
 
 
-@pytest.mark.parametrize("account_drift", (False, True))
+@pytest.mark.parametrize(
+    ("account_drift", "strategy_refusal"),
+    ((False, False), (True, False), (False, True)),
+)
 def test_read_only_diagnostic_keeps_technical_readiness_separate_from_regime(
-    tmp_path, monkeypatch, account_drift,
+    tmp_path, monkeypatch, account_drift, strategy_refusal,
 ):
     rows = [_kline(_FIRST_OPEN_MS + index * 60_000) for index in range(120)]
     base = datetime.fromtimestamp((int(rows[-1][6]) + 4000) / 1000, tz=timezone.utc)
@@ -173,7 +203,7 @@ def test_read_only_diagnostic_keeps_technical_readiness_separate_from_regime(
 
     rest = Rest()
     discipline = SimpleNamespace(
-        refresh_due=False, placement_ready=True,
+        refresh_due=False, validation_retry_due=False, placement_ready=True,
         report=lambda: {"reason": None, "validation_reason": None, "placement_ready": True},
         observe=lambda *args, **kwargs: SimpleNamespace(healthy=True, evidence_id="sha256:" + "2" * 64),
     )
@@ -226,6 +256,10 @@ def test_read_only_diagnostic_keeps_technical_readiness_separate_from_regime(
     monkeypatch.setattr(app, "_TestnetMarketRecordPump", lambda *args, **kwargs: Pump())
 
     def ineligible(**kwargs):
+        if strategy_refusal:
+            from gridlab.runtime.testnet import TestnetStartRefusal
+
+            raise TestnetStartRefusal("SAFETY_POSTURE_REFUSED", "recorded strategy refusal")
         raise app.TestnetCanonicalPlanRejected(
             activation=SimpleNamespace(gates=(SimpleNamespace(
                 name="regime_confirmed", reason="unconfirmed_classification",
@@ -246,7 +280,12 @@ def test_read_only_diagnostic_keeps_technical_readiness_separate_from_regime(
         assert report["timing"]["failed_stage"] == "authenticated_rest_overlap"
     else:
         assert report["status"] == "OBSERVED", report
-        assert report["strategy_eligibility"]["status"] == "INELIGIBLE"
+        if strategy_refusal:
+            assert report["strategy_eligibility"] == {
+                "status": "REFUSED", "reason_code": "SAFETY_POSTURE_REFUSED",
+            }
+        else:
+            assert report["strategy_eligibility"]["status"] == "INELIGIBLE"
         assert report["timing"]["readiness"]["ready_ms"] >= 900
         assert report["timing"]["clock_validation_counts"]["healthy"] >= 1
         assert private.stopped.is_set()

@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import threading
 import time
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Mapping
 
 
 class TestnetReadinessDeadline(TimeoutError):
@@ -72,6 +72,7 @@ class TestnetReadinessTrace:
         self._interruptions: Counter[str] = Counter()
         self.last_evidence: dict[str, object] = {}
         self.clock_checks: Counter[str] = Counter()
+        self._clock_observations: list[dict[str, object]] = []
 
     def remaining(self) -> float:
         deadline = self.deadline
@@ -147,6 +148,55 @@ class TestnetReadinessTrace:
                 # This safe-GET path is the fixed limit=5 confirmation read.
                 # The connector's bootstrap uses a distinct limit=500 client.
                 bucket["estimated_request_weight"] = 5 * bucket["attempts"]
+
+    def observe_clock(self, report: Mapping[str, object]) -> None:
+        names = (
+            "sample_server_minus_host_offset_ms",
+            "raw_local_clock_deviation_ms",
+            "corrected_residual_ms",
+            "sample_round_trip_ms",
+            "validation_round_trip_ms",
+            "uncertainty_ms",
+            "validation_uncertainty_ms",
+            "sample_spread_ms",
+            "sample_age_seconds",
+            "sample_wall_monotonic_disagreement_ms",
+        )
+        observation: dict[str, object] = {
+            "elapsed_ms": _ms(self.monotonic() - self.started),
+            "calibration_evidence_id": report.get("calibration_evidence_id"),
+            "validation_evidence_id": report.get("validation_evidence_id"),
+            "reason": report.get("reason"),
+        }
+        for name in names:
+            value = report.get(name)
+            if isinstance(value, (str, int, float)):
+                observation[name] = round(float(value), 3)
+        if "corrected_residual_ms" in observation and "validation_uncertainty_ms" in observation:
+            observation["effective_bound_ms"] = round(
+                abs(observation["corrected_residual_ms"]) + observation["validation_uncertainty_ms"], 3
+            )
+        with self._lock:
+            self.clock_checks[str(observation["reason"] or "healthy")] += 1
+            if len(self._clock_observations) < self._MAX_SAMPLES:
+                self._clock_observations.append(observation)
+
+    def _clock_distributions(self, observations) -> dict[str, object]:
+        fields: dict[str, list[float]] = {}
+        for observation in observations:
+            for name, value in observation.items():
+                if name != "elapsed_ms" and isinstance(value, (int, float)):
+                    fields.setdefault(name, []).append(value)
+        distributions = {}
+        for name, values in fields.items():
+            values.sort()
+            count = len(values)
+            distributions[name] = {
+                "count": count, "min": values[0], "max": values[-1],
+                "p50": values[math.ceil(0.5 * count) - 1],
+                "p95": values[math.ceil(0.95 * count) - 1],
+            }
+        return distributions
 
     def observe_market(self, event) -> None:
         kind = event["event"]
@@ -259,6 +309,8 @@ class TestnetReadinessTrace:
                 for path, values in sorted(self._attempts.items())
             }
             market = self._market_report()
+            clock_checks = dict(self.clock_checks)
+            clock_observations = list(self._clock_observations)
         last_end = self.started
         covered = 0.0
         for stage in sorted(stages, key=lambda span: span["start_monotonic"]):
@@ -311,7 +363,9 @@ class TestnetReadinessTrace:
             "market": market,
             "network_attempt_ms": round(sum(item["elapsed_ms"] for item in attempts.values()), 3),
             "intentional_backoff_ms": round(sum(item["backoff_ms"] for item in attempts.values()), 3),
-            "clock_validation_counts": dict(self.clock_checks),
+            "clock_validation_counts": clock_checks,
+            "clock_observations": clock_observations,
+            "clock_distributions": self._clock_distributions(clock_observations),
             "readiness": {
                 "observed_ms": _ms(measured),
                 "ready_ms": _ms(self._ready_seconds),
@@ -320,6 +374,7 @@ class TestnetReadinessTrace:
                 "interruptions_by_reason": dict(self._interruptions),
                 "post_sync_observation_ms": observation_ms,
                 "post_sync_ready_ms": round(observation_ready_ms, 3),
+                "post_sync_unavailable_ms": round(max(0.0, observation_ms - observation_ready_ms), 3),
                 "post_sync_ready_percent": (
                     round(100 * observation_ready_ms / observation_ms, 2)
                     if observation_ms else None

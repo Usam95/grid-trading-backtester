@@ -42,6 +42,8 @@ MAX_EFFECTIVE_OFFSET_MS = Decimal("500")
 REFRESH_INTERVAL_SECONDS = 60.0
 MAX_SAMPLE_AGE_SECONDS = 90.0
 FAILED_REFRESH_RETRY_SECONDS = 5.0
+FAILED_VALIDATION_RETRY_SECONDS = 0.5
+_CONSECUTIVE_UNCERTAINTY_FAILURES_FOR_REFRESH = 2
 MAX_WALL_MONOTONIC_DISAGREEMENT_MS = Decimal("100")
 
 
@@ -191,6 +193,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
         self._refresh_error: str | None = None
         self._next_refresh_monotonic = 0.0
         self._retry_at_monotonic = 0.0
+        self._consecutive_uncertainty_failures = 0
         self._check_monotonic_by_id: dict[str, float] = {}
 
     def now(self) -> DomainTime:
@@ -296,17 +299,12 @@ class BinanceSpotTestnetClock(ClockCalibration):
             self._refresh_error = None
             self._next_refresh_monotonic = completed + REFRESH_INTERVAL_SECONDS
             self._retry_at_monotonic = 0.0
+            self._consecutive_uncertainty_failures = 0
         return calibration
 
     def refresh_if_due(self) -> bool:
         """Refresh explicitly when due; failures invalidate placement readiness."""
-        now = self._monotonic()
-        with self._lock:
-            due = (
-                self._calibration is None
-                or now >= self._next_refresh_monotonic
-            ) and now >= self._retry_at_monotonic
-        if not due:
+        if not self.refresh_due:
             return False
         try:
             self.synchronize()
@@ -436,9 +434,35 @@ class BinanceSpotTestnetClock(ClockCalibration):
     def refresh_due(self) -> bool:
         now = self._monotonic()
         with self._lock:
+            calibration = self._calibration
             return (
-                (self._calibration is None or now >= self._next_refresh_monotonic)
+                (
+                    calibration is None
+                    or self._refresh_error is not None
+                    or now >= self._next_refresh_monotonic
+                    or (
+                        self._consecutive_uncertainty_failures
+                        >= _CONSECUTIVE_UNCERTAINTY_FAILURES_FOR_REFRESH
+                        and now - calibration.completed_monotonic >= FAILED_REFRESH_RETRY_SECONDS
+                    )
+                )
                 and now >= self._retry_at_monotonic
+            )
+
+    @property
+    def validation_retry_due(self) -> bool:
+        """A low-quality observation needs a new check, independent of calibration."""
+        now = self._monotonic()
+        with self._lock:
+            calibration = self._calibration
+            check = self._last_check
+            return (
+                calibration is not None
+                and self._refresh_error is None
+                and 0 <= now - calibration.completed_monotonic <= MAX_SAMPLE_AGE_SECONDS
+                and check is not None
+                and not check.healthy
+                and now - self._check_monotonic(check.evidence_id) >= FAILED_VALIDATION_RETRY_SECONDS
             )
 
     def report(self) -> dict[str, Any]:
@@ -564,6 +588,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
             "sample_round_trip_ms": format(sample.round_trip_ms, "f"),
             "sample_count": calibration.sample_count,
             "sample_spread_ms": format(calibration.sample_spread_ms, "f"),
+            "sample_wall_monotonic_disagreement_ms": format(sample.wall_monotonic_disagreement_ms, "f"),
             "sample_age_seconds": sample_age_report,
             "validation_round_trip_ms": (
                 format(check.round_trip_ms, "f") if check is not None else None
@@ -680,6 +705,10 @@ class BinanceSpotTestnetClock(ClockCalibration):
         with self._lock:
             self._last_check = check
             self._check_monotonic_by_id = {evidence_id: self._monotonic()}
+            if reason == "clock_offset_uncertainty_exceeds_500ms":
+                self._consecutive_uncertainty_failures += 1
+            else:
+                self._consecutive_uncertainty_failures = 0
         return check
 
     def _reject_calibration(self, reason: str) -> _Calibration:
