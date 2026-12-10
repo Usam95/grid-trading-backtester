@@ -199,3 +199,6 @@ START now revalidates classification/eligibility (STRATEGY_ELIGIBILITY_CHANGED);
 ## M3 attempt 10 - 2026-12-10 - BLOCKED (no order action)
 
 First-run preview refused SAFETY_POSTURE_REFUSED (strategy_input_missing_or_stale, strategy input age ~15.8 s) / startup mark-refresh error; START not reached; no orders. See report section AG.
+
+### Note 2026-12-10 — final readiness orchestration (`82b2c14`)
+Root cause: seed-time strategy-input evaluation on ~16 s-old Kline evidence. Fixed with a pre-seed Kline re-observation and a bounded final readiness boundary (`STARTUP_EVIDENCE_STALE` refusal). Read-only attempt 11 produced a valid preview (digest `sha256:022fad0c…3271`, expired). M3 live strategy START remains unobserved; see report section AH.
