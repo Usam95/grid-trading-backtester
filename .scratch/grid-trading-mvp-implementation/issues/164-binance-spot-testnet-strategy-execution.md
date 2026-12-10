@@ -282,3 +282,12 @@ confirmation within the original deadline. The five-second BBO limit and
 exact plan checks still apply. The corrected admission timing remains
 externally unverified. The one-hour phase remains gated. [Consolidated
 evidence](../../../analysis-reports/testnet/ticket-164-extended-strategy-execution-report.md#one-fresh-external-m3-attempt-after-identity-recovery)
+
+## Answer — External M3 qualification — 2026-12-10
+
+**External M3 passed.** The third bounded attempt placed ETHUSDT maker order
+`2007244`, retained its single durable binding across explicit restart and
+used standard STOP at the original 300-second deadline. STOP canceled the
+unfilled order and verified zero remaining managed orders, unresolved
+commands or reservations. The first two attempts created no placement
+intent. [Consolidated evidence](../../../analysis-reports/testnet/ticket-164-extended-strategy-execution-report.md#external-m3-qualification-on-2026-12-10)

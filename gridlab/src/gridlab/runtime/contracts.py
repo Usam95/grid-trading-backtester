@@ -681,6 +681,35 @@ class TestnetDiagnosticReadinessV1:
 
 MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE = 160
 
+_MAX_TESTNET_SMOKE_DURATION_SECONDS = 300
+_EXTENDED_TESTNET_STRATEGY_DURATIONS_SECONDS = frozenset({3_600, 21_600, 86_400, 259_200})
+
+
+def validate_testnet_active_duration_seconds(purpose: str, duration_seconds: object) -> int:
+    """Validate the bounded active duration for a Testnet run purpose.
+
+    Existing strategy durations through five minutes remain valid. Longer
+    strategy runs are admitted only at the explicitly supported checkpoints;
+    order-lifecycle smoke remains capped at five minutes.
+    """
+    if type(duration_seconds) is not int:
+        raise ValueError("active duration must be an integer number of seconds")
+    if purpose == "order_lifecycle_smoke":
+        if not 1 <= duration_seconds <= _MAX_TESTNET_SMOKE_DURATION_SECONDS:
+            raise ValueError("smoke active duration must be between 1 and 300 seconds")
+    elif purpose == "strategy_run":
+        if not (
+            1 <= duration_seconds <= _MAX_TESTNET_SMOKE_DURATION_SECONDS
+            or duration_seconds in _EXTENDED_TESTNET_STRATEGY_DURATIONS_SECONDS
+        ):
+            raise ValueError(
+                "strategy active duration must be from 1 to 300 seconds or one of "
+                "3600, 21600, 86400, or 259200 seconds"
+            )
+    else:
+        raise ValueError("Testnet run purpose is invalid")
+    return duration_seconds
+
 
 @dataclass(frozen=True, slots=True)
 class TestnetRunLimitsV1:
@@ -697,6 +726,13 @@ class TestnetRunLimitsV1:
     readiness_deadline_seconds: int
     active_duration_seconds: int
 
+    @property
+    def extended_strategy_duration(self) -> bool:
+        return (
+            self.purpose == "strategy_run"
+            and self.active_duration_seconds > _MAX_TESTNET_SMOKE_DURATION_SECONDS
+        )
+
     def __post_init__(self) -> None:
         if self.schema_version != "testnet-run-limits/v1":
             raise ValueError("unsupported Testnet run limits schema")
@@ -705,10 +741,11 @@ class TestnetRunLimitsV1:
         if min(self.max_open_managed_orders, self.max_new_placement_intents) <= 0:
             raise ValueError("Testnet order and placement limits must be positive")
         if (
-            min(self.readiness_deadline_seconds, self.active_duration_seconds) <= 0
-            or max(self.readiness_deadline_seconds, self.active_duration_seconds) > 300
+            type(self.readiness_deadline_seconds) is not int
+            or not 1 <= self.readiness_deadline_seconds <= _MAX_TESTNET_SMOKE_DURATION_SECONDS
         ):
-            raise ValueError("Testnet readiness and active deadlines must be from 1 to 300 seconds")
+            raise ValueError("Testnet readiness deadline must be from 1 to 300 seconds")
+        validate_testnet_active_duration_seconds(self.purpose, self.active_duration_seconds)
         for name in (
             "max_order_quote_notional",
             "max_managed_capital_quote_equivalent",

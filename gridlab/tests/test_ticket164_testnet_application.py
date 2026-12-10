@@ -2243,12 +2243,13 @@ def test_failed_start_confirmation_never_admits_or_dispatches_initial_orders(
     assert adapter_calls == []
 
 
-@pytest.mark.parametrize("interrupt", [False, True])
+@pytest.mark.parametrize(("interrupt", "active_seconds"), [(False, 1), (True, 1), (False, 3600)])
 def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     interrupt: bool,
+    active_seconds: int,
 ) -> None:
     from dataclasses import replace
 
@@ -2278,6 +2279,7 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
         expires_at=DomainTime(_NOW.value + timedelta(milliseconds=500)),
     )
     active_clock = [_NOW.value]
+    elapsed = [0.0]
 
     def clock() -> DomainTime:
         return DomainTime(active_clock[0])
@@ -2357,7 +2359,7 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
 
         def testnet_budget_snapshot(self):
             return SimpleNamespace(
-                effective_limits=SimpleNamespace(active_duration_seconds=1),
+                effective_limits=SimpleNamespace(active_duration_seconds=active_seconds),
                 active_since=self.active_since,
                 open_managed_orders=self.open_managed_orders,
                 placement_intents=1,
@@ -2412,7 +2414,9 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
 
     runtime = _Runtime()
     resource = _Resource()
-    session_config = TestnetApplicationConfig(database_path=database, active_duration_seconds=1)
+    session_config = TestnetApplicationConfig(
+        database_path=database, active_duration_seconds=active_seconds,
+    )
     session = TestnetApplicationStartupSession(
         runtime=runtime,
         config=session_config,
@@ -2454,6 +2458,7 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
 
     def sleep(_seconds: float) -> None:
         active_clock[0] += timedelta(seconds=1)
+        elapsed[0] += active_seconds
 
     interrupt_checks = 0
 
@@ -2470,6 +2475,7 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
             supplied_session,
             supplied_adapter,
             sleep=sleep,
+            monotonic=lambda: elapsed[0],
             stop_requested=stop_requested if interrupt else (lambda: False),
             **kwargs,
         )
@@ -2489,7 +2495,7 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
         clock=clock,
         environ={
             "GRIDLAB_TESTNET_DATABASE": str(database),
-            "GRIDLAB_TESTNET_ACTIVE_SECONDS": "1",
+            "GRIDLAB_TESTNET_ACTIVE_SECONDS": str(active_seconds),
         },
     )
     report = json.loads(capsys.readouterr().out)
@@ -2503,6 +2509,9 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
     assert resource.poll_count > 0
     assert [command for command, _at in adapter.commands] == ["PLACE", "CANCEL"]
     assert adapter.commands[1][1].value > authorization.expires_at.value
+    if active_seconds == 3600:
+        assert elapsed[0] == 3600
+        assert adapter.commands[1][1] == DomainTime(_NOW.value + timedelta(seconds=1))
     assert all(call[0] is adapter for call in runtime.dispatch_calls)
     assert report["stop_reason"] == (
         "operator_interrupt" if interrupt else "active_window_expired"

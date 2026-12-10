@@ -9994,8 +9994,11 @@ class SQLiteModeIsolatedRuntime:
             active_since = _parse_domain_time(str(budget[1]))
             if (
                 continued_at.value < readiness_started.value
-                or continued_at.value - readiness_started.value
-                >= timedelta(seconds=context.limits.readiness_deadline_seconds)
+                or (
+                    not context.limits.extended_strategy_duration
+                    and continued_at.value - readiness_started.value
+                    >= timedelta(seconds=context.limits.readiness_deadline_seconds)
+                )
             ):
                 raise ValueError("Testnet continuation readiness deadline expired")
             active_until = DomainTime(
@@ -15229,16 +15232,24 @@ class SQLiteModeIsolatedRuntime:
                         admitted_at=confirmed_at,
                     )
                 readiness_started = _parse_domain_time(str(budget[0]))
+                limits = self._testnet_context.limits
+                continuing_extended = limits.extended_strategy_duration and budget[1] is not None
+                deadline = (
+                    _parse_domain_time(str(budget[1])).value + timedelta(seconds=limits.active_duration_seconds)
+                    if continuing_extended else
+                    readiness_started.value + timedelta(seconds=limits.readiness_deadline_seconds)
+                )
                 if (
                     confirmed_at.value < readiness_started.value
-                    or confirmed_at.value - readiness_started.value
-                    >= timedelta(
-                        seconds=self._testnet_context.limits.readiness_deadline_seconds
-                    )
+                    or confirmed_at.value >= deadline
                 ):
+                    reason = (
+                        "testnet_active_duration_expired" if continuing_extended else
+                        "testnet_readiness_deadline_expired"
+                    )
                     connection.execute(
                         "UPDATE runtime_testnet_budget SET stop_reason = ? WHERE singleton = 1",
-                        ("testnet_readiness_deadline_expired",),
+                        (reason,),
                     )
                     connection.commit()
                     return OperatorCommandAdmissionReceipt(
@@ -15247,7 +15258,7 @@ class SQLiteModeIsolatedRuntime:
                         duplicate=False,
                         command_id=command_id,
                         lifecycle=lifecycle,
-                        refusal_reason="testnet_readiness_deadline_expired",
+                        refusal_reason=reason,
                         preview=fresh_preview,
                         admitted_at=confirmed_at,
                     )
@@ -16726,7 +16737,8 @@ class SQLiteModeIsolatedRuntime:
         if dispatched_at.value < readiness_started.value:
             raise ValueError("Testnet dispatch time predates the durable readiness boundary")
         if (
-            dispatched_at.value - readiness_started.value
+            not context.limits.extended_strategy_duration
+            and dispatched_at.value - readiness_started.value
             >= timedelta(seconds=context.limits.readiness_deadline_seconds)
         ):
             connection.execute(

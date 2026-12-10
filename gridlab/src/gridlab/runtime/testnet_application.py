@@ -30,7 +30,11 @@ from gridlab.runtime.binance_public import (
     parse_binance_public_klines_rest_page,
 )
 from gridlab.runtime.clock_ports import ClockCalibration, PlacementClock
-from gridlab.runtime.contracts import MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE
+from gridlab.runtime.contracts import (
+    MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE,
+    validate_testnet_active_duration_seconds,
+)
+from gridlab.runtime.testnet_active_monitor import TestnetActiveRunMonitor
 from gridlab.runtime.testnet_clock_policy import TESTNET_CLOCK_POLICY
 from gridlab.runtime.testnet_readiness import (
     TestnetReadinessDeadline, TestnetReadinessTrace, refusal_site,
@@ -426,11 +430,10 @@ class TestnetApplicationConfig:
             if getattr(self, field_name) is None:
                 object.__setattr__(self, field_name, default)
 
-        if self.active_duration_seconds is not None and (
-            type(self.active_duration_seconds) is not int
-            or not 1 <= self.active_duration_seconds <= _MAX_ACTIVE_SECONDS
-        ):
-            raise ValueError("active duration must be between 1 and 300 seconds")
+        validate_testnet_active_duration_seconds(
+            "order_lifecycle_smoke" if self.mode is TestnetMode.ORDER_SMOKE else "strategy_run",
+            self.active_duration_seconds,
+        )
         for field_name in ("max_open_managed_orders", "max_new_placement_intents"):
             value = getattr(self, field_name)
             ceiling = ceilings[field_name]
@@ -791,6 +794,10 @@ class TestnetApplicationStartupSession:
     diagnostic_quote_evidence: object | None = field(default=None, repr=False)
     economic_diagnostic: object | None = field(default=None, repr=False)
     refresh_strategy_readiness: Callable[[], None] | None = field(default=None, repr=False)
+    active_trace: TestnetReadinessTrace | None = field(default=None, repr=False)
+    strategy_checks: int = 0
+    latest_strategy_state: str | None = None
+    latest_strategy_reason: str | None = None
 
     def current_safety_evaluation(self, *, control_path_observed_at: DomainTime) -> object:
         """Evaluate current safety from the retained, typed Testnet evidence."""
@@ -841,6 +848,9 @@ class TestnetApplicationStartupSession:
             ),
         )
         current = decide_adaptation(policy, dataclass_replace(observation, prior_decision=None), at)
+        self.strategy_checks += 1
+        self.latest_strategy_state = current.state.value
+        self.latest_strategy_reason = current.reason
         details = {
             "previewed_state": epoch.decision.state.value,
             "current_state": current.state.value,
@@ -4183,10 +4193,24 @@ def _backpressure_seconds(backpressure: object, name: str) -> float | None:
     return value.total_seconds() if value is not None else None
 
 
+def _read_testnet_active_account_overlap(session: TestnetApplicationStartupSession) -> object:
+    from gridlab.runtime.testnet_reconciliation import collect_rest_overlap_evidence
+
+    context = session.runtime.testnet_context
+    return collect_rest_overlap_evidence(
+        session.rest_api,
+        symbol=session.config.symbol,
+        last_observed_trade_id=session.runtime.testnet_last_observed_trade_id,
+        account_scope_id=context.account_scope_id,
+        generation_id=context.generation_id,
+    )
+
+
 def _refresh_testnet_active_account_overlap(
     session: TestnetApplicationStartupSession,
     *,
     clock: Callable[[], DomainTime],
+    background_overlap: object | None = None,
 ) -> object:
     """Reconcile every authenticated private execution against fresh REST facts."""
     from gridlab.runtime.contracts import (
@@ -4195,18 +4219,12 @@ def _refresh_testnet_active_account_overlap(
         TestnetOrderUpdate,
     )
     from gridlab.runtime.testnet import testnet_account_marker_from_rest_snapshot
-    from gridlab.runtime.testnet_reconciliation import (
-        collect_rest_overlap_evidence,
-        split_prerun_unowned_executions,
-    )
+    from gridlab.runtime.testnet_reconciliation import split_prerun_unowned_executions
 
     context = session.runtime.testnet_context
-    overlap = collect_rest_overlap_evidence(
-        session.rest_api,
-        symbol=session.config.symbol,
-        last_observed_trade_id=session.runtime.testnet_last_observed_trade_id,
-        account_scope_id=context.account_scope_id,
-        generation_id=context.generation_id,
+    overlap = (
+        _read_testnet_active_account_overlap(session)
+        if background_overlap is None else background_overlap
     )
     if not overlap.trade_history_complete:
         raise RuntimeError("active Testnet fill reconciliation has incomplete trade overlap")
@@ -4302,14 +4320,14 @@ def _refresh_testnet_active_account_overlap(
             "active Testnet account snapshot does not reconcile with the allocation journal"
         )
     session.rest_overlap_evidence = overlap
-    clock_request_started_at = clock()
-    clock_response = session.rest_api.server_time()
-    clock_evidence = _observed_testnet_clock_evidence(
-        discovery=SimpleNamespace(server_time_response=clock_response),
-        request_started_at=clock_request_started_at,
-        clock_discipline=session.clock_discipline,
-    )
-    session.clock_evidence = clock_evidence
+    if background_overlap is None:
+        clock_request_started_at = clock()
+        clock_response = session.rest_api.server_time()
+        session.clock_evidence = _observed_testnet_clock_evidence(
+            discovery=SimpleNamespace(server_time_response=clock_response),
+            request_started_at=clock_request_started_at,
+            clock_discipline=session.clock_discipline,
+        )
     _resolve_testnet_session_fill_consequences(session, clock=clock)
     return overlap
 
@@ -4595,6 +4613,15 @@ def _refresh_testnet_strategy_input(
         previous=session.latest_closed_klines,
         clock=clock,
     )
+    _admit_refreshed_testnet_klines(session, fetched, clock=clock)
+
+
+def _admit_refreshed_testnet_klines(
+    session: TestnetApplicationStartupSession,
+    fetched: tuple[BinancePublicMarketEvent, ...],
+    *,
+    clock: Callable[[], DomainTime],
+) -> None:
     latest_known = session.latest_closed_klines[-1].source_sequence
     new_bars = tuple(event for event in fetched if event.source_sequence > latest_known)
     if new_bars:
@@ -4866,6 +4893,221 @@ def _refresh_testnet_clock_if_due(
     return True
 
 
+class _ExtendedTestnetObservation:
+    """Keep live readiness evidence current and record one bounded active run."""
+
+    def __init__(
+        self, session: TestnetApplicationStartupSession, monitor: TestnetActiveRunMonitor,
+        *, clock: Callable[[], DomainTime],
+    ) -> None:
+        self.session = session
+        self.monitor = monitor
+        self.clock = clock
+        self.overlap: Future | None = None
+        self.klines: Future | None = None
+        self.next_overlap_at = 0.0
+        self.next_klines_at = 0.0
+        self.last_network_report: dict[str, object] = {}
+        self.next_network_report = 0.0
+        self.read_failures = 0
+        self.eligible = 0
+        self.refused = 0
+        self.last_evaluated_bar: int | None = None
+
+    def advance(self) -> None:
+        """Only collect read-only REST facts off the single durable writer."""
+        from gridlab.runtime.testnet_private_api import TestnetApiError
+        from gridlab.runtime.testnet_transport import TestnetTransportError
+
+        session = self.session
+        now = time.monotonic()
+        read_errors = (OSError, TestnetApiError, TestnetTransportError)
+        if self.overlap is not None and self.overlap.done():
+            pending, self.overlap = self.overlap, None
+            try:
+                overlap = pending.result()
+            except read_errors:
+                self.read_failures += 1
+            else:
+                received = overlap.account_state.received_time.value
+                previous = session.rest_overlap_evidence.account_state.received_time.value
+                if received > previous and timedelta(0) <= self.clock().value - received <= timedelta(seconds=5):
+                    _refresh_testnet_active_account_overlap(
+                        session, clock=self.clock, background_overlap=overlap,
+                    )
+        if self.overlap is None and now >= self.next_overlap_at:
+            self.next_overlap_at = now + 3.0
+            self.overlap = _start_testnet_read_task(
+                lambda: _read_testnet_active_account_overlap(session)
+            )
+        if self.klines is not None and self.klines.done():
+            pending, self.klines = self.klines, None
+            try:
+                generation, events = pending.result()
+            except read_errors:
+                self.read_failures += 1
+            else:
+                latest = session.latest_closed_klines[-1]
+                if (
+                    generation == session.active_market_generation.source_identity
+                    and events[-1].source_sequence >= latest.source_sequence
+                ):
+                    _admit_refreshed_testnet_klines(session, events, clock=self.clock)
+        if self.klines is None and now >= self.next_klines_at and not session.market_gap_open:
+            self.next_klines_at = now + 10.0
+            generation = session.active_market_generation
+            prior = session.latest_closed_klines
+
+            def read_klines():
+                return generation.source_identity, _reobserve_testnet_kline_window(
+                    config=session.config, rest_api=session.rest_api,
+                    generation_identity=generation.source_identity,
+                    previous=prior, clock=self.clock,
+                )
+
+            if generation is not None and prior:
+                self.klines = _start_testnet_read_task(read_klines)
+
+    def capture(self, *, final: bool = False) -> None:
+        """Measurement failures never change trading or STOP decisions."""
+        if not (final or self.monitor.due):
+            return
+        try:
+            reasons, details = self._facts()
+            self.monitor.observe(reasons, details, final=final)
+        except Exception as error:
+            self.monitor.monitor_error = type(error).__name__
+            if final:
+                self.monitor.observe(("monitor_sample_failed",), {}, final=True)
+
+    def _facts(self) -> tuple[tuple[str, ...], dict[str, object]]:
+        from gridlab.accounting.allocation import Account
+        from gridlab.runtime.testnet import TestnetStartRefusal
+
+        session = self.session
+        runtime = session.runtime
+        now = self.clock()
+        reasons = []
+        latest = session.current_best_bid_event
+        quote_age = _testnet_quote_age(latest, now).total_seconds() if latest is not None else None
+        quote_ready = (
+            quote_age is not None and 0 <= quote_age <= _MAX_TESTNET_BBO_AGE_SECONDS
+            and latest.generation_identity == session.active_market_generation.source_identity
+        )
+        if not quote_ready:
+            reasons.append("current_bbo_unavailable")
+        if session.market_gap_open:
+            reasons.append("public_market_gap")
+        if session.private_gap_open.is_set():
+            reasons.append("private_stream_gap")
+        bar = session.latest_closed_klines[-1]
+        bar_age = (now.value - bar.received_time.value).total_seconds()
+        close_age = (now.value - bar.event_time.value).total_seconds()
+        kline_ready = (
+            0 <= bar_age <= _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS
+            and 0 <= close_age <= testnet_ingress_capacity_policy().max_freshness.total_seconds()
+        )
+        if not kline_ready:
+            reasons.append("closed_kline_evidence_stale")
+        if kline_ready and bar.source_sequence != self.last_evaluated_bar:
+            self.last_evaluated_bar = bar.source_sequence
+            try:
+                session.require_strategy_still_eligible(at=now)
+            except TestnetStartRefusal:
+                self.refused += 1
+            else:
+                self.eligible += 1
+        account = runtime.testnet_account_reconciliation_status(at=now)
+        if not account.ready:
+            reasons.append(account.reason or "account_evidence_unavailable")
+        clock_report = session.clock_discipline.report() if session.clock_discipline is not None else {}
+        if clock_report.get("placement_ready") is not True:
+            reasons.append(str(clock_report.get("reason") or "clock_evidence_unavailable"))
+
+        elapsed = self.monitor.elapsed_seconds
+        if session.active_trace is not None and elapsed >= self.next_network_report:
+            trace = session.active_trace.report()
+            self.last_network_report = {
+                "safe_get_by_endpoint": trace["safe_get_by_endpoint"],
+                "market": {
+                    name: trace["market"][name] for name in (
+                        "continuity_events", "frames_by_stream", "interarrival_by_stream",
+                        "queue_peaks", "rest_bbo_results", "selected_bbo_observations_by_source",
+                    )
+                },
+            }
+            self.next_network_report = (int(elapsed // 300) + 1) * 300
+
+        allocation = runtime.allocation_projection()
+        context = runtime.testnet_context
+        budget = _testnet_stop_budget_snapshot(runtime)
+        allocated_quote = allocation.balance(context.quote_asset, Account.AVAILABLE)
+        reserved_quote = allocation.balance(context.quote_asset, Account.RESERVED)
+        held_base = sum(
+            (allocation.balance(context.base_asset, account_name) for account_name in (
+                Account.AVAILABLE, Account.INVENTORY, Account.RETAINED, Account.RESERVED,
+            )), Decimal(0),
+        )
+        marked = allocated_quote + reserved_quote
+        if held_base and quote_ready:
+            marked += held_base * Decimal(latest.best_bid_offer.bid_price)
+        fees = {}
+        for fill in allocation.fills:
+            fees[fill.fee_asset] = format(allocation.fee_paid(fill.fee_asset), "f")
+        realized = sum((cycle.realized_quote_result for cycle in allocation.completed_cycles), Decimal(0))
+        placements = tuple(
+            state for state in runtime.command_states()
+            if state.intent.command_kind.value != "CANCEL_MANAGED_ORDER"
+        )
+        executions = {}
+        for side in ("BUY", "SELL"):
+            fills = tuple(fill for fill in allocation.fills if fill.side == side)
+            base_quantity = sum((fill.base_quantity for fill in fills), Decimal(0))
+            quote_quantity = sum((fill.quote_quantity for fill in fills), Decimal(0))
+            executions[side] = {
+                "orders_with_dispatch_attempts": sum(
+                    state.intent.side == side and state.dispatch_attempts > 0 for state in placements
+                ),
+                "trade_count": len(fills),
+                "base_quantity": format(base_quantity, "f"),
+                "quote_quantity": format(quote_quantity, "f"),
+                "average_execution_price": format(quote_quantity / base_quantity, "f") if base_quantity else None,
+            }
+        details = {
+            "sqlite_path": str(session.config.database_path),
+            "quote_age_seconds": quote_age,
+            "latest_closed_kline_age_seconds": close_age,
+            "strategy_input_age_seconds": bar_age,
+            "clock": clock_report,
+            "network": self.last_network_report,
+            "background_read_failures": self.read_failures,
+            "strategy": {
+                "startup_and_active_checks": session.strategy_checks,
+                "eligible_active_checks": self.eligible,
+                "refused_active_checks": self.refused,
+                "latest_state": session.latest_strategy_state,
+                "latest_reason": session.latest_strategy_reason,
+            },
+            "placement_intents": budget.placement_intents,
+            "open_managed_orders": budget.open_managed_orders,
+            "executions_by_side": executions,
+            "durable_stop_reason": budget.stop_reason,
+            "allocation": {
+                "available_quote": format(allocated_quote, "f"),
+                "reserved_quote": format(reserved_quote, "f"),
+                "base_holdings": format(held_base, "f"),
+                "base_inventory": format(allocation.balance(context.base_asset, Account.INVENTORY), "f"),
+                "execution_count": len(allocation.fills),
+                "completed_grid_cycles": len(allocation.completed_cycles),
+                "commissions": fees,
+                "diagnostic_realized_cycle_quote": format(realized, "f"),
+                "accounting_invariants_pass": allocation.last_invariants.passed,
+            },
+            "marked_equity_quote": float(marked) if not held_base or quote_ready else None,
+        }
+        return tuple(reasons), details
+
+
 def run_testnet_active_session(
     session: TestnetApplicationStartupSession,
     adapter: object,
@@ -4874,9 +5116,11 @@ def run_testnet_active_session(
     operator_id: str,
     clock: Callable[[], DomainTime] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
     stop_requested: Callable[[], bool] = lambda: False,
     stop_command_applied: bool = False,
     checkpoint_after_first_reconciled_order: bool = False,
+    monitor_evidence_file: Path | None = None,
 ) -> dict[str, object]:
     """Consume only runtime-durable Testnet commands for the bounded session."""
     from gridlab.runtime.binance_public import (
@@ -4977,13 +5221,33 @@ def run_testnet_active_session(
         )
 
     stop_reason = "operator_stop" if action == "stop" else "active_window_expired"
+    observer: _ExtendedTestnetObservation | None = None
     try:
         if action != "stop":
             assert budget.active_since is not None
+            active_seconds = budget.effective_limits.active_duration_seconds
             active_deadline = budget.active_since.value + timedelta(
-                seconds=budget.effective_limits.active_duration_seconds
+                seconds=active_seconds
             )
-            while wall_clock().value < active_deadline:
+            initial_remaining = max(0.0, (active_deadline - wall_clock().value).total_seconds())
+            monotonic_deadline = monotonic() + initial_remaining
+
+            def remaining_window() -> float:
+                return min(
+                    (active_deadline - wall_clock().value).total_seconds(),
+                    monotonic_deadline - monotonic(),
+                )
+
+            if monitor_evidence_file is not None:
+                observer = _ExtendedTestnetObservation(
+                    session,
+                    TestnetActiveRunMonitor(
+                        monitor_evidence_file, active_seconds, monotonic,
+                        elapsed_before_monitor=max(0.0, active_seconds - initial_remaining),
+                    ),
+                    clock=wall_clock,
+                )
+            while remaining_window() > 0:
                 if stop_requested():
                     stop_reason = "operator_interrupt"
                     break
@@ -5004,30 +5268,43 @@ def run_testnet_active_session(
                     ) or did_work
                 _process_testnet_runtime_until_idle(session.runtime, clock=wall_clock)
                 _refresh_testnet_clock_if_due(session, clock=wall_clock)
-                _dispatch_testnet_outbox_until_idle(
-                    session,
-                    adapter,
-                    clock=wall_clock,
-                )
+                if observer is not None:
+                    observer.advance()
+                    observer.capture()
+                if remaining_window() <= 0:
+                    break
+                if observer is None or (
+                    timedelta(0) <= wall_clock().value - session.rest_overlap_evidence.account_state.received_time.value
+                    <= timedelta(seconds=5)
+                ):
+                    _dispatch_testnet_outbox_until_idle(session, adapter, clock=wall_clock)
                 if stop_requested():
                     stop_reason = "operator_interrupt"
                     break
                 if checkpoint_after_first_reconciled_order:
                     checkpoint = _testnet_restart_checkpoint(session, clock=wall_clock)
                     if checkpoint is not None:
+                        if observer is not None:
+                            observer.capture(final=True)
                         return checkpoint
                 if not did_work:
-                    remaining = (active_deadline - wall_clock().value).total_seconds()
+                    remaining = remaining_window()
                     if remaining > 0:
                         sleep(min(0.1, remaining))
             else:
                 stop_reason = "active_window_expired"
+        if observer is not None:
+            observer.capture(final=True)
         apply_stop_and_drain()
     except KeyboardInterrupt:
         stop_reason = "operator_interrupt"
+        if observer is not None:
+            observer.capture(final=True)
         apply_stop_and_drain()
     except Exception:
         stop_reason = "session_failure"
+        if observer is not None:
+            observer.capture(final=True)
         if not stop_command_applied:
             try:
                 apply_stop_and_drain()
@@ -5155,6 +5432,12 @@ def run_testnet_active_session(
     )
     report["stop_reason"] = stop_reason
     report["stop_reconciliation"] = reconciliation
+    if observer is not None:
+        report["monitor_evidence"] = {
+            "path": str(observer.monitor.path),
+            "elapsed_seconds": observer.monitor.elapsed_seconds,
+            "error": observer.monitor.monitor_error,
+        }
     if action == "restart":
         report["restart_recovered"] = True
     if session.clock_discipline is not None:
@@ -6186,6 +6469,7 @@ def _open_existing_testnet_application_session(
     public_record_pump_factory: Callable[[TestnetApplicationConfig], object] | None = None,
     private_stream_client_factory: Callable[[object], object] | None = None,
     cancel_only: bool = False,
+    monitor_trace: TestnetReadinessTrace | None = None,
 ) -> TestnetApplicationStartupSession:
     """Reconcile a saved run and collect placement evidence when needed."""
     from dataclasses import replace
@@ -6213,6 +6497,7 @@ def _open_existing_testnet_application_session(
         local_clock=local_clock,
         monotonic=monotonic_clock,
         rest_api_factory=rest_api_factory,
+        readiness_trace=monitor_trace,
     )
     reopen_evidence: list[object] = []
     runtime = reopen_testnet_application(
@@ -6336,7 +6621,9 @@ def _open_existing_testnet_application_session(
     market_pump = (
         public_record_pump_factory(config)
         if public_record_pump_factory is not None
-        else _TestnetMarketRecordPump(config, wall_clock=wall_clock, rest_api=rest_api)
+        else _TestnetMarketRecordPump(
+            config, wall_clock=wall_clock, rest_api=rest_api, readiness_trace=monitor_trace,
+        )
     )
     private_connection = None
     session: TestnetApplicationStartupSession | None = None
@@ -6475,6 +6762,9 @@ def _open_existing_testnet_application_session(
             )
 
         session.refresh_strategy_readiness = refresh_at_admission
+        if monitor_trace is not None:
+            monitor_trace.deadline = None
+            session.active_trace = monitor_trace
         return session
     except Exception as startup_error:
         _retain_testnet_refusal_clock(startup_error, clock_discipline)
@@ -6937,6 +7227,10 @@ def main(
             )
         if name == "start" or name == "restart":
             command.add_argument("--confirm-start", action="store_true")
+            command.add_argument(
+                "--monitor-evidence-file", type=Path,
+                help="write periodic and terminal redacted evidence for continuous strategy operation",
+            )
         if name == "start":
             command.add_argument(
                 "--checkpoint-after-first-reconciled-order", action="store_true",
@@ -6957,6 +7251,19 @@ def main(
         command.add_argument("--evidence-file", type=Path)
     args = parser.parse_args(list(argv) if argv is not None else None)
     config = TestnetApplicationConfig.from_environment(environ)
+    monitor_path = getattr(args, "monitor_evidence_file", None)
+    monitor_trace = None
+    if monitor_path is not None:
+        monitor_path = monitor_path.expanduser()
+        if config.mode is not TestnetMode.STRATEGY:
+            parser.error("active monitoring requires Testnet strategy mode")
+        if monitor_path.exists() or any(
+            monitor_path.parent.glob(f"{monitor_path.stem}.interval-*")
+        ):
+            raise FileExistsError("Testnet active monitoring evidence already exists")
+        monitor_trace = TestnetReadinessTrace(
+            monotonic=time.monotonic, startup_seconds=config.readiness_deadline_seconds,
+        )
     if getattr(args, "checkpoint_after_first_reconciled_order", False) and (
         config.mode is not TestnetMode.STRATEGY
     ):
@@ -7203,6 +7510,7 @@ def main(
                         config,
                         clock=clock,
                         **({"cancel_only": True} if args.action == "stop" else {}),
+                        **({"monitor_trace": monitor_trace} if monitor_trace is not None else {}),
                     )
                 except (TestnetStartRefusal, TestnetMarketStartupIncident) as reopen_refusal:
                     if args.action not in {"start", "restart"}:
@@ -7331,6 +7639,7 @@ def main(
                         **({"checkpoint_after_first_reconciled_order": True}
                            if getattr(args, "checkpoint_after_first_reconciled_order", False)
                            else {}),
+                        **({"monitor_evidence_file": monitor_path} if monitor_path is not None else {}),
                     )
             except Exception as start_error:
                 stop_latched = False
@@ -7400,6 +7709,7 @@ def _public_configuration_report(config: TestnetApplicationConfig) -> dict[str, 
         "market_data_websocket_url": config.market_data_config().websocket_url,
         "readiness_deadline_seconds": limits.readiness_deadline_seconds,
         "active_duration_seconds": limits.active_duration_seconds,
+        "active_session_profile": "extended_strategy" if limits.extended_strategy_duration else limits.purpose,
         "max_open_managed_orders": limits.max_open_managed_orders,
         "max_new_placement_intents": limits.max_new_placement_intents,
         "max_order_quote_notional_usdt": str(limits.max_order_quote_notional.decimal),

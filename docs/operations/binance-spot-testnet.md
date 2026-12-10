@@ -57,7 +57,14 @@ explicitly configured with `GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION`.
 | Mode | Readiness deadline | Active duration | Effective open orders | New placement intents | Per-order quote notional | Additional bound |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Order smoke | 300 s | Up to 300 s after explicit smoke START | 1 | 2 | 25 USDT | 50 USDT cumulative submitted notional; 55 USDT managed capital including 5 USDT fee headroom. |
-| Strategy | 300 s | 300 s after confirmed START | 4 | 8 | 25 USDT | Up to 160 USDT managed capital including 5 USDT fee headroom. The default is 100 USDT. |
+| Strategy | 300 s | Default 300 s after confirmed START. Explicit extended profiles are 3,600, 21,600, 86,400 and 259,200 s. | 4 | 8 | 25 USDT | Up to 160 USDT managed capital including 5 USDT fee headroom. The default is 100 USDT. |
+
+Operator authorization is required for an external extended session. The
+Ticket 164 continuation authorizes one 3,600-second session. The longer
+profiles are for offline verification in this phase. Set
+`GRIDLAB_TESTNET_ACTIVE_SECONDS=3600` for both preview and START. Pass a fresh
+`--monitor-evidence-file` to START for five-minute snapshots and a terminal
+observation. Use a separate `--evidence-file` for authenticated STOP results.
 
 Counters and limits are bound to the durable Testnet run and remain in force
 after restart. A restart does not reset submitted-notional, placement-intent,
@@ -462,7 +469,7 @@ command is selected and fetch authenticated account/order/trade overlap. START
 requires the exact unexpired saved plan digest. Restart requires that same
 saved digest, applies a new explicit START, and then asks the runtime to
 reauthorize only the persisted plan after fresh reconciliation; continuation
-cannot reset counters or extend the original 300 second active boundary. STOP
+cannot reset counters or extend the original active boundary. STOP
 requires its separate explicit confirmation and retains holdings. Restart
 reopens the original seed and persisted budget before continuation; it does not
 rebuild the seed from fresh candles. Evidence excludes credential values.

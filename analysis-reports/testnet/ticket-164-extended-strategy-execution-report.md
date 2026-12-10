@@ -146,3 +146,48 @@ The original refused journal is retained as a read-only
 `712ce69a13050abf84c0d8b8b22d2afbac082618a1d7cc3b595ea28c3ba1a646`.
 The standard `.stop-reconciled.json` report SHA-256 is
 `6e418c0b7ea99b4641e3d517c587e553f12de7d44c0db9ec6ca5d36898365fdb`.
+
+## External M3 qualification on 2026-12-10
+
+**M3 passed on attempt 3.** Two earlier attempts ended before any
+placement intent or reservation. Attempt 1 rejected a depth frame that
+the REST snapshot already covered. The corrected bridge skips such frames
+and still enforces freshness on frames it actually uses. Attempt 2
+refused an incomplete Kline window. A controlled minute-rollover fixture
+reproduced the shortage when two of the bounded results were newer than
+the pre-request time cutoff. The startup and recovery requests now use
+a fresh server-time sample and allow one additional result before filtering.
+The dispatch path also rechecks the common quote immediately before releasing
+a strategy placement and waits for a new quote if the five-second mark expired.
+
+On attempt 3 the Testnet acknowledged one ETHUSDT maker BUY at
+1,425.35 USDT for 0.0105 ETH, 14.966175 USDT notional, with native order ID
+`2007244`. START applied at 23:11:49.025 CET. Explicit continuation at
+23:12:17.635 CET reused the existing binding, plan and active deadline.
+STOP at 23:16:49.082 CET canceled the order. Reconciliation recorded zero
+open orders, unresolved commands, reservations, fills and commissions,
+with 150 USDT free in the managed allocation. The independent journal
+integrity check returned `ok`. This session empirically qualified
+placement, restart and cancellation. The filled lifecycle remains supported
+by recorded evidence.
+
+The three local artifact sets use the stem
+`m3-eth-15-150-20261210-qualification-147217b-attemptN`. The final external
+M3 evidence is in attempt 3's `.start.json` and `.restart.json` and its
+isolated journal.
+
+## Extended strategy duration and monitoring
+
+The 3,600-second profile uses one confirmed START and its durable active
+deadline. The runner also enforces a monotonic deadline for the remaining
+active time. The 21,600-, 86,400- and 259,200-second profiles are exercised
+offline. The readiness deadline remains 300 seconds, and all placement,
+capital, freshness and reconciliation limits still apply.
+
+The extended observer writes atomic snapshots at five-minute intervals
+and at the terminal boundary. It reports market, strategy, execution,
+accounting and process observations. Periodic account and Kline REST
+collections have at most one outstanding request each. Their results
+pass through the runtime's existing evidence validation and durable
+ingress. Standard STOP supplies final authenticated reconciliation
+independently of monitoring output.

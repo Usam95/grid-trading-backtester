@@ -499,6 +499,7 @@ def _started_testnet_strategy_runtime(
     maximum_quote_capital: str = "55",
     max_new_placement_intents: int = 8,
     confirmation_safety_advance_ms: int = 0,
+    active_duration_seconds: int = 300,
 ):
     boundary = DomainTime(datetime.now(timezone.utc))
     policy, observation, klines = _short_testnet_adaptation_inputs(boundary)
@@ -529,6 +530,7 @@ def _started_testnet_strategy_runtime(
         quote_asset="USDT",
         limits=replace(
             _strategy_limits(),
+            active_duration_seconds=active_duration_seconds,
             max_new_placement_intents=max_new_placement_intents,
         ),
         testnet_generation=account_generation,
@@ -3610,7 +3612,11 @@ def test_ticket164_high_water_evidence_accepts_only_reconciled_generation_overla
     assert chained.high_water_mark_evidence_complete
 
 
-def test_ticket164_strategy_restart_continues_with_reconciled_open_order(tmp_path) -> None:
+@pytest.mark.parametrize("active_seconds", [300, 3600])
+def test_ticket164_strategy_restart_continues_with_reconciled_open_order(
+    tmp_path, monkeypatch, active_seconds,
+) -> None:
+    from gridlab.runtime import isolated
     from gridlab.runtime.testnet import (
         decode_testnet_account_state,
         testnet_account_marker_from_rest_snapshot,
@@ -3621,7 +3627,9 @@ def test_ticket164_strategy_restart_continues_with_reconciled_open_order(tmp_pat
     )
 
     runtime, seed, context, _generation, seed_safety, placed, adapter, _previewed_at = (
-        _started_testnet_strategy_runtime(tmp_path, case="restart-open-order")
+        _started_testnet_strategy_runtime(
+            tmp_path, case="restart-open-order", active_duration_seconds=active_seconds,
+        )
     )
     assert runtime.testnet_budget_snapshot().open_managed_orders == 1
     binding = runtime.testnet_order_binding(managed_client_order_id(placed))
@@ -3630,7 +3638,19 @@ def test_ticket164_strategy_restart_continues_with_reconciled_open_order(tmp_pat
     budget_before = runtime.testnet_budget_snapshot()
     command_ids_before = tuple(state.intent.command_id for state in runtime.command_states())
 
-    rest_at = DomainTime(datetime.now(timezone.utc) + timedelta(milliseconds=10))
+    rest_at = DomainTime(
+        datetime.now(timezone.utc) + (
+            timedelta(minutes=10) if active_seconds == 3600 else timedelta(milliseconds=10)
+        )
+    )
+    if active_seconds == 3600:
+        _admit_testnet_bbo(
+            runtime,
+            _generation,
+            price="100",
+            sequence=2,
+            at=DomainTime(rest_at.value - timedelta(milliseconds=1)),
+        )
     open_update = _new_update(
         seed=seed,
         generation_id=context.generation_id,
@@ -3709,14 +3729,24 @@ def test_ticket164_strategy_restart_continues_with_reconciled_open_order(tmp_pat
         authenticated_observations=(open_update, account_state),
         recovered_at=rest_at,
     )
-    assert restarted.testnet_budget_snapshot().active_since == budget_before.active_since
-    assert restarted.testnet_budget_snapshot().placement_intents == budget_before.placement_intents
-    assert restarted.testnet_budget_snapshot().open_managed_orders == 1
+    recovered_budget = restarted.testnet_stop_budget_snapshot()
+    assert recovered_budget.active_since == budget_before.active_since
+    assert recovered_budget.placement_intents == budget_before.placement_intents
+    assert recovered_budget.open_managed_orders == 1
     assert tuple(state.intent.command_id for state in restarted.command_states()) == command_ids_before
 
     continued_at = DomainTime(rest_at.value + timedelta(milliseconds=5))
+
+    class ContinuationClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return continued_at.value.astimezone(tz)
+
+    monkeypatch.setattr(isolated, "datetime", ContinuationClock)
     report = TestnetApplicationControl(
-        config=TestnetApplicationConfig(database_path=restart_database),
+        config=TestnetApplicationConfig(
+            database_path=restart_database, active_duration_seconds=active_seconds,
+        ),
         clock=lambda: continued_at,
     ).invoke(
         restarted,
@@ -3731,9 +3761,11 @@ def test_ticket164_strategy_restart_continues_with_reconciled_open_order(tmp_pat
         ),
     )
     assert report["restart_recovered"] is True
-    assert restarted.testnet_budget_snapshot().active_since == budget_before.active_since
-    assert restarted.testnet_budget_snapshot().placement_intents == budget_before.placement_intents
-    assert restarted.testnet_budget_snapshot().open_managed_orders == 1
+    continued_budget = restarted.testnet_stop_budget_snapshot()
+    assert continued_budget.active_since == budget_before.active_since
+    assert continued_budget.placement_intents == budget_before.placement_intents
+    assert continued_budget.effective_limits == budget_before.effective_limits
+    assert continued_budget.open_managed_orders == 1
     assert tuple(state.intent.command_id for state in restarted.command_states()) == command_ids_before
     assert adapter.calls == 1
 
