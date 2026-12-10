@@ -3021,6 +3021,7 @@ def _stale_frame_diagnostic(
     config: BinancePublicMarketDataConfig,
     phase: str,
     stream_name: str | None = None,
+    extra: str = "",
 ) -> str:
     safe_stream_name = stream_name or _best_effort_configured_stream_name(
         frame.raw_message,
@@ -3030,7 +3031,7 @@ def _stale_frame_diagnostic(
         f"queue_age_ms={age_seconds * 1000:.3f}; "
         f"limit_ms={config.max_event_age_seconds * 1000:.3f}; "
         f"clock_domain=monotonic; phase={phase}; "
-        f"stream={safe_stream_name or 'unavailable'}"
+        f"stream={safe_stream_name or 'unavailable'}" + (f"; {extra}" if extra else "")
     )
 
 
@@ -6160,6 +6161,7 @@ class BinancePublicMarketDataConnector:
         depth_frames: deque[_ReceivedFrame] = deque()
         deferred_frames: deque[_ReceivedFrame] = deque()
         bootstrap_replay_transferred = False
+        bootstrap_timing: dict[str, int | float] = {}
 
         def pump_one(
             timeout_seconds: float,
@@ -6314,6 +6316,18 @@ class BinancePublicMarketDataConnector:
                             config=config,
                             phase="depth_snapshot_bridge",
                             stream_name=stream_name,
+                            extra=(
+                                f"snapshot_last_update_id={snapshot.last_update_id}; "
+                                f"frame_first_update_id={first_update_id}; "
+                                f"frame_final_update_id={final_update_id}; "
+                                f"frame_index={index}; "
+                                f"covered_by_snapshot={str(final_update_id <= snapshot.last_update_id).lower()}; "
+                                f"buffered_depth_frame_count={len(depth_frames)}; "
+                                f"snapshot_request_ms={bootstrap_timing.get('snapshot_request_ms', 'unavailable')}; "
+                                f"snapshot_attempt={bootstrap_timing.get('attempt', 'unavailable')}; "
+                                f"queue_capacity_frames={config.max_buffered_frames}; "
+                                f"reader_started_to_failure_ms={int((self._monotonic() - bootstrap_timing['reader_started_at']) * 1000) if 'reader_started_at' in bootstrap_timing else 'unavailable'}"
+                            ),
                         ),
                         event_identity=frame.payload_sha256,
                     )
@@ -6390,6 +6404,8 @@ class BinancePublicMarketDataConnector:
                             "STOP_REQUESTED",
                             "generation was cancelled during depth snapshot bootstrap",
                         )
+                    bootstrap_timing["attempt"] = attempt + 1
+                    request_started_at = self._monotonic()
                     snapshot_future = executor.submit(
                         self._depth_rest_transport.get_depth_snapshot,
                         symbol=config.symbol,
@@ -6398,6 +6414,7 @@ class BinancePublicMarketDataConnector:
                         max_response_bytes=config.max_snapshot_bytes,
                     )
                     start_reader()
+                    bootstrap_timing["reader_started_at"] = self._monotonic()
                     snapshot_deadline = self._monotonic() + config.connection_timeout_seconds
                     while not snapshot_future.done():
                         if cancel_event.is_set():
@@ -6439,6 +6456,9 @@ class BinancePublicMarketDataConnector:
                                 pass
 
                     response = snapshot_future.result()
+                    bootstrap_timing["snapshot_request_ms"] = int(
+                        (self._monotonic() - request_started_at) * 1000
+                    )
                     snapshot = _parse_depth_snapshot(
                         response,
                         symbol=config.symbol,

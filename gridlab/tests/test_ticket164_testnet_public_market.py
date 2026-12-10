@@ -268,6 +268,44 @@ def test_frame_at_two_second_monotonic_queue_boundary_is_admitted() -> None:
     assert websocket.urls and "testnet.binance.vision" in websocket.urls[0]
 
 
+def test_stale_depth_bridge_incident_reports_bounded_timing_and_sequence_evidence() -> None:
+    monotonic = _ControlledMonotonic()
+    tracker = _BufferedDepthTracker()
+    connector, rest, _websocket = _connector(
+        sessions=(_RecordedWebSocketSession((_depth_message(),)),),
+        monotonic=monotonic,
+        advances_by_request=(2.25,),
+        generation_ids=("generation-slow-snapshot",),
+        max_reconnects=0,
+        sleeper=lambda _seconds: None,
+        tracker=tracker,
+    )
+    try:
+        records = list(connector.records(max_reconnects=0))
+    finally:
+        _restore_frame_buffer(connector)
+
+    stale = next(
+        record
+        for record in records
+        if isinstance(record, BinanceConnectorIncident)
+        and record.incident.kind == "STALE_MARKET_EVENT"
+    )
+    details = dict(part.split("=", 1) for part in stale.incident.detail.split("; "))
+    assert rest.requests == 1
+    assert abs(float(details["queue_age_ms"]) - 2250) <= 1
+    assert details["limit_ms"] == "2000.000"
+    assert details["phase"] == "depth_snapshot_bridge"
+    assert int(details["snapshot_request_ms"]) == 2250
+    assert details["snapshot_attempt"] == "1"
+    assert "snapshot_last_update_id" in details
+    assert "frame_first_update_id" in details and "frame_final_update_id" in details
+    assert details["covered_by_snapshot"] in {"true", "false"}
+    assert details["buffered_depth_frame_count"] == "1"
+    assert details["queue_capacity_frames"].isdigit()
+    assert _depth_message() not in stale.incident.detail
+
+
 def test_stale_queued_frame_closes_generation_before_fresh_reconnect_data() -> None:
     monotonic = _ControlledMonotonic()
     tracker = _BufferedDepthTracker()
