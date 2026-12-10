@@ -130,6 +130,8 @@ def request_safe_get(
     query: str | Callable[[], str] = "",
     api_key: str | None = None,
     policy: TestnetReadRetryPolicy = TestnetReadRetryPolicy(),
+    read_deadline: Callable[[], float | None] | None = None,
+    read_observer: Callable[[dict[str, object]], None] | None = None,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> TestnetHttpResponse:
@@ -142,14 +144,20 @@ def request_safe_get(
     """
 
     query_supplier = query if callable(query) else lambda: query
-    deadline = monotonic() + policy.total_deadline_seconds
+    local_deadline = monotonic() + policy.total_deadline_seconds
     last_response: TestnetHttpResponse | None = None
     last_error: TestnetTransportError | None = None
 
     for attempt in range(policy.max_attempts):
-        remaining = deadline - monotonic()
+        started = monotonic()
+        global_deadline = read_deadline() if read_deadline is not None else None
+        deadline = min(local_deadline, global_deadline) if global_deadline is not None else local_deadline
+        remaining = deadline - started
         if remaining <= 0:
             break
+        attempt_deadline = min(deadline, started + policy.attempt_timeout_seconds)
+        response: TestnetHttpResponse | None = None
+        attempt_error: TestnetTransportError | None = None
         try:
             response = transport.request(
                 "GET",
@@ -160,28 +168,84 @@ def request_safe_get(
             )
         except TestnetTransportError as exc:
             last_error = exc
-            retryable = True
+            attempt_error = exc
         else:
+            finished = monotonic()
             last_response = response
+            if finished >= attempt_deadline:
+                _observe_read_attempt(
+                    read_observer, path=path, attempt=attempt + 1, started=started,
+                    finished=finished, status_code=response.status_code,
+                    outcome="late_response", backoff=None,
+                )
+                raise TestnetReadDeadlineExceeded(
+                    "safe Testnet GET response exceeded its bounded read deadline",
+                    last_response=response,
+                )
             retryable = response.status_code in {408, 418, 429} or response.status_code >= 500
-            if not retryable or attempt + 1 == policy.max_attempts:
+            if not retryable:
+                _observe_read_attempt(
+                    read_observer, path=path, attempt=attempt + 1, started=started,
+                    finished=finished, status_code=response.status_code,
+                    outcome="response", backoff=None,
+                )
                 return response
+        if attempt_error is not None:
+            finished = monotonic()
 
         if attempt + 1 == policy.max_attempts:
+            _observe_read_attempt(
+                read_observer, path=path, attempt=attempt + 1, started=started,
+                finished=finished,
+                status_code=response.status_code if response is not None else None,
+                outcome="response" if response is not None else "transport_error",
+                backoff=None,
+            )
+            if response is not None:
+                return response
             break
+        global_deadline = read_deadline() if read_deadline is not None else None
+        deadline = min(local_deadline, global_deadline) if global_deadline is not None else local_deadline
         remaining = deadline - monotonic()
         if remaining <= 0:
+            _observe_read_attempt(
+                read_observer, path=path, attempt=attempt + 1, started=started,
+                finished=finished,
+                status_code=response.status_code if response is not None else None,
+                outcome="retry_deadline", backoff=None,
+            )
             break
-        retry_after = last_response.retry_after_seconds if last_response is not None else None
+        retry_after = response.retry_after_seconds if response is not None else None
         backoff = min(
             policy.initial_backoff_seconds * (2**attempt),
             policy.max_backoff_seconds,
         )
         delay = float(retry_after) if retry_after is not None else backoff
         if delay >= remaining:
+            _observe_read_attempt(
+                read_observer, path=path, attempt=attempt + 1, started=started,
+                finished=finished,
+                status_code=response.status_code if response is not None else None,
+                outcome="retry_deadline", backoff=None,
+            )
             break
+        before_sleep = monotonic()
         sleep(delay)
+        after_sleep = monotonic()
+        _observe_read_attempt(
+            read_observer, path=path, attempt=attempt + 1, started=started,
+            finished=finished, status_code=response.status_code if response is not None else None,
+            outcome="retry", backoff=max(0.0, after_sleep - before_sleep),
+            backoff_started=before_sleep, backoff_finished=after_sleep,
+        )
 
+    if read_deadline is not None:
+        explicit_deadline = read_deadline()
+        if explicit_deadline is not None and monotonic() >= explicit_deadline:
+            raise TestnetReadDeadlineExceeded(
+                "safe Testnet GET exhausted its shared read deadline",
+                last_response=last_response,
+            ) from None
     if last_response is not None:
         return last_response
     if last_error is not None:
@@ -192,6 +256,47 @@ def request_safe_get(
     raise TestnetReadDeadlineExceeded(
         "safe Testnet GET exhausted its bounded retry deadline"
     ) from None
+
+
+def _observe_read_attempt(
+    observer: Callable[[dict[str, object]], None] | None,
+    *,
+    path: str,
+    attempt: int,
+    started: float,
+    finished: float,
+    status_code: int | None,
+    outcome: str,
+    backoff: float | None,
+    backoff_started: float | None = None,
+    backoff_finished: float | None = None,
+) -> None:
+    if observer is None:
+        return
+    event: dict[str, object] = {
+        "path": path,
+        "attempt": attempt,
+        "started_monotonic": started,
+        "finished_monotonic": finished,
+        "duration_seconds": max(0.0, finished - started),
+        "status_code": status_code,
+        "status_category": (
+            f"{status_code // 100}xx"
+            if status_code is not None
+            else "transport_error"
+            if outcome in {"retry", "retry_deadline", "transport_error"}
+            else outcome
+        ),
+        "outcome": outcome,
+        "backoff_seconds": backoff,
+        "backoff_started_monotonic": backoff_started,
+        "backoff_finished_monotonic": backoff_finished,
+    }
+    try:
+        observer(event)
+    except Exception:
+        # Diagnostics must never alter request or safety behavior.
+        pass
 
 
 class TestnetRestTransport(Protocol):
@@ -378,6 +483,9 @@ class RecordedStreamTransport:
 
 
 class UrllibTestnetRestTransport:
+    _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+    _READ_CHUNK_BYTES = 64 * 1024
+
     def __init__(self, base_url: str = "https://testnet.binance.vision"):
         self.base_url = base_url
 
@@ -410,14 +518,14 @@ class UrllibTestnetRestTransport:
             request.add_header("X-MBX-APIKEY", api_key)
         try:
             with urllib.request.urlopen(request, timeout=timeout_seconds) as response:  # noqa: S310
-                payload = response.read()
+                payload = self._read_response(response, timeout_seconds)
                 return self._response_from_payload(
                     int(getattr(response, "status")),
                     getattr(response, "headers", {}),
                     payload,
                 )
         except urllib.error.HTTPError as exc:
-            payload = exc.read()
+            payload = self._read_response(exc, timeout_seconds)
             return self._response_from_payload(
                 int(getattr(exc, "status", exc.code)),
                 getattr(exc, "headers", getattr(exc, "hdrs", {})),
@@ -427,3 +535,18 @@ class UrllibTestnetRestTransport:
             # Do not echo the request URL: signed query parameters must never
             # enter exception text, diagnostics, or operator-facing outcomes.
             raise TestnetTransportError("testnet REST transport failed") from None
+
+    def _read_response(self, response: Any, timeout_seconds: float) -> bytes:
+        deadline = time.monotonic() + timeout_seconds
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = response.read(self._READ_CHUNK_BYTES)
+            if not chunk:
+                return b"".join(chunks)
+            total += len(chunk)
+            if total > self._MAX_RESPONSE_BYTES:
+                raise TestnetTransportError("testnet REST response exceeded its byte limit")
+            chunks.append(chunk)
+            if time.monotonic() >= deadline:
+                raise TestnetTransportError("testnet REST response exceeded its bounded read time")

@@ -85,6 +85,8 @@ class BinanceSpotTestnetRestApi:
         timestamp_clock: Callable[[], DomainTime] | None = None,
         monotonic: Callable[[], float] | None = None,
         sleep: Callable[[float], None] | None = None,
+        read_deadline: Callable[[], float | None] | None = None,
+        read_observer: Callable[[dict[str, object]], None] | None = None,
     ) -> None:
         if not 1 <= recv_window_ms <= 60000:
             raise ValueError("recvWindow must be between 1 and 60000 milliseconds")
@@ -105,6 +107,8 @@ class BinanceSpotTestnetRestApi:
         self._timestamp_clock = timestamp_clock or clock
         self._monotonic = monotonic
         self._sleep = sleep
+        self._read_deadline = read_deadline
+        self._read_observer = read_observer
 
     def server_time(self) -> TestnetRestEvidence:
         return self._get_public("/api/v3/time")
@@ -208,6 +212,10 @@ class BinanceSpotTestnetRestApi:
             kwargs["monotonic"] = self._monotonic
         if self._sleep is not None:
             kwargs["sleep"] = self._sleep
+        if self._read_deadline is not None:
+            kwargs["read_deadline"] = self._read_deadline
+        if self._read_observer is not None:
+            kwargs["read_observer"] = self._read_observer
         response = request_safe_get(
             self._transport,
             path,

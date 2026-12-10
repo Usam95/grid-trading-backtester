@@ -217,3 +217,9 @@ Two bounded read-only previews exercised the new configuration. The first reache
 The joined recorded application scenario passed through confirmed START, partial and terminal BUY executions, one paired rung sell, explicit continuation with the original budget, and REST-only STOP with terminal reconciliation and no open orders, reservations, or unknown commands. Preview refusals now preserve the exact clock-validation reason when clock evidence is available.
 
 **M3 remains BLOCKED externally.** The one fresh read-only ETHUSDT preview exhausted its 300-second readiness deadline after authenticated REST overlap, before market startup, seed creation, or a clock-quality gate refusal. It produced no database or digest. No START or order action occurred. M2 remains PASS. See [the continuation evidence](../../../analysis-reports/testnet/ticket-164-execution-report.md#am-joined-lifecycle-and-clock-diagnostic-continuation--2026-12-10).
+
+## Answer — Read-only infrastructure readiness — 2026-12-10
+
+The startup path now records the deadline, phase timings and redacted transport attempts. Safe GET and clock sampling consume the same startup budget. The historical 300-second incident lacks the timing needed for attribution. The joined recorded lifecycle passed in the affected regression selection.
+
+**M3 remains BLOCKED.** Both read-only ETHUSDT diagnostics reached readiness, and both recorded frequent losses of current BBO evidence. The follow-up was technically ready for 48.48% of 75 seconds after synchronization and observed a 16.781-second quote gap. Current limits remain in force. The diagnostic is structurally unable to create a runtime journal, authorize START, or dispatch a command. See [the runtime readiness analysis](../../../analysis-reports/testnet/ticket-164-runtime-readiness-analysis.md).

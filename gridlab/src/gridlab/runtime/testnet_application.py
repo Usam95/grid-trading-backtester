@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
+from concurrent.futures import Future
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -29,6 +31,9 @@ from gridlab.runtime.binance_public import (
 )
 from gridlab.runtime.clock_ports import ClockCalibration, PlacementClock
 from gridlab.runtime.contracts import MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE
+from gridlab.runtime.testnet_readiness import (
+    TestnetReadinessDeadline, TestnetReadinessTrace, refusal_site,
+)
 
 
 TESTNET_CAPITAL_ACCOUNTING_DEFINITION = (
@@ -2335,10 +2340,14 @@ class TestnetKlineBootstrap:
         *,
         config: TestnetApplicationConfig,
         transport: BinancePublicKlineRestTransport | None = None,
+        readiness_trace: TestnetReadinessTrace | None = None,
+        receipt_clock: Callable[[], DomainTime] | None = None,
     ) -> None:
         if not isinstance(config, TestnetApplicationConfig):
             raise TypeError("Testnet Kline bootstrap requires Testnet application config")
         self.config = config
+        self._readiness_trace = readiness_trace
+        self._receipt_clock = receipt_clock
         self.market_data_config = config.market_data_config()
         self.transport = (
             transport
@@ -2382,13 +2391,19 @@ class TestnetKlineBootstrap:
         if not isinstance(received_at, DomainTime):
             raise TypeError("Kline bootstrap requires a local received time")
         request_limit = count + 1
+        trace = self._readiness_trace
+        timeout = self.config.kline_response_timeout_seconds
+        if trace is not None:
+            trace.check()
+            timeout = min(timeout, trace.remaining())
         response: BinanceHttpResponse = self.transport.get_klines(
-            symbol=self.config.symbol,
-            interval="1m",
-            limit=request_limit,
-            timeout_seconds=self.config.kline_response_timeout_seconds,
-            max_response_bytes=self.config.max_kline_response_bytes,
+            symbol=self.config.symbol, interval="1m", limit=request_limit,
+            timeout_seconds=timeout, max_response_bytes=self.config.max_kline_response_bytes,
         )
+        if self._receipt_clock is not None:
+            received_at = self._receipt_clock()
+        if trace is not None:
+            trace.check()
         events = parse_binance_public_klines_rest_page(
             response,
             config=self.market_data_config,
@@ -3416,6 +3431,7 @@ def _create_testnet_rest_api(
     monotonic: Callable[[], float],
     rest_api_factory: Callable[[object], object] | None,
     transport_factory: Callable[[], object] | None = None,
+    readiness_trace: TestnetReadinessTrace | None = None,
 ) -> tuple[object, ClockCalibration | None, Callable[[], DomainTime]]:
     """Compose the Testnet-only server clock before constructing signed clients."""
     if rest_api_factory is not None:
@@ -3437,6 +3453,7 @@ def _create_testnet_rest_api(
         transport,
         local_clock=local_clock,
         monotonic=monotonic,
+        **_testnet_read_options(readiness_trace),
     )
     try:
         discipline.synchronize()
@@ -3455,10 +3472,85 @@ def _create_testnet_rest_api(
             clock=effective_clock,
             timestamp_clock=effective_clock,
             monotonic=monotonic,
+            **_testnet_read_options(readiness_trace),
         ),
         discipline,
         effective_clock,
     )
+
+
+def _testnet_read_options(trace: TestnetReadinessTrace | None) -> dict:
+    if trace is None:
+        return {}
+    return {
+        "read_deadline": lambda: trace.deadline,
+        "read_observer": trace.observe_read,
+    }
+
+
+def _testnet_stage(trace: TestnetReadinessTrace | None, name: str, kind: str):
+    return trace.stage(name, kind=kind) if trace is not None else nullcontext()
+
+
+class TestnetOriginIntegrityError(RuntimeError):
+    """The authenticated account origin cannot be used for a fresh run."""
+
+
+def _prepare_testnet_origin(config, credential, rest_api, *, trace=None):
+    from gridlab.runtime.testnet import (
+        TestnetGenerationLedger,
+        testnet_account_marker_from_rest_snapshot,
+    )
+    from gridlab.runtime.testnet_reconciliation import collect_rest_overlap_evidence
+
+    with _testnet_stage(trace, "origin_open_orders", "rest"):
+        initial_open_orders = rest_api.open_orders(symbol=config.symbol)
+        if (
+            initial_open_orders.status_code != 200
+            or initial_open_orders.method != "GET"
+            or initial_open_orders.path != "/api/v3/openOrders"
+            or type(initial_open_orders.body) is not list
+            or initial_open_orders.body
+        ):
+            raise TestnetOriginIntegrityError(
+                "new Testnet run requires an authenticated empty symbol open-order set"
+            )
+    with _testnet_stage(trace, "origin_account", "rest"):
+        initial_account = rest_api.account()
+        if (
+            initial_account.status_code != 200
+            or initial_account.method != "GET"
+            or initial_account.path != "/api/v3/account"
+            or not isinstance(initial_account.body, Mapping)
+        ):
+            raise TestnetOriginIntegrityError(
+                "new Testnet run requires a complete authenticated account snapshot"
+            )
+        origin_marker = testnet_account_marker_from_rest_snapshot(initial_account.body, ())
+    generation = TestnetGenerationLedger(credential).establish(
+        origin_marker, at=initial_account.received_at
+    )
+    identity = config.runtime_identity(account_generation_id=generation.generation_id)
+
+    def collect_origin_overlap(*, last_trade_id=None):
+        with _testnet_stage(trace, "authenticated_rest_overlap", "rest"):
+            overlap = collect_rest_overlap_evidence(
+                rest_api,
+                symbol=config.symbol,
+                last_observed_trade_id=last_trade_id,
+                account_scope_id=identity.account_scope_id,
+                generation_id=identity.generation_id,
+            )
+            marker = testnet_account_marker_from_rest_snapshot(
+                overlap.account_evidence.body, overlap.open_orders
+            )
+            if marker != origin_marker or not overlap.trade_history_complete:
+                raise TestnetOriginIntegrityError(
+                    "authenticated Testnet account/open-order/trade evidence changed or is incomplete during startup"
+                )
+            return overlap
+
+    return generation, origin_marker, collect_origin_overlap
 
 
 def _session_testnet_clock(
@@ -3479,10 +3571,13 @@ class _TestnetMarketRecordPump:
         config: TestnetApplicationConfig,
         *,
         wall_clock: Callable[[], DomainTime] | None = None,
+        readiness_trace: TestnetReadinessTrace | None = None,
     ) -> None:
         from gridlab.runtime.binance_public import BinancePublicMarketDataConnector
 
         self._stop = threading.Event()
+        self._readiness_trace = readiness_trace
+        self._monotonic = readiness_trace.monotonic if readiness_trace is not None else time.monotonic
         market_config = config.market_data_config()
         # A one-record handoff lets a synchronous startup REST call stall the
         # connector's consumer. Match the connector's existing frame bound so
@@ -3490,7 +3585,7 @@ class _TestnetMarketRecordPump:
         # market ingestion. The queue stays bounded and never drops records;
         # if it fills, backpressure and the connector's age/overflow gates
         # remain authoritative.
-        self._queue: queue.Queue[object] = queue.Queue(
+        self._queue: queue.Queue[tuple[object, float]] = queue.Queue(
             maxsize=market_config.max_buffered_frames
         )
         self._shutdown_timeout_seconds = max(
@@ -3501,6 +3596,9 @@ class _TestnetMarketRecordPump:
             + 1.0,
         )
         connector_kwargs = {"wall_clock": wall_clock} if wall_clock is not None else {}
+        if readiness_trace is not None:
+            connector_kwargs["diagnostic_observer"] = readiness_trace.observe_market
+            connector_kwargs["monotonic_clock"] = readiness_trace.monotonic
         connector = BinancePublicMarketDataConnector(market_config, **connector_kwargs)
         self._thread = threading.Thread(
             target=self._pump,
@@ -3511,9 +3609,18 @@ class _TestnetMarketRecordPump:
         self._thread.start()
 
     def _put(self, item: object) -> bool:
+        queued_at = self._monotonic()
         while not self._stop.is_set():
             try:
-                self._queue.put(item, timeout=0.1)
+                self._queue.put((item, queued_at), timeout=0.1)
+                if self._readiness_trace is not None:
+                    self._readiness_trace.observe_market(
+                        {
+                            "event": "handoff_enqueued",
+                            "handoff_peak_frames": self._queue.qsize(),
+                            "handoff_put_ms": (self._monotonic() - queued_at) * 1000,
+                        }
+                    )
                 return True
             except queue.Full:
                 continue
@@ -3541,11 +3648,15 @@ class _TestnetMarketRecordPump:
         if timeout_seconds < 0:
             raise ValueError("market record poll timeout cannot be negative")
         try:
-            item = self._queue.get(timeout=timeout_seconds)
+            item, queued_at = self._queue.get(timeout=timeout_seconds)
         except queue.Empty as exc:
             if timeout_seconds == 0:
                 return None
             raise TimeoutError("Testnet startup readiness deadline expired") from exc
+        if self._readiness_trace is not None:
+            self._readiness_trace.observe_market(
+                {"event": "handoff_dequeued", "residence_ms": (self._monotonic() - queued_at) * 1000}
+            )
         if isinstance(item, BaseException):
             raise RuntimeError("Testnet public market stream failed during startup") from item
         if isinstance(item, StopIteration):
@@ -5107,14 +5218,13 @@ def start_new_testnet_application(
     public_record_pump_factory: Callable[[TestnetApplicationConfig], object] | None = None,
     private_stream_client_factory: Callable[[object], object] | None = None,
     runtime_factory: Callable[..., object] | None = None,
+    readiness_trace: TestnetReadinessTrace | None = None,
 ) -> object:
     """Collect read-only readiness evidence and initialize a new isolated run.
 
     The first-run caller is `plan-preview`; this path does not confirm START or
     submit orders. It refuses to derive a new seed on an existing database.
     """
-    from collections.abc import Mapping as MappingType
-
     from gridlab.canonical._identity import content_identity
     from gridlab.canonical.events import EventSource
     from gridlab.runtime.binance_public import (
@@ -5123,11 +5233,6 @@ def start_new_testnet_application(
         BinancePublicMarketEvent,
         BinanceConnectorIncident,
     )
-    from gridlab.runtime.testnet import (
-        TestnetGenerationLedger,
-        testnet_account_marker_from_rest_snapshot,
-    )
-    from gridlab.runtime.testnet_reconciliation import collect_rest_overlap_evidence
     from gridlab.runtime.testnet_rules import discover_testnet_venue_rules
     from gridlab.runtime.testnet_user_stream import BinanceSpotTestnetUserDataStreamClient
     from gridlab.runtime.testnet_transport import WebsocketsTestnetUserStreamTransport
@@ -5142,30 +5247,38 @@ def start_new_testnet_application(
             "set GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT explicitly before first Testnet start"
         )
     local_clock = clock or _utc_now
-    monotonic_clock = monotonic or time.monotonic
-    deadline = monotonic_clock() + config.readiness_deadline_seconds
-    credential = config.credential_provider.load().for_adapter()
+    monotonic_clock = readiness_trace.monotonic if readiness_trace is not None else (monotonic or time.monotonic)
+    deadline = readiness_trace.startup_deadline if readiness_trace is not None else (
+        monotonic_clock() + config.readiness_deadline_seconds
+    )
+    with _testnet_stage(readiness_trace, "credential_provider", "local"):
+        credential = config.credential_provider.load().for_adapter()
     if getattr(credential, "environment", None) != "testnet":
         raise RuntimeError("credential provider did not return Binance Spot Testnet credentials")
-    rest_api, clock_discipline, wall_clock = _create_testnet_rest_api(
-        credential,
-        local_clock=local_clock,
-        monotonic=monotonic_clock,
-        rest_api_factory=rest_api_factory,
-    )
+    with _testnet_stage(readiness_trace, "clock_calibration", "rest"):
+        rest_api, clock_discipline, wall_clock = _create_testnet_rest_api(
+            credential,
+            local_clock=local_clock,
+            monotonic=monotonic_clock,
+            rest_api_factory=rest_api_factory,
+            **({"readiness_trace": readiness_trace} if readiness_trace is not None else {}),
+        )
 
-    clock_request_started_at = wall_clock()
-    discovery = discover_testnet_venue_rules(
-        rest_api,
-        symbol=config.symbol,
-        source=EventSource("binance-testnet", "rest-exchangeInfo"),
-    )
-    fee_reserve_rules = _discover_testnet_fee_reserve_rules(config, rest_api)
-    clock_evidence = _observed_testnet_clock_evidence(
-        discovery=discovery,
-        request_started_at=clock_request_started_at,
-        clock_discipline=clock_discipline,
-    )
+    with _testnet_stage(readiness_trace, "venue_discovery", "rest"):
+        clock_request_started_at = wall_clock()
+        discovery = discover_testnet_venue_rules(
+            rest_api,
+            symbol=config.symbol,
+            source=EventSource("binance-testnet", "rest-exchangeInfo"),
+        )
+        fee_reserve_rules = _discover_testnet_fee_reserve_rules(config, rest_api)
+        clock_evidence = _observed_testnet_clock_evidence(
+            discovery=discovery,
+            request_started_at=clock_request_started_at,
+            clock_discipline=clock_discipline,
+        )
+        if readiness_trace is not None and clock_discipline is not None:
+            readiness_trace.last_evidence = {"clock": clock_discipline.report()}
     if discovery.venue_rules.environment != "testnet":
         raise RuntimeError("Testnet startup rejected non-Testnet venue rules")
 
@@ -5190,53 +5303,9 @@ def start_new_testnet_application(
         if config.mode is TestnetMode.ORDER_SMOKE:
             private_connection = private_client.connect()
             private_subscribed_at = wall_clock()
-        initial_open_orders = rest_api.open_orders(symbol=config.symbol)
-        initial_account = rest_api.account()
-        if (
-            initial_open_orders.status_code != 200
-            or initial_open_orders.method != "GET"
-            or initial_open_orders.path != "/api/v3/openOrders"
-            or type(initial_open_orders.body) is not list
-            or initial_open_orders.body
-        ):
-            raise RuntimeError("new Testnet run requires an authenticated empty symbol open-order set")
-        if (
-            initial_account.status_code != 200
-            or initial_account.method != "GET"
-            or initial_account.path != "/api/v3/account"
-            or not isinstance(initial_account.body, MappingType)
-        ):
-            raise RuntimeError("new Testnet run requires a complete authenticated account snapshot")
-        origin_marker = testnet_account_marker_from_rest_snapshot(
-            initial_account.body,
-            (),
+        account_generation, origin_marker, collect_origin_overlap = _prepare_testnet_origin(
+            config, credential, rest_api, trace=readiness_trace
         )
-        account_ledger = TestnetGenerationLedger(credential)
-        account_generation = account_ledger.establish(
-            origin_marker,
-            at=initial_account.received_at,
-        )
-        identity = config.runtime_identity(
-            account_generation_id=account_generation.generation_id
-        )
-        def collect_origin_overlap():
-            overlap = collect_rest_overlap_evidence(
-                rest_api,
-                symbol=config.symbol,
-                last_observed_trade_id=None,
-                account_scope_id=identity.account_scope_id,
-                generation_id=identity.generation_id,
-            )
-            observed_marker = testnet_account_marker_from_rest_snapshot(
-                overlap.account_evidence.body,
-                overlap.open_orders,
-            )
-            if observed_marker != origin_marker or not overlap.trade_history_complete:
-                raise RuntimeError(
-                    "authenticated Testnet account/open-order/trade evidence changed or is incomplete during startup"
-                )
-            return overlap
-
         rest_overlap = collect_origin_overlap()
         if monotonic_clock() > deadline:
             raise TimeoutError("Testnet readiness deadline expired before seed construction")
@@ -5270,28 +5339,40 @@ def start_new_testnet_application(
             market_pump = (
                 public_record_pump_factory(config)
                 if public_record_pump_factory is not None
-                else _TestnetMarketRecordPump(config, wall_clock=wall_clock)
+                else _TestnetMarketRecordPump(
+                    config, wall_clock=wall_clock, readiness_trace=readiness_trace
+                )
             )
-            first_record = market_pump.next(
-                timeout_seconds=max(0.0, deadline - monotonic_clock())
-            )
+            with _testnet_stage(readiness_trace, "public_generation", "market_wait"):
+                first_record = market_pump.next(
+                    timeout_seconds=max(0.0, deadline - monotonic_clock())
+                )
             if not isinstance(first_record, BinanceGenerationStarted):
                 raise RuntimeError("Testnet market connector did not begin with a generation record")
             generation = first_record.generation
             if generation.source_name != _TESTNET_MARKET_SOURCE:
                 raise RuntimeError("Testnet startup rejected a non-Testnet market generation")
-            klines = TestnetKlineBootstrap(config=config).fetch_initial_window(
-                generation_identity=generation.source_identity,
-                received_at=wall_clock(),
-                venue_server_time_ms=discovery.server_time_ms,
-            )
+            with _testnet_stage(readiness_trace, "initial_kline_window", "rest"):
+                bootstrap = TestnetKlineBootstrap(
+                    config=config,
+                    **(
+                        {"readiness_trace": readiness_trace, "receipt_clock": wall_clock}
+                        if readiness_trace is not None else {}
+                    ),
+                )
+                klines = bootstrap.fetch_initial_window(
+                    generation_identity=generation.source_identity,
+                    received_at=wall_clock(),
+                    venue_server_time_ms=discovery.server_time_ms,
+                )
             while (
                 best_bid_event is None
                 or len(fee_reserve_events) != len(config.fee_reserves)
             ):
-                record = market_pump.next(
-                    timeout_seconds=max(0.0, deadline - monotonic_clock())
-                )
+                with _testnet_stage(readiness_trace, "initial_market_marks", "market_wait"):
+                    record = market_pump.next(
+                        timeout_seconds=max(0.0, deadline - monotonic_clock())
+                    )
                 if isinstance(record, BinanceGenerationStarted):
                     raise RuntimeError("Testnet market generation changed before startup was ready")
                 if isinstance(record, BinanceGenerationClosed):
@@ -5320,29 +5401,32 @@ def start_new_testnet_application(
                             best_bid_event = record
                         else:
                             fee_reserve_events[record.symbol] = record
-            klines = _reobserve_testnet_kline_window(
-                config=config,
-                rest_api=rest_api,
-                generation_identity=generation.source_identity,
-                previous=klines,
-                clock=wall_clock,
-            )
-            private_connection = private_client.connect()
+            with _testnet_stage(readiness_trace, "kline_overlap", "rest"):
+                klines = _reobserve_testnet_kline_window(
+                    config=config,
+                    rest_api=rest_api,
+                    generation_identity=generation.source_identity,
+                    previous=klines,
+                    clock=wall_clock,
+                )
+            with _testnet_stage(readiness_trace, "private_stream_subscription", "websocket"):
+                private_connection = private_client.connect()
             private_subscribed_at = wall_clock()
             funding_freshness = timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)
             account_age = wall_clock().value - rest_overlap.account_state.received_time.value
             if account_age >= funding_freshness - timedelta(milliseconds=500):
                 rest_overlap = collect_origin_overlap()
-            best_bid_event, fee_reserve_events = _refresh_testnet_startup_bbo_before_decision(
-                config=config,
-                market_pump=market_pump,
-                generation=generation,
-                best_bid_event=best_bid_event,
-                fee_reserve_events=fee_reserve_events,
-                wall_clock=wall_clock,
-                monotonic_clock=monotonic_clock,
-                deadline=deadline,
-            )
+            with _testnet_stage(readiness_trace, "funding_market_marks", "market_wait"):
+                best_bid_event, fee_reserve_events = _refresh_testnet_startup_bbo_before_decision(
+                    config=config,
+                    market_pump=market_pump,
+                    generation=generation,
+                    best_bid_event=best_bid_event,
+                    fee_reserve_events=fee_reserve_events,
+                    wall_clock=wall_clock,
+                    monotonic_clock=monotonic_clock,
+                    deadline=deadline,
+                )
             decision_time = wall_clock()
             account_age = decision_time.value - rest_overlap.account_state.received_time.value
             if not timedelta(0) <= account_age <= funding_freshness:
@@ -5360,28 +5444,26 @@ def start_new_testnet_application(
                 private_stream_subscription_id=private_connection.subscription_id,
                 control_path_observed_at=decision_time,
             )
-            built = build_testnet_runtime_seed(
-                config=config,
-                market_data_generation=generation,
-                account_generation=account_generation,
-                account_origin_marker=origin_marker,
-                closed_kline_events=klines,
-                current_best_bid_event=best_bid_event,
-                fee_reserve_best_bid_events=tuple(
-                    fee_reserve_events[symbol]
-                    for symbol in sorted(fee_reserve_events)
-                ),
-                fee_reserve_venue_rules=fee_reserve_rules,
-                venue_rules=discovery.venue_rules,
-                rest_evidence=rest_overlap,
-                startup_readiness=readiness,
-                decision_time=decision_time,
-            )
-        runtime = initialize_testnet_runtime(
-            config,
-            built,
-            runtime_factory=runtime_factory,
-        )
+            with _testnet_stage(readiness_trace, "strategy_seed_validation", "validation"):
+                built = build_testnet_runtime_seed(
+                    config=config,
+                    market_data_generation=generation,
+                    account_generation=account_generation,
+                    account_origin_marker=origin_marker,
+                    closed_kline_events=klines,
+                    current_best_bid_event=best_bid_event,
+                    fee_reserve_best_bid_events=tuple(
+                        fee_reserve_events[symbol]
+                        for symbol in sorted(fee_reserve_events)
+                    ),
+                    fee_reserve_venue_rules=fee_reserve_rules,
+                    venue_rules=discovery.venue_rules,
+                    rest_evidence=rest_overlap,
+                    startup_readiness=readiness,
+                    decision_time=decision_time,
+                )
+        with _testnet_stage(readiness_trace, "journal_initialization", "persistence"):
+            runtime = initialize_testnet_runtime(config, built, runtime_factory=runtime_factory)
         ingress = None
         if generation is not None:
             ingress = TestnetMarketDataRuntimeIngress(runtime=runtime, config=config)
@@ -5436,12 +5518,10 @@ def start_new_testnet_application(
         # Seed construction and durable initialization can consume most of the
         # safety freshness window. Establish one mutually current readiness
         # state at the decision boundary (no policy is relaxed).
-        _establish_testnet_final_readiness(
-            session,
-            clock=wall_clock,
-            monotonic=monotonic_clock,
-            deadline=deadline,
-        )
+        with _testnet_stage(readiness_trace, "final_readiness", "reconciliation"):
+            _establish_testnet_final_readiness(
+                session, clock=wall_clock, monotonic=monotonic_clock, deadline=deadline,
+            )
         return session
     except Exception as startup_error:
         _retain_testnet_refusal_clock(startup_error, clock_discipline)
@@ -6084,6 +6164,337 @@ def _open_local_testnet_runtime(config: TestnetApplicationConfig) -> object:
     )
 
 
+def _read_only_diagnostic_task(work: Callable[[], object]) -> Future:
+    """Keep synchronous reads off the market consumer and avoid unbounded joins."""
+    future = Future()
+
+    def run() -> None:
+        try:
+            future.set_result(work())
+        except Exception as error:
+            future.set_exception(error)
+
+    threading.Thread(target=run, daemon=True, name="gridlab-testnet-readiness-read").start()
+    return future
+
+
+def _run_testnet_readiness_diagnostic(
+    config: TestnetApplicationConfig,
+    *,
+    observe_seconds: int,
+    trace: TestnetReadinessTrace,
+    clock: Callable[[], DomainTime] | None = None,
+) -> dict[str, object]:
+    """Observe the M3 input paths without a journal, operator control, or adapter."""
+    from gridlab.canonical.events import EventSource
+    from gridlab.runtime.binance_public import (
+        BinanceConnectorIncident,
+        BinanceGenerationClosed,
+        BinanceGenerationStarted,
+    )
+    from gridlab.runtime.testnet_rules import discover_testnet_venue_rules, server_time_ms
+    from gridlab.runtime.testnet_clock import TestnetClockUnavailable
+    from gridlab.runtime.testnet_transport import (
+        TestnetTransportError,
+        WebsocketsTestnetUserStreamTransport,
+    )
+    from gridlab.runtime.testnet_private_api import TestnetApiError
+    from gridlab.runtime.testnet_reconciliation import merge_testnet_executions
+    from gridlab.runtime.testnet_user_stream import (
+        BinanceSpotTestnetUserDataStreamClient,
+        TestnetStreamIdle,
+        TestnetUserDataStreamConfig,
+    )
+
+    report: dict[str, object] = {
+        "schema_version": "testnet-runtime-readiness-diagnostic/v1",
+        "action": "readiness-diagnostic", "environment": "testnet",
+        "symbol": config.symbol, "mode": config.mode.value,
+        "order_actions": "none", "credentials_included": False,
+        "strategy_eligibility": {"status": "NOT_EVALUATED"},
+    }
+    pump = private = None
+    closed = threading.Event()
+    private_error: queue.SimpleQueue[str] = queue.SimpleQueue()
+    private_thread = None
+    pending: Future | None = None
+    try:
+        if config.mode is not TestnetMode.STRATEGY or config.initial_quote_allocation_usdt is None:
+            raise ValueError("readiness diagnostic requires strategy mode and explicit quote allocation")
+        with trace.stage("credential_provider", kind="local"):
+            credential = config.credential_provider.load().for_adapter()
+            if credential.environment != "testnet":
+                raise ValueError("readiness diagnostic requires a Testnet credential")
+        with trace.stage("clock_calibration", kind="rest"):
+            rest, discipline, wall = _create_testnet_rest_api(
+                credential, local_clock=clock or _utc_now, monotonic=trace.monotonic,
+                rest_api_factory=None, readiness_trace=trace,
+            )
+        with trace.stage("venue_discovery", kind="rest"):
+            sent_at = wall()
+            discovery = discover_testnet_venue_rules(
+                rest, symbol=config.symbol,
+                source=EventSource("binance-testnet", "rest-exchangeInfo"),
+            )
+            fee_rules = _discover_testnet_fee_reserve_rules(config, rest)
+            clock_evidence = _observed_testnet_clock_evidence(
+                discovery=discovery, request_started_at=sent_at, clock_discipline=discipline,
+            )
+            if discovery.venue_rules.environment != "testnet":
+                raise TestnetOriginIntegrityError("unexpected venue environment")
+        trace.last_evidence = {"clock": discipline.report()}
+        trace.clock_checks[discipline.report()["reason"] or "healthy"] += 1
+        account_generation, origin_marker, collect_overlap = _prepare_testnet_origin(
+            config, credential, rest, trace=trace
+        )
+        overlap = collect_overlap()
+        initial_executions = overlap.executions
+        cursor = max((item.trade_id for item in overlap.executions), default=None)
+        report["initial_trade_pages"] = len(overlap.my_trades_pages)
+        report["trade_pages"] = len(overlap.my_trades_pages)
+        with trace.stage("private_stream_subscription", kind="websocket"):
+            remaining = trace.remaining()
+            private = BinanceSpotTestnetUserDataStreamClient(
+                WebsocketsTestnetUserStreamTransport(), credential,
+                clock=wall, timestamp_clock=wall, monotonic=trace.monotonic,
+                config=TestnetUserDataStreamConfig(
+                    connection_timeout_seconds=min(10.0, remaining / 2),
+                    subscription_timeout_seconds=min(10.0, remaining / 2),
+                ),
+            ).connect()
+            subscribed_at = wall()
+
+        def watch_private() -> None:
+            try:
+                while not closed.is_set():
+                    try:
+                        private.receive()
+                    except TestnetStreamIdle:
+                        continue
+            except Exception as error:
+                if not closed.is_set():
+                    private_error.put(type(error).__name__)
+
+        private_thread = threading.Thread(target=watch_private, daemon=True, name="gridlab-readiness-private")
+        private_thread.start()
+        with trace.stage("public_stream_start", kind="local"):
+            pump = _TestnetMarketRecordPump(config, wall_clock=wall, readiness_trace=trace)
+
+        def refresh(generation, previous, prior_clock, *, need_klines, need_clock):
+            bars = previous
+            latest_clock = prior_clock
+            if need_clock:
+                with trace.stage("clock_revalidation", kind="rest"):
+                    if discipline.refresh_due:
+                        try:
+                            discipline.synchronize()
+                        except TestnetClockUnavailable:
+                            pass
+                    sent = wall()
+                    response = rest.server_time()
+                    latest_clock = _observed_testnet_clock_evidence(
+                        discovery=SimpleNamespace(server_time_response=response),
+                        request_started_at=sent, clock_discipline=discipline,
+                    )
+                    trace.clock_checks[discipline.report()["reason"] or "healthy"] += 1
+            if need_klines:
+                with trace.stage("closed_kline_observation", kind="rest"):
+                    server = rest.server_time()
+                    bars = TestnetKlineBootstrap(
+                        config=config, readiness_trace=trace, receipt_clock=wall,
+                    ).fetch_initial_window(
+                        generation_identity=generation.source_identity,
+                        received_at=wall(),
+                        venue_server_time_ms=server_time_ms(server.body),
+                    )
+                    if previous:
+                        reconcile_testnet_kline_overlap(
+                            previous_closed_klines=previous, replacement_closed_klines=bars
+                        )
+            updated = collect_overlap(last_trade_id=cursor)
+            merge_testnet_executions(initial_executions, updated.executions)
+            if any(cursor is None or item.trade_id > cursor for item in updated.executions):
+                raise TestnetOriginIntegrityError("unexpected trade during read-only observation")
+            return generation.source_identity, bars, latest_clock, updated
+
+        generation = None
+        klines = ()
+        bbo = {}
+        classified = None
+        next_refresh = trace.monotonic()
+        next_clock_check = next_refresh
+        last_market_failure = None
+        read_failure = None
+        while trace.remaining() > 0:
+            if not private_error.empty():
+                report["private_stream_failure"] = private_error.get()
+                raise TestnetOriginIntegrityError("private subscription interrupted during observation")
+            try:
+                record = pump.poll(timeout_seconds=min(0.2, trace.remaining()))
+            except TimeoutError:
+                record = None
+            if isinstance(record, BinanceGenerationStarted):
+                generation = record.generation
+                bbo.clear()
+                last_market_failure = None
+            elif isinstance(record, BinanceGenerationClosed):
+                generation = None
+                bbo.clear()
+                last_market_failure = "public_generation_closed"
+            elif isinstance(record, BinanceConnectorIncident) and record.fatal:
+                generation = None
+                bbo.clear()
+                last_market_failure = str(getattr(record.incident, "kind", "public_market_incident"))
+            elif (
+                isinstance(record, BinancePublicMarketEvent) and generation is not None
+                and record.generation_identity == generation.source_identity
+            ):
+                if record.book_ticker is not None and record.symbol in config.required_bbo_symbols:
+                    bbo[record.symbol] = record
+                if (
+                    record.closed_kline is not None and klines
+                    and klines[-1].generation_identity == generation.source_identity
+                    and record.source_sequence > klines[-1].source_sequence
+                ):
+                    if record.source_sequence == klines[-1].source_sequence + 60_000:
+                        klines = (*klines[1:], record)
+                    else:
+                        read_failure = "kline_gap_pending_rest_overlap"
+                        next_refresh = trace.monotonic()
+            now = wall()
+            elapsed = trace.monotonic()
+            if pending is not None and pending.done():
+                try:
+                    generation_id, observed_bars, clock_evidence, overlap = pending.result()
+                    report["trade_pages"] += len(overlap.my_trades_pages)
+                    if generation is not None and generation_id == generation.source_identity:
+                        if not klines or observed_bars[-1].source_sequence >= klines[-1].source_sequence:
+                            klines = observed_bars
+                    read_failure = None
+                except (TestnetTransportError, TestnetApiError, TestnetClockUnavailable, TimeoutError) as error:
+                    read_failure = type(error).__name__
+                pending = None
+                next_refresh = elapsed + 1.0
+            clock_report = discipline.report()
+            account_age = (now.value - overlap.account_state.received_time.value).total_seconds()
+            kline_age = (now.value - klines[-1].received_time.value).total_seconds() if klines else None
+            close_age = (
+                (now.value - klines[-1].canonical_event.event_time.value).total_seconds()
+                if klines else None
+            )
+            reasons = []
+            if generation is None:
+                reasons.append(last_market_failure or "public_generation_pending")
+            if not 0 <= account_age <= _MAX_TESTNET_BBO_AGE_SECONDS:
+                reasons.append("account_snapshot_stale")
+            ages = {
+                symbol: (now.value - event.received_time.value).total_seconds()
+                for symbol, event in bbo.items()
+            }
+            if not config.required_bbo_symbols.issubset(ages) or any(
+                not 0 <= age <= _MAX_TESTNET_BBO_AGE_SECONDS for age in ages.values()
+            ):
+                reasons.append("current_bbo_unavailable")
+            bars_current = bool(
+                generation and klines and klines[-1].generation_identity == generation.source_identity
+                and 0 <= kline_age <= _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS
+                and 0 <= close_age <= testnet_ingress_capacity_policy().max_freshness.total_seconds()
+            )
+            if not bars_current:
+                reasons.append("closed_kline_evidence_stale")
+            if not discipline.placement_ready or clock_evidence.condition.value != "HEALTHY":
+                reasons.append(str(clock_report["reason"] or "clock_observation_unhealthy"))
+            if read_failure:
+                reasons.append(read_failure)
+            if not reasons and trace.synchronized_at is None:
+                trace.begin_observation(observe_seconds)
+            trace.sample(tuple(reasons), {
+                "account_age_seconds": account_age,
+                "bbo_age_seconds": ages,
+                "strategy_input_age_seconds": kline_age,
+                "latest_bar_close_age_seconds": close_age,
+                "clock": clock_report,
+            })
+            if not reasons and classified != klines[-1].source_event_key:
+                classified = klines[-1].source_event_key
+                try:
+                    with trace.stage("strategy_eligibility", kind="validation"):
+                        build_testnet_runtime_seed(
+                            config=config,
+                            market_data_generation=generation,
+                            account_generation=account_generation,
+                            account_origin_marker=origin_marker,
+                            closed_kline_events=klines,
+                            current_best_bid_event=bbo[config.symbol],
+                            fee_reserve_best_bid_events=tuple(
+                                event for symbol, event in bbo.items() if symbol != config.symbol
+                            ),
+                            fee_reserve_venue_rules=fee_rules,
+                            venue_rules=discovery.venue_rules,
+                            rest_evidence=overlap,
+                            startup_readiness=TestnetStartupReadinessEvidence(
+                                clock_evidence=clock_evidence,
+                                private_stream_subscribed_at=subscribed_at,
+                                private_stream_subscription_id=private.subscription_id,
+                                control_path_observed_at=now,
+                            ),
+                            decision_time=now,
+                        )
+                    report["strategy_eligibility"] = {"status": "ELIGIBLE"}
+                except TestnetCanonicalPlanRejected as error:
+                    report["strategy_eligibility"] = {
+                        "status": "INELIGIBLE",
+                        "gates": [
+                            {"name": gate.name, "reason": gate.reason}
+                            for gate in error.activation.gates if gate.outcome.value != "PASSED"
+                        ],
+                    }
+                except (ValueError, RuntimeError) as error:
+                    if isinstance(error, TestnetReadinessDeadline):
+                        raise
+                    report["strategy_eligibility"] = {
+                        "status": "REFUSED", "category": type(error).__name__,
+                    }
+            if pending is None and generation is not None and elapsed >= next_refresh:
+                need_clock = elapsed >= next_clock_check
+                if need_clock:
+                    next_clock_check = elapsed + 12.0
+                pending = _read_only_diagnostic_task(
+                    lambda active=generation, previous=klines, evidence=clock_evidence,
+                    refresh_bars=not bars_current or kline_age >= 9.0,
+                    validate_clock=need_clock: refresh(
+                        active, previous, evidence, need_klines=refresh_bars,
+                        need_clock=validate_clock,
+                    )
+                )
+        report["status"] = "OBSERVED" if trace.synchronized_at is not None else "STARTUP_DEADLINE"
+        if trace.synchronized_at is None:
+            report["failure"] = {"reason": "startup_deadline_without_technical_readiness"}
+    except Exception as error:
+        report["status"] = "BLOCKED"
+        report["failure"] = {
+            **refusal_site(error),
+            "reason": (
+                str(error) if isinstance(error, (TestnetReadinessDeadline, TestnetOriginIntegrityError))
+                else type(error).__name__
+            ),
+        }
+    finally:
+        trace.finish_sampling()
+        report["refresh_pending_at_observation_end"] = pending is not None and not pending.done()
+        closed.set()
+        for label, item in (("public_stream", pump), ("private_stream", private)):
+            if item is not None:
+                try:
+                    item.close()
+                except Exception as error:
+                    report.setdefault("cleanup_failures", {})[label] = type(error).__name__
+        if private_thread is not None:
+            private_thread.join(timeout=1.0)
+    report["timing"] = trace.report()
+    return report
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -6104,6 +6515,9 @@ def main(
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
     subparsers.add_parser("config", help="print redacted effective Testnet settings")
+    diagnostic = subparsers.add_parser("readiness-diagnostic", help="observe Testnet without order authority")
+    diagnostic.add_argument("--observe-seconds", type=int, default=75, choices=range(1, 301), metavar="1..300")
+    diagnostic.add_argument("--evidence-file", type=Path, required=True)
     for name in ("status", "plan-preview", "start", "stop", "restart", "smoke-second"):
         command = subparsers.add_parser(name)
         if name == "plan-preview":
@@ -6136,6 +6550,18 @@ def main(
     config = TestnetApplicationConfig.from_environment(environ)
     if args.action == "config":
         payload = _public_configuration_report(config)
+    elif args.action == "readiness-diagnostic":
+        if args.evidence_file.expanduser().exists():
+            raise FileExistsError("Testnet diagnostic evidence path already exists")
+        trace = TestnetReadinessTrace(
+            monotonic=time.monotonic, startup_seconds=config.readiness_deadline_seconds
+        )
+        payload = _run_testnet_readiness_diagnostic(
+            config, observe_seconds=args.observe_seconds, trace=trace, clock=clock
+        )
+        _write_exclusive_json(args.evidence_file, payload)
+        print(json.dumps(payload, sort_keys=True, indent=2))
+        return 0 if payload["status"] == "OBSERVED" else 4
     elif args.action == "plan-preview":
         database_exists = config.database_path.expanduser().exists()
         refresh_preview = bool(getattr(args, "refresh", False))
@@ -6168,14 +6594,24 @@ def main(
                 print(json.dumps(payload, sort_keys=True, indent=2))
                 return 4
         elif not database_exists:
+            startup_trace = (
+                TestnetReadinessTrace(
+                    monotonic=time.monotonic, startup_seconds=config.readiness_deadline_seconds
+                )
+                if fresh_run_factory is None else None
+            )
             try:
                 opened = (fresh_run_factory or start_new_testnet_application)(
                     config,
-                    **({"clock": clock} if fresh_run_factory is None else {}),
+                    **({"clock": clock, "readiness_trace": startup_trace} if startup_trace is not None else {}),
                 )
             except TestnetMarketStartupIncident as incident_error:
                 payload = _startup_incident_report(config, incident_error)
+                if startup_trace is not None:
+                    payload["timing"] = startup_trace.report()
                 destination = getattr(args, "evidence_file", None)
+                if destination is None and startup_trace is not None:
+                    destination = config.database_path.with_suffix(".startup-timing-refusal.json")
                 if destination is not None:
                     destination = destination.expanduser()
                     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -6186,6 +6622,8 @@ def main(
                 return 3
             except TestnetCanonicalPlanRejected as rejected:
                 payload = _testnet_economic_rejection_report(config, rejected)
+                if startup_trace is not None:
+                    payload["timing"] = startup_trace.report()
                 destination = getattr(args, "economic_rejection_file", None)
                 if destination is None:
                     database_path = config.database_path.expanduser()
@@ -6199,13 +6637,32 @@ def main(
             except TestnetStartRefusal as refusal:
                 payload = refusal.report()
                 payload["action"] = "plan-preview"
+                if startup_trace is not None:
+                    payload["timing"] = startup_trace.report()
                 destination = getattr(args, "evidence_file", None)
+                if destination is None and startup_trace is not None:
+                    destination = config.database_path.with_suffix(".startup-timing-refusal.json")
                 if destination is not None:
                     destination = destination.expanduser()
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     destination.write_text(
                         json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8"
                     )
+                print(json.dumps(payload, sort_keys=True, indent=2))
+                return 4
+            except Exception as error:
+                if startup_trace is None:
+                    raise
+                payload = {
+                    "schema_version": "testnet-startup-timing-refusal/v1",
+                    "action": "plan-preview", "status": "REFUSED", "order_actions": "none",
+                    "reason_code": type(error).__name__, "failure": refusal_site(error),
+                    "timing": startup_trace.report(),
+                }
+                destination = args.evidence_file or config.database_path.with_suffix(
+                    ".startup-timing-refusal.json"
+                )
+                _write_exclusive_json(destination, payload)
                 print(json.dumps(payload, sort_keys=True, indent=2))
                 return 4
         if not (database_exists and runtime_factory is None and not refresh_preview):

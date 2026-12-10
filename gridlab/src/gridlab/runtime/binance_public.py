@@ -2866,13 +2866,14 @@ class _FrameBuffer:
         with self._condition:
             self._condition.wait(timeout_seconds)
 
-    def stats(self) -> tuple[int, int, int, int]:
+    def stats(self) -> tuple[int, int, int, int, int]:
         with self._condition:
             return (
                 self._observed,
                 self._maximum_frames,
                 self._maximum_bytes,
                 self._queued_bytes,
+                len(self._frames) + len(self._held_frame_ids),
             )
 
     def is_closed(self) -> bool:
@@ -2952,6 +2953,7 @@ def _receive_frames(
     wall_clock: Callable[[], DomainTime],
     monotonic_clock: Callable[[], float],
     arrival_order_clock: Callable[[], int],
+    diagnostic_observer: Callable[[Mapping[str, int | str]], None] | None = None,
 ) -> None:
     try:
         while not stop_event.is_set():
@@ -2973,6 +2975,20 @@ def _receive_frames(
                 return
             if not buffer.append(frame):
                 return
+            if diagnostic_observer is not None:
+                observed, peak_frames, peak_bytes, queued_bytes, queued_frames = buffer.stats()
+                _emit_market_diagnostic(
+                    diagnostic_observer,
+                    "raw_frame_received",
+                    stream=_best_effort_configured_stream_name(
+                        frame.raw_message, config=config
+                    ) or "unknown",
+                    observed_frames=observed,
+                    raw_queue_depth_frames=queued_frames,
+                    raw_queue_peak_frames=peak_frames,
+                    raw_queue_peak_bytes=peak_bytes,
+                    raw_queue_bytes=queued_bytes,
+                )
     except Exception as exc:
         buffer.close(exc)
     finally:
@@ -2996,6 +3012,45 @@ def _inspect_combined_message(
     if data.get("s") != config.symbol:
         raise BinancePublicProtocolError("frame symbol does not match the configured Spot symbol")
     return stream_name, data
+
+
+def _emit_market_diagnostic(
+    observer: Callable[[Mapping[str, int | str]], None] | None,
+    event: str,
+    **fields: int | str,
+) -> None:
+    """Best-effort bounded labels and counters; diagnostics never gate ingestion."""
+    if observer is None:
+        return
+    try:
+        observer({"event": event, **fields})
+    except Exception:
+        # A diagnostic sink must not change market-data admission or safety.
+        return
+
+
+def _emit_frame_delivery_diagnostic(
+    observer: Callable[[Mapping[str, int | str]], None] | None,
+    *,
+    frame: _ReceivedFrame,
+    buffer: _FrameBuffer,
+    config: BinancePublicMarketDataConfig,
+    age_seconds: float,
+    stale: bool = False,
+) -> None:
+    observed, peak_frames, peak_bytes, queued_bytes, queued_frames = buffer.stats()
+    _emit_market_diagnostic(
+        observer,
+        "raw_frame_delivered",
+        stream=_best_effort_configured_stream_name(frame.raw_message, config=config) or "unknown",
+        residence_ms=max(0, int(age_seconds * 1000)),
+        stale=int(stale),
+        observed_frames=observed,
+        raw_queue_depth_frames=queued_frames,
+        raw_queue_peak_frames=peak_frames,
+        raw_queue_peak_bytes=peak_bytes,
+        raw_queue_bytes=queued_bytes,
+    )
 
 
 def _best_effort_configured_stream_name(
@@ -4614,6 +4669,7 @@ class BinancePublicMarketDataConnector:
         monotonic_clock: Callable[[], float] | None = None,
         sleeper: Callable[[float], None] | None = None,
         generation_identity_factory: Callable[[], str] | None = None,
+        diagnostic_observer: Callable[[Mapping[str, int | str]], None] | None = None,
     ) -> None:
         self.config = config
         self._websocket_transport = websocket_transport or WebsocketsBinancePublicTransport()
@@ -4629,6 +4685,7 @@ class BinancePublicMarketDataConnector:
         self._wall_clock = wall_clock or _utc_now
         self._monotonic = monotonic_clock or time.monotonic
         self._sleep = sleeper or time.sleep
+        self._diagnostic_observer = diagnostic_observer
         if generation_identity_factory is not None:
             self._generation_identity_factory = generation_identity_factory
         elif config.market_data_environment is BinancePublicMarketDataEnvironment.TESTNET:
@@ -5704,6 +5761,7 @@ class BinancePublicMarketDataConnector:
                         "wall_clock": self._wall_clock,
                         "monotonic_clock": self._monotonic,
                         "arrival_order_clock": self._next_arrival_order,
+                        "diagnostic_observer": self._diagnostic_observer,
                     },
                     name=f"binance-public-{config.symbol}",
                     daemon=True,
@@ -5844,6 +5902,14 @@ class BinancePublicMarketDataConnector:
                             continue
 
                         age_seconds = self._monotonic() - frame.received_monotonic
+                        _emit_frame_delivery_diagnostic(
+                            self._diagnostic_observer,
+                            frame=frame,
+                            buffer=buffer,
+                            config=config,
+                            age_seconds=age_seconds,
+                            stale=age_seconds > config.max_event_age_seconds,
+                        )
                         capture_stats.maximum_queue_age_milliseconds = max(
                             capture_stats.maximum_queue_age_milliseconds,
                             max(0, int(age_seconds * 1000)),
@@ -6105,6 +6171,7 @@ class BinancePublicMarketDataConnector:
                 maximum_buffered_frames,
                 maximum_buffered_bytes,
                 _,
+                _,
             ) = buffer.stats()
         ended_at = self._wall_clock()
         final_generation = MarketDataGeneration(
@@ -6173,6 +6240,14 @@ class BinancePublicMarketDataConnector:
             held_for_replay = True
             try:
                 age_seconds = self._monotonic() - frame.received_monotonic
+                _emit_frame_delivery_diagnostic(
+                    self._diagnostic_observer,
+                    frame=frame,
+                    buffer=buffer,
+                    config=config,
+                    age_seconds=age_seconds,
+                    stale=age_seconds > config.max_event_age_seconds,
+                )
                 capture_stats.maximum_queue_age_milliseconds = max(
                     capture_stats.maximum_queue_age_milliseconds,
                     max(0, int(age_seconds * 1000)),
@@ -6485,6 +6560,15 @@ class BinancePublicMarketDataConnector:
                         max_response_bytes=config.max_snapshot_bytes,
                         received_time=self._wall_clock(),
                     )
+                    _emit_market_diagnostic(
+                        self._diagnostic_observer,
+                        "depth_snapshot_complete",
+                        attempt=int(bootstrap_timing["attempt"]),
+                        snapshot_request_ms=int(bootstrap_timing["snapshot_request_ms"]),
+                        reader_observed_frames=int(bootstrap_timing["reader_frames_observed"]),
+                        buffered_depth_frames=len(depth_frames),
+                        raw_queue_peak_frames=buffer.stats()[1],
+                    )
                     bridge_deadline = self._monotonic() + config.depth_bridge_timeout_seconds
                     bootstrap_timing["bridge_started_at"] = self._monotonic()
                     while True:
@@ -6496,6 +6580,19 @@ class BinancePublicMarketDataConnector:
                         state, bridge_index = bridge_state(snapshot)
                         if state == "BRIDGED":
                             assert bridge_index is not None
+                            bridge_started_at = bootstrap_timing.get("bridge_started_at")
+                            bridge_elapsed_ms = (
+                                max(0, int((self._monotonic() - bridge_started_at) * 1000))
+                                if isinstance(bridge_started_at, float)
+                                else 0
+                            )
+                            _emit_market_diagnostic(
+                                self._diagnostic_observer,
+                                "depth_bridge_complete",
+                                bridge_elapsed_ms=bridge_elapsed_ms,
+                                buffered_depth_frames=len(depth_frames),
+                                valid_depth_ranges=bridge_index + 1,
+                            )
                             for _ in range(bridge_index):
                                 covered_frame = depth_frames.popleft()
                                 buffer.release_held(covered_frame)
@@ -6520,6 +6617,21 @@ class BinancePublicMarketDataConnector:
                             )
                         remaining = bridge_deadline - self._monotonic()
                         if remaining <= 0:
+                            bridge_started_at = bootstrap_timing.get("bridge_started_at")
+                            _emit_market_diagnostic(
+                                self._diagnostic_observer,
+                                "depth_bridge_timeout",
+                                bridge_elapsed_ms=(
+                                    max(0, int((self._monotonic() - bridge_started_at) * 1000))
+                                    if isinstance(bridge_started_at, float)
+                                    else 0
+                                ),
+                                buffered_depth_frames=len(depth_frames),
+                                reader_observed_frames=int(
+                                    bootstrap_timing.get("reader_frames_observed", 0)
+                                ),
+                                raw_queue_peak_frames=buffer.stats()[1],
+                            )
                             raise _DepthBootstrapError(
                                 "DEPTH_BRIDGE_TIMEOUT",
                                 bridge_timeout_detail(snapshot),

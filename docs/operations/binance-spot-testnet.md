@@ -444,6 +444,15 @@ limits; the user's availability of up to 250 USDT does not increase them.
 
 ## Evidence and redaction
 
+Use the read-only `readiness-diagnostic --observe-seconds 75 --evidence-file <fresh-path>`
+command with the configured Testnet strategy profile. It opens the public and
+authenticated input paths and reports scope, stage timing, endpoint attempts,
+queue timing, clock quality, sustained technical readiness, and strategy
+eligibility. Observation is capped at 300 seconds after synchronization. The
+command creates no runtime journal or operator authorization and uses no order
+adapter. Reserve a fresh evidence path and keep the result with the execution
+report. A later START requires a separate authorized, passing plan preview.
+
 The local evidence report records the selected mode and symbol, opaque
 environment/account/run/generation identities, configured limits, durable
 counters, venue-rule identity, current market-data source, operator lifecycle,

@@ -184,6 +184,7 @@ def _connector(
     sleeper=lambda _seconds: None,
     tracker: _BufferedDepthTracker | None = None,
     depth_bridge_timeout_seconds: float = 0.5,
+    diagnostic_observer=None,
 ) -> tuple[
     BinancePublicMarketDataConnector,
     _RecordedDepthRestTransport,
@@ -227,6 +228,7 @@ def _connector(
         monotonic_clock=monotonic,
         sleeper=sleeper,
         generation_identity_factory=iter(generation_ids).__next__,
+        diagnostic_observer=diagnostic_observer,
     )
     connector._test_restore_frame_buffer = original_buffer
     return connector, rest, websocket
@@ -267,6 +269,44 @@ def test_frame_at_two_second_monotonic_queue_boundary_is_admitted() -> None:
     assert stale == []
     assert closed.metrics.maximum_queue_age_milliseconds == 2000
     assert websocket.urls and "testnet.binance.vision" in websocket.urls[0]
+
+
+def test_optional_diagnostics_report_bounded_queue_and_bridge_facts() -> None:
+    monotonic = _ControlledMonotonic()
+    diagnostics = []
+    connector, _rest, _websocket = _connector(
+        sessions=(_RecordedWebSocketSession((_depth_message(),)),),
+        monotonic=monotonic,
+        diagnostic_observer=diagnostics.append,
+    )
+    try:
+        records = list(connector.records(max_reconnects=0))
+    finally:
+        _restore_frame_buffer(connector)
+
+    labels = [event["event"] for event in diagnostics]
+    assert labels.count("raw_frame_received") == 1
+    assert "raw_frame_delivered" in labels
+    assert "depth_snapshot_complete" in labels
+    assert "depth_bridge_complete" in labels
+    received = next(event for event in diagnostics if event["event"] == "raw_frame_received")
+    delivered = next(event for event in diagnostics if event["event"] == "raw_frame_delivered")
+    assert received["stream"] == "btcusdt@depth@100ms"
+    assert received["raw_queue_peak_frames"] >= 1
+    assert delivered["residence_ms"] >= 0
+    assert delivered["stale"] == 0
+    assert all(
+        set(event) <= {
+            "event", "stream", "observed_frames", "raw_queue_depth_frames",
+            "raw_queue_peak_frames", "raw_queue_peak_bytes", "raw_queue_bytes",
+            "residence_ms", "stale", "attempt", "snapshot_request_ms",
+            "reader_observed_frames", "buffered_depth_frames", "bridge_elapsed_ms",
+            "valid_depth_ranges",
+        }
+        for event in diagnostics
+    )
+    assert all(isinstance(record, (BinanceGenerationStarted, BinanceGenerationClosed, BinanceDepthSnapshotRecord,
+                                   BinancePublicMarketEvent, BinanceConnectorIncident)) for record in records)
 
 
 def test_stale_depth_bridge_incident_reports_bounded_timing_and_sequence_evidence() -> None:
@@ -456,6 +496,7 @@ def test_quiet_book_bridges_when_first_depth_event_arrives_inside_extended_deadl
 
 def test_depth_bridge_timeout_records_bounded_frame_and_range_diagnostics() -> None:
     monotonic = _ControlledMonotonic()
+    diagnostics = []
     session = _OpenAfterMessagesWebSocketSession(
         (_depth_message(first_update_id=100, final_update_id=100),),
         monotonic=monotonic,
@@ -463,6 +504,7 @@ def test_depth_bridge_timeout_records_bounded_frame_and_range_diagnostics() -> N
     connector, rest, _websocket = _connector(
         sessions=(session,),
         monotonic=monotonic,
+        diagnostic_observer=diagnostics.append,
     )
     try:
         records = list(connector.records(max_reconnects=0))
@@ -489,3 +531,8 @@ def test_depth_bridge_timeout_records_bounded_frame_and_range_diagnostics() -> N
     assert "observed_update_ranges=[100-100]" in timeout.incident.detail
     assert "malformed_depth_frame_count=0" in timeout.incident.detail
     assert _depth_message(first_update_id=100, final_update_id=100) not in timeout.incident.detail
+    timeout_diagnostic = next(
+        event for event in diagnostics if event["event"] == "depth_bridge_timeout"
+    )
+    assert timeout_diagnostic["bridge_elapsed_ms"] == 500
+    assert timeout_diagnostic["buffered_depth_frames"] == 1

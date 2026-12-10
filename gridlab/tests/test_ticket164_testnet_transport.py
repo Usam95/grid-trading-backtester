@@ -42,6 +42,7 @@ from gridlab.runtime.testnet_transport import (
     RecordedTestnetUserStreamTransport,
     RecordedTestnetWebSocketSession,
     TestnetHttpResponse,
+    TestnetReadDeadlineExceeded,
     TestnetReadRetryPolicy as ReadRetryPolicy,
     TestnetStreamTransportError,
     TestnetTransportError,
@@ -1599,3 +1600,135 @@ def test_signed_transport_errors_do_not_echo_query_signatures() -> None:
         )
     assert "signature" not in str(exc_info.value).casefold()
     assert "do-not-print" not in str(exc_info.value)
+
+
+def test_safe_get_clamps_global_deadline_and_rejects_late_response() -> None:
+    now = [5.0]
+    observed: list[dict[str, object]] = []
+
+    class SlowTransport:
+        def __init__(self) -> None:
+            self.timeout: float | None = None
+
+        def request(self, method, path, *, query="", api_key=None, timeout_seconds=10.0):
+            self.timeout = timeout_seconds
+            now[0] += 0.6
+            return response(200, {"serverTime": 1})
+
+    transport = SlowTransport()
+    with pytest.raises(Exception, match="bounded read deadline") as exc_info:
+        request_safe_get(
+            transport,
+            "/api/v3/time",
+            policy=ReadRetryPolicy(
+                max_attempts=1,
+                attempt_timeout_seconds=2.0,
+                total_deadline_seconds=4.0,
+                initial_backoff_seconds=0.1,
+                max_backoff_seconds=0.2,
+            ),
+            monotonic=lambda: now[0],
+            read_deadline=lambda: 5.5,
+            read_observer=observed.append,
+        )
+
+    assert transport.timeout == pytest.approx(0.5)
+    assert isinstance(exc_info.value, TestnetReadDeadlineExceeded)
+    assert observed[0]["path"] == "/api/v3/time"
+    assert observed[0]["outcome"] == "late_response"
+    assert observed[0]["status_category"] == "2xx"
+
+
+def test_safe_get_observer_failure_does_not_change_success() -> None:
+    transport = RecordedTestnetTransport(
+        [RecordedExchange("GET", "/api/v3/time", response=response(200, {"serverTime": 1}))]
+    )
+
+    result = request_safe_get(
+        transport,
+        "/api/v3/time",
+        read_observer=lambda _: (_ for _ in ()).throw(RuntimeError("diagnostic failure")),
+    )
+
+    assert result.status_code == 200
+
+
+def test_safe_get_retries_attempt_timeout_until_shared_budget_expires() -> None:
+    now = [0.0]
+    observed: list[dict[str, object]] = []
+
+    class TimeoutThenSuccess:
+        calls = 0
+
+        def request(self, method, path, *, query="", api_key=None, timeout_seconds=10.0):
+            self.calls += 1
+            if self.calls == 1:
+                now[0] += timeout_seconds
+                raise TestnetTransportError("attempt timed out")
+            return response(200, {"serverTime": 1})
+
+    transport = TimeoutThenSuccess()
+    result = request_safe_get(
+        transport,
+        "/api/v3/time",
+        policy=ReadRetryPolicy(
+            max_attempts=2,
+            attempt_timeout_seconds=0.5,
+            total_deadline_seconds=2.0,
+            initial_backoff_seconds=0.1,
+            max_backoff_seconds=0.2,
+        ),
+        monotonic=lambda: now[0],
+        sleep=lambda delay: now.__setitem__(0, now[0] + delay),
+        read_deadline=lambda: 1.5,
+        read_observer=observed.append,
+    )
+
+    assert result.status_code == 200
+    assert transport.calls == 2
+    assert len(observed) == 2
+    assert observed[0]["outcome"] == "retry"
+    assert observed[0]["status_category"] == "transport_error"
+    assert observed[0]["backoff_seconds"] == pytest.approx(0.1)
+
+
+def test_safe_get_uses_retry_after_only_for_its_response_and_observes_once() -> None:
+    transport = RecordedTestnetTransport(
+        [
+            RecordedExchange(
+                "GET", "/api/v3/time",
+                response=response(429, {"code": -1003}, headers={"Retry-After": "5"}),
+            ),
+            RecordedExchange(
+                "GET", "/api/v3/time", error=TestnetTransportError("connection reset")
+            ),
+            RecordedExchange(
+                "GET", "/api/v3/time", response=response(200, {"serverTime": 1})
+            ),
+        ]
+    )
+    observed: list[dict[str, object]] = []
+    sleeps: list[float] = []
+    now = [0.0]
+
+    result = request_safe_get(
+        transport,
+        "/api/v3/time",
+        policy=ReadRetryPolicy(
+            max_attempts=3,
+            attempt_timeout_seconds=2.0,
+            total_deadline_seconds=20.0,
+            initial_backoff_seconds=0.25,
+            max_backoff_seconds=1.0,
+        ),
+        monotonic=lambda: now[0],
+        sleep=lambda delay: (sleeps.append(delay), now.__setitem__(0, now[0] + delay)),
+        read_observer=observed.append,
+    )
+
+    assert result.status_code == 200
+    assert sleeps == [5.0, 0.5]
+    assert len(observed) == 3
+    assert [event["attempt"] for event in observed] == [1, 2, 3]
+    assert observed[1]["status_category"] == "transport_error"
+    assert observed[1]["backoff_seconds"] == pytest.approx(0.5)

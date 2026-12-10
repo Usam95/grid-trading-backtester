@@ -165,6 +165,8 @@ class BinanceSpotTestnetClock(ClockCalibration):
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         retry_policy: TestnetReadRetryPolicy = TestnetReadRetryPolicy(),
+        read_deadline: Callable[[], float | None] | None = None,
+        read_observer: Callable[[dict[str, object]], None] | None = None,
     ) -> None:
         base_url = getattr(transport, "base_url", None)
         parsed = urlsplit(base_url) if isinstance(base_url, str) else None
@@ -181,6 +183,8 @@ class BinanceSpotTestnetClock(ClockCalibration):
         self._monotonic = monotonic
         self._sleep = sleep
         self._retry_policy = retry_policy
+        self._read_deadline = read_deadline
+        self._read_observer = read_observer
         self._lock = threading.RLock()
         self._calibration: _Calibration | None = None
         self._last_check: TestnetClockCheck | None = None
@@ -207,11 +211,20 @@ class BinanceSpotTestnetClock(ClockCalibration):
 
     def synchronize(self) -> _Calibration:
         """Collect a bounded sample set and install its lowest-latency estimate."""
+        sample_deadline = self._monotonic() + self._retry_policy.total_deadline_seconds
+
+        def shared_deadline() -> float:
+            external = self._read_deadline() if self._read_deadline is not None else None
+            return min(sample_deadline, external) if external is not None else sample_deadline
+
         samples: list[TestnetClockSample] = []
         failures: list[str] = []
         for _ in range(SAMPLE_COUNT):
+            if self._monotonic() >= shared_deadline():
+                failures.append("read_deadline_exhausted")
+                break
             try:
-                sample = self._sample()
+                sample = self._sample(read_deadline=shared_deadline)
             except Exception as exc:
                 failures.append(type(exc).__name__)
                 continue
@@ -562,7 +575,11 @@ class BinanceSpotTestnetClock(ClockCalibration):
             "validation_evidence_id": check.evidence_id if check is not None else None,
         }
 
-    def _sample(self) -> TestnetClockSample:
+    def _sample(
+        self,
+        *,
+        read_deadline: Callable[[], float | None] | None = None,
+    ) -> TestnetClockSample:
         sent_at = self._local_clock()
         sent_monotonic = self._monotonic()
         response = request_safe_get(
@@ -571,6 +588,8 @@ class BinanceSpotTestnetClock(ClockCalibration):
             policy=self._retry_policy,
             monotonic=self._monotonic,
             sleep=self._sleep,
+            read_deadline=read_deadline or self._read_deadline,
+            read_observer=self._read_observer,
         )
         received_monotonic = self._monotonic()
         received_at = self._local_clock()
