@@ -467,11 +467,37 @@ def test_testnet_kline_bootstrap_uses_closed_contiguous_testnet_bars() -> None:
         {
             "symbol": "BTCUSDT",
             "interval": "1m",
-            "limit": 121,
+            "limit": 122,
             "timeout_seconds": 10.0,
             "max_response_bytes": 1_048_576,
         }
     ]
+
+
+def test_testnet_kline_bootstrap_preserves_the_closed_window_when_the_request_rolls_over() -> None:
+    rows = [_kline(_FIRST_OPEN_MS + index * 60_000) for index in range(122)]
+
+    class _LatestKlinesTransport(_RecordedKlineTransport):
+        def get_klines(self, **kwargs: object) -> BinanceHttpResponse:
+            limit = kwargs["limit"]
+            assert isinstance(limit, int)
+            self.calls.append(kwargs)
+            return BinanceHttpResponse(200, {}, json.dumps(self.rows[-limit:]).encode())
+
+    transport = _LatestKlinesTransport(rows)
+    bootstrap = TestnetKlineBootstrap(
+        config=TestnetApplicationConfig(database_path=Path("testnet.sqlite3")),
+        transport=transport,
+    )
+    events = bootstrap.fetch_initial_window(
+        generation_identity="market-generation-testnet-rollover",
+        received_at=_NOW,
+        venue_server_time_ms=_FIRST_OPEN_MS + 121 * 60_000 - 2,
+    )
+    assert transport.calls[0]["limit"] == 122
+    assert len(events) == 120
+    assert events[0].closed_kline.open_time_ms == _FIRST_OPEN_MS
+    assert events[-1].closed_kline.open_time_ms == _FIRST_OPEN_MS + 119 * 60_000
 
 
 def test_testnet_kline_bootstrap_exposes_a_smaller_bounded_window() -> None:
@@ -497,7 +523,7 @@ def test_testnet_kline_bootstrap_exposes_a_smaller_bounded_window() -> None:
     assert len(events) == 2
     assert events[0].closed_kline.open_time_ms == _FIRST_OPEN_MS
     assert events[1].closed_kline.open_time_ms == _FIRST_OPEN_MS + 60_000
-    assert transport.calls[0]["limit"] == 3
+    assert transport.calls[0]["limit"] == 4
 
 
 def test_testnet_kline_bootstrap_fails_closed_on_a_gap() -> None:

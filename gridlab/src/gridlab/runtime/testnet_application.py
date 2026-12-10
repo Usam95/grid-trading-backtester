@@ -2422,7 +2422,11 @@ class TestnetKlineBootstrap:
             raise ValueError("Kline bootstrap count must be between 1 and 999")
         if not isinstance(received_at, DomainTime):
             raise TypeError("Kline bootstrap requires a local received time")
-        request_limit = count + 1
+        # A minute can roll over between the venue-time observation and the
+        # latest-page request. The page can then contain two rows whose close
+        # is beyond our observed cutoff. Keep that cutoff and allow one
+        # extra row, within Binance's request bound.
+        request_limit = min(count + 2, 1000)
         trace = self._readiness_trace
         timeout = self.config.kline_response_timeout_seconds
         if trace is not None:
@@ -5440,7 +5444,7 @@ def start_new_testnet_application(
         BinancePublicMarketEvent,
         BinanceConnectorIncident,
     )
-    from gridlab.runtime.testnet_rules import discover_testnet_venue_rules
+    from gridlab.runtime.testnet_rules import discover_testnet_venue_rules, server_time_ms
     from gridlab.runtime.testnet_user_stream import BinanceSpotTestnetUserDataStreamClient
     from gridlab.runtime.testnet_transport import WebsocketsTestnetUserStreamTransport
 
@@ -5568,10 +5572,11 @@ def start_new_testnet_application(
                         if readiness_trace is not None else {}
                     ),
                 )
+                kline_server_time_ms = server_time_ms(rest_api.server_time().body)
                 klines = bootstrap.fetch_initial_window(
                     generation_identity=generation.source_identity,
                     received_at=wall_clock(),
-                    venue_server_time_ms=discovery.server_time_ms,
+                    venue_server_time_ms=kline_server_time_ms,
                 )
             while (
                 best_bid_event is None
@@ -6193,7 +6198,7 @@ def _open_existing_testnet_application_session(
         BinancePublicMarketEvent,
     )
     from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
-    from gridlab.runtime.testnet_rules import discover_testnet_venue_rules
+    from gridlab.runtime.testnet_rules import discover_testnet_venue_rules, server_time_ms
     from gridlab.runtime.testnet_transport import WebsocketsTestnetUserStreamTransport
     from gridlab.runtime.testnet_user_stream import BinanceSpotTestnetUserDataStreamClient
 
@@ -6346,11 +6351,12 @@ def _open_existing_testnet_application_session(
             predecessor_identity=previous_generation.source_identity,
             continuity="reconciled",
         )
+        kline_server_time_ms = server_time_ms(rest_api.server_time().body)
         replacement_klines = TestnetKlineBootstrap(config=config).fetch_closed_klines(
             config.initial_kline_bars,
             generation_identity=replacement_generation.source_identity,
             received_at=wall_clock(),
-            venue_server_time_ms=discovery.server_time_ms,
+            venue_server_time_ms=kline_server_time_ms,
         )
         previous_klines = runtime.testnet_latest_closed_klines(
             limit=config.initial_kline_bars,
