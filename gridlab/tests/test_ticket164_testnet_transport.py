@@ -25,6 +25,7 @@ from gridlab.runtime.testnet import (
     decode_testnet_account_state,
     decode_testnet_my_trade,
     decode_testnet_order_response,
+    managed_client_order_id,
     preview_plan,
 )
 from gridlab.runtime.testnet_private_api import (
@@ -162,6 +163,24 @@ def order_row(**changes: object) -> dict[str, object]:
 def response(status: int, body: object, *, headers: dict[str, str] | None = None) -> TestnetHttpResponse:
     raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
     return TestnetHttpResponse(status, headers or {}, body, raw)
+
+
+def test_cancel_execution_report_uses_original_client_order_id() -> None:
+    update, trade = decode_execution_report(
+        execution_report(
+            c="cancel-request-id",
+            C="original-client-id",
+            x="CANCELED",
+            X="CANCELED",
+            t=-1,
+        ),
+        account_scope_id=ACCOUNT_SCOPE,
+        generation_id=GENERATION,
+        received_at=at(BASE_TIME_MS + 20),
+        source_channel="recorded-user-stream",
+    )
+    assert (update.client_order_id, update.venue_order_id) == ("original-client-id", "123")
+    assert trade is None
 
 
 def test_execution_report_separates_status_and_trade_and_dedupes_rest_overlap() -> None:
@@ -849,7 +868,16 @@ def test_preview_authorization_binds_exact_order_terms_and_roundtrips() -> None:
     )
 
     signed = RecordedTestnetTransport(
-        [RecordedExchange("POST", "/api/v3/order", response=response(200, {"status": "NEW"}))]
+        [
+            RecordedExchange(
+                "POST", "/api/v3/order",
+                response=response(200, {
+                    "status": "NEW",
+                    "clientOrderId": managed_client_order_id(intent),
+                    "orderId": 123,
+                }),
+            )
+        ]
     )
     adapter = BinanceTestnetAdapter(
         transport=signed,
@@ -913,7 +941,12 @@ def test_preview_authorization_binds_exact_order_terms_and_roundtrips() -> None:
             RecordedExchange(
                 "DELETE",
                 "/api/v3/order",
-                response=response(200, {"status": "CANCELED"}),
+                response=response(200, {
+                    "status": "CANCELED",
+                    "orderId": 123,
+                    "origClientOrderId": managed_client_order_id(cancel_intent),
+                    "clientOrderId": "cancel-request-id",
+                }),
             )
         ]
     )
@@ -1029,7 +1062,16 @@ def test_preview_authorization_binds_exact_order_terms_and_roundtrips() -> None:
         TestnetPlanConsequenceAuthorization.from_payload(tampered_consequence)
 
     follow_on_transport = RecordedTestnetTransport(
-        [RecordedExchange("POST", "/api/v3/order", response=response(200, {"status": "NEW"}))]
+        [
+            RecordedExchange(
+                "POST", "/api/v3/order",
+                response=response(200, {
+                    "status": "NEW",
+                    "clientOrderId": managed_client_order_id(follow_on_intent),
+                    "orderId": 124,
+                }),
+            )
+        ]
     )
     follow_on_adapter = BinanceTestnetAdapter(
         transport=follow_on_transport,

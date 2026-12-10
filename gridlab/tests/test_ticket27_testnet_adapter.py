@@ -418,6 +418,196 @@ def test_dispatch_cancel_response_classification() -> None:
         assert result.reason == expected_reason
 
 
+def test_placement_ack_binds_native_order_id_and_requires_matching_client_id() -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    intent = make_intent()
+    client_order_id = managed_client_order_id(intent)
+    authorization = make_authorization(
+        preview_intent=intent, rules=rules, generation=generation, epoch_id="epoch-1"
+    )
+
+    for body, expected_id in (
+        ({"status": "NEW", "clientOrderId": client_order_id, "orderId": 1995199}, "1995199"),
+        ({"status": "NEW", "clientOrderId": client_order_id, "orderId": "1995199"}, "1995199"),
+    ):
+        adapter = make_adapter(
+            transport=RecordedTestnetTransport(
+                [RecordedExchange("POST", "/api/v3/order", response=make_response(200, body))]
+            ),
+            credential=credential,
+            rules=rules,
+            generation=generation,
+            authorization=authorization,
+        )
+
+        result = adapter.dispatch(intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+        assert result.ingress_item is not None
+        observation = result.ingress_item.command_observation
+        assert observation is not None
+        assert observation.venue_order_id == expected_id
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"status": "NEW", "clientOrderId": "other-client", "orderId": 1995199},
+        {"status": "NEW", "clientOrderId": managed_client_order_id(make_intent()), "orderId": ""},
+        {"status": "NEW", "clientOrderId": managed_client_order_id(make_intent()), "orderId": -1},
+    ],
+)
+def test_placement_ack_with_mismatched_or_invalid_identity_is_ambiguous(body: dict[str, object]) -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    intent = make_intent()
+    authorization = make_authorization(
+        preview_intent=intent, rules=rules, generation=generation, epoch_id="epoch-1"
+    )
+    adapter = make_adapter(
+        transport=RecordedTestnetTransport(
+            [RecordedExchange("POST", "/api/v3/order", response=make_response(200, body))]
+        ),
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+    )
+
+    result = adapter.dispatch(intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+    assert result.transmitted is True
+    assert result.ingress_item is None
+
+
+def test_cancel_ack_uses_native_order_id_and_original_client_id() -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    cancel_intent = make_intent(
+        command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER, price=None, order_style="CANCEL"
+    )
+    target_client_id = managed_client_order_id(cancel_intent)
+    authorization = make_authorization(
+        preview_intent=make_intent(n=2),
+        rules=rules,
+        generation=generation,
+        epoch_id="epoch-1",
+    )
+    body = {
+        "status": "CANCELED",
+        "orderId": 1995199,
+        "origClientOrderId": target_client_id,
+        "clientOrderId": "distinct-cancel-request-id",
+    }
+    adapter = make_adapter(
+        transport=RecordedTestnetTransport(
+            [RecordedExchange("DELETE", "/api/v3/order", response=make_response(200, body))]
+        ),
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+    )
+
+    result = adapter.dispatch(cancel_intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+    assert result.ingress_item is not None
+    observation = result.ingress_item.command_observation
+    assert observation is not None
+    assert observation.venue_order_id == "1995199"
+    assert observation.venue_order_state is VenueOrderState.CANCELLED
+
+
+def test_pending_cancel_with_matching_identity_remains_ambiguous() -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    cancel_intent = make_intent(
+        command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER, price=None, order_style="CANCEL"
+    )
+    authorization = make_authorization(
+        preview_intent=make_intent(n=2),
+        rules=rules,
+        generation=generation,
+        epoch_id="epoch-1",
+    )
+    body = {
+        "status": "PENDING_CANCEL",
+        "orderId": 1995199,
+        "origClientOrderId": managed_client_order_id(cancel_intent),
+        "clientOrderId": "distinct-cancel-request-id",
+    }
+    adapter = make_adapter(
+        transport=RecordedTestnetTransport(
+            [RecordedExchange("DELETE", "/api/v3/order", response=make_response(200, body))]
+        ),
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+    )
+
+    result = adapter.dispatch(cancel_intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+    assert result.transmitted is True
+    assert result.ingress_item is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {
+            "status": "CANCELED",
+            "orderId": 1995199,
+            "origClientOrderId": "wrong-target",
+            "clientOrderId": "distinct-cancel-request-id",
+        },
+        {
+            "status": "CANCELED",
+            "orderId": 1995199,
+            "clientOrderId": "distinct-cancel-request-id",
+        },
+        {
+            "status": "CANCELED",
+            "orderId": "not-numeric",
+            "origClientOrderId": managed_client_order_id(
+                make_intent(
+                    command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER,
+                    price=None,
+                    order_style="CANCEL",
+                )
+            ),
+            "clientOrderId": "distinct-cancel-request-id",
+        },
+    ],
+)
+def test_cancel_ack_with_mismatched_or_missing_native_identity_is_ambiguous(body: dict[str, object]) -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    cancel_intent = make_intent(
+        command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER, price=None, order_style="CANCEL"
+    )
+    authorization = make_authorization(
+        preview_intent=make_intent(n=2),
+        rules=rules,
+        generation=generation,
+        epoch_id="epoch-1",
+    )
+    adapter = make_adapter(
+        transport=RecordedTestnetTransport(
+            [RecordedExchange("DELETE", "/api/v3/order", response=make_response(200, body))]
+        ),
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+    )
+
+    result = adapter.dispatch(cancel_intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+    assert result.transmitted is True
+    assert result.ingress_item is None
+
+
 def test_unhealthy_clock_blocks_placement_but_allows_signed_cancel() -> None:
     credential, _, generation = establish_generation()
     rules = make_rules()

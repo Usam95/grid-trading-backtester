@@ -2052,9 +2052,11 @@ def decode_execution_report(
         raise ValueError("authenticated Testnet facts require a source channel")
 
     symbol = _required_text(payload, "s")
-    client_order_id = _required_text(payload, "c")
     venue_order_id = _required_identifier(payload, "i")
     execution_type = _required_text(payload, "x")
+    client_order_id = _required_text(payload, "c")
+    if execution_type == "CANCELED" and payload.get("C") not in (None, ""):
+        client_order_id = _required_text(payload, "C")
     order_status = _required_text(payload, "X")
     side = _required_text(payload, "S")
     if side not in {"BUY", "SELL"}:
@@ -2544,7 +2546,7 @@ class _Classification:
 
 _ACCEPTED_ORDER_STATUSES = {"NEW", "PARTIALLY_FILLED", "ACCEPTED"}
 _FILLED_ORDER_STATUSES = {"FILLED"}
-_CANCELLED_ORDER_STATUSES = {"CANCELED", "CANCELLED", "PENDING_CANCEL"}
+_CANCELLED_ORDER_STATUSES = {"CANCELED", "CANCELLED"}
 _REJECTED_ORDER_STATUSES = {"REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}
 
 # Definitive venue rejections (order was not placed / no exposure created).
@@ -2566,13 +2568,36 @@ _AMBIGUOUS_CODES = {
 }
 
 
+def _acknowledged_venue_order_id(
+    body: Mapping[str, object], *, client_id_field: str, expected_client_id: str
+) -> str | None:
+    """Keep the native venue identity separate from either client ID."""
+    if body.get(client_id_field) != expected_client_id:
+        return None
+    try:
+        order_id = _required_identifier(body, "orderId")
+    except ValueError:
+        return None
+    return order_id if order_id.isascii() and order_id.isdecimal() else None
+
+
 def _classify_order_response(
     response: TestnetHttpResponse, *, client_order_id: str
 ) -> _Classification:
     body = response.json_body if isinstance(response.json_body, Mapping) else None
     if response.status_code == 200 and body is not None and "status" in body:
         status = str(body.get("status"))
-        venue_order_id = str(body.get("clientOrderId") or body.get("orderId") or client_order_id)
+        if status in _REJECTED_ORDER_STATUSES:
+            return _Classification(
+                _Outcome.REJECTED, VenueOrderState.REJECTED, None, "venue_rejected"
+            )
+        venue_order_id = _acknowledged_venue_order_id(
+            body, client_id_field="clientOrderId", expected_client_id=client_order_id
+        )
+        if venue_order_id is None:
+            return _Classification(
+                _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "unverified_order_identity"
+            )
         if status in _FILLED_ORDER_STATUSES:
             return _Classification(
                 _Outcome.ACCEPTED, VenueOrderState.FILLED, venue_order_id, "venue_filled"
@@ -2584,10 +2609,6 @@ def _classify_order_response(
         if status in _CANCELLED_ORDER_STATUSES:
             return _Classification(
                 _Outcome.ACCEPTED, VenueOrderState.CANCELLED, venue_order_id, "venue_cancelled"
-            )
-        if status in _REJECTED_ORDER_STATUSES:
-            return _Classification(
-                _Outcome.REJECTED, VenueOrderState.REJECTED, None, "venue_rejected"
             )
         return _Classification(
             _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, f"unmapped_status:{status}"
@@ -2605,10 +2626,14 @@ def _classify_cancel_response(
     body = response.json_body if isinstance(response.json_body, Mapping) else None
     if response.status_code == 200 and body is not None and "status" in body:
         status = str(body.get("status"))
-        venue_order_id = str(
-            body.get("clientOrderId") or body.get("origClientOrderId") or client_order_id
-        )
         if status in _CANCELLED_ORDER_STATUSES:
+            venue_order_id = _acknowledged_venue_order_id(
+                body, client_id_field="origClientOrderId", expected_client_id=client_order_id
+            )
+            if venue_order_id is None:
+                return _Classification(
+                    _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "unverified_cancel_identity"
+                )
             return _Classification(
                 _Outcome.ACCEPTED, VenueOrderState.CANCELLED, venue_order_id, "venue_cancelled"
             )

@@ -275,6 +275,14 @@ blocked if those facts do not reconcile with the durable allocation and
 reservation journal. This prevents a second order from consuming a stale
 pre-placement free/locked snapshot; it does not relax account-divergence gates.
 
+The native Binance `orderId` is the durable venue identity. A successful
+placement response must match the requested `clientOrderId`. A successful
+cancellation must match the managed `origClientOrderId`, since its
+`clientOrderId` can identify the cancellation request. Identity mismatches or
+incomplete acknowledgement evidence stay ambiguous until authenticated
+reconciliation. Preserve an affected journal and the authenticated order and
+trade evidence when a binding mismatch blocks STOP.
+
 After a process restart, use `restart` with the exact saved preview digest and
 current authenticated REST overlap. The application preserves the original
 active deadline and all durable counters; it does not replay the initial plan.

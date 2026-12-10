@@ -247,3 +247,9 @@ The application independently validates a replacement clock before installing it
 Policy `binance-spot-testnet-clock/v2` applies inclusive 800 ms effective and combined uncertainty limits on Testnet. It preserves the independent 500 ms measured-residual gate, calibration bounds, clock evidence age limits, and existing market, account and execution gates. Exact boundary and recorded lifecycle regressions passed. The prior 38 clock observations reproduced exactly in offline replay.
 
 **Technical readiness passed. External M3 execution remains unqualified.** The one authenticated 300-second read-only ETHUSDT run recorded 299.110 seconds ready (99.70%) and 0.890 seconds unavailable from a single RTT refusal. Six of six strategy evaluations were eligible. The diagnostic issued zero trading commands and created no journal. See the [runtime readiness analysis and acceptance traceability](../../../analysis-reports/testnet/ticket-164-runtime-readiness-analysis.md#approved-800-ms-testnet-clock-policy).
+
+## Answer — External M3 order identity incident — 2026-12-10
+
+**External M3 did not qualify.** Confirmed START submitted one canonical ETHUSDT maker BUY and Binance accepted it. The acknowledgement stored the client ID as the venue order ID, so authenticated reconciliation and standard STOP reopen failed closed. STOP latched, and targeted cancellation and authenticated follow-up verified zero fills, zero commissions, zero managed orders open at the venue, and unchanged ETH and USDT balances. The original journal still contains the mismatched binding and a 14.889056 USDT reservation.
+
+Placement and cancellation now persist the native exchange order ID and verify the corresponding client identity. Focused offline and joined recorded tests passed. External restart and continuation remain unqualified. The one-hour phase remains blocked. [Consolidated execution report](../../../analysis-reports/testnet/ticket-164-extended-strategy-execution-report.md)

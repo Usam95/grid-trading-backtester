@@ -4056,12 +4056,16 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         RuntimeIngressItem,
         TestnetAccountState,
         TestnetAssetBalance,
-        VenueOrderState,
     )
     from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
-    from gridlab.runtime.testnet import managed_client_order_id
-    from gridlab.runtime.testnet_private_api import TestnetRestEvidence
     from gridlab.runtime.testnet_application import TestnetApplicationStartupSession
+    from gridlab.runtime.testnet import (
+        _classify_cancel_response,
+        _classify_order_response,
+        managed_client_order_id,
+    )
+    from gridlab.runtime.testnet_private_api import TestnetRestEvidence
+    from gridlab.runtime.testnet_transport import TestnetHttpResponse
 
     # Pin the wall clock to :20 of a minute so a completed 1m bar can roll over
     # deterministically between preview and START.
@@ -4654,19 +4658,34 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             follow_on_authorization=None,
         ):
             self.commands.append(command)
+            client_id = managed_client_order_id(command)
             if command.command_kind.value == "CANCEL_MANAGED_ORDER":
-                venue_order_id = api.cancel_order(command)
-                venue_order_state = VenueOrderState.CANCELLED
+                body = {
+                    "status": "CANCELED",
+                    "orderId": int(api.cancel_order(command)),
+                    "origClientOrderId": client_id,
+                    "clientOrderId": "distinct-recorded-cancel-id",
+                }
+                classifier = _classify_cancel_response
             else:
-                venue_order_id = api.accept_order(command)
-                venue_order_state = VenueOrderState.OPEN
+                body = {
+                    "status": "NEW",
+                    "orderId": int(api.accept_order(command)),
+                    "clientOrderId": client_id,
+                }
+                classifier = _classify_order_response
+            classification = classifier(
+                TestnetHttpResponse(200, {}, body, json.dumps(body)),
+                client_order_id=client_id,
+            )
+            assert classification.outcome.value == "ACCEPTED"
             observation = CommandDispatchObservation(
                 schema_version="runtime-command-dispatch-observation/v1",
                 command_id=command.command_id,
                 managed_order_id=command.managed_order_id,
                 acknowledgement=CommandAcknowledgement.ACCEPTED,
-                venue_order_id=venue_order_id,
-                venue_order_state=venue_order_state,
+                venue_order_id=classification.venue_order_id,
+                venue_order_state=classification.venue_order_state,
                 observed_at=dispatched_at,
                 reason="recorded_strategy_initial_order_acknowledgement",
                 attempt_number=attempt_number,
