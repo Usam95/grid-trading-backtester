@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from gridlab.runtime.testnet_application import TestnetApplicationConfig, TestnetMode
+from gridlab.runtime.testnet_application import TestnetApplicationConfig, TestnetMode, main
 
 
 def test_strategy_config_defaults_to_five_minute_active_window() -> None:
@@ -22,6 +22,23 @@ def test_strategy_config_accepts_explicit_one_hour_profile(tmp_path: Path) -> No
 
     assert config.active_duration_seconds == 3_600
     assert config.runtime_limits().active_duration_seconds == 3_600
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_extended_cli_checks_its_default_monitor_path_before_start(
+    tmp_path: Path, action: str,
+) -> None:
+    db = tmp_path / "strategy.sqlite3"
+    db.with_suffix(f".{action}.monitor.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="monitoring evidence already exists"):
+        main(
+            [action],
+            environ={
+                "GRIDLAB_TESTNET_MODE": "strategy",
+                "GRIDLAB_TESTNET_DATABASE": str(db),
+                "GRIDLAB_TESTNET_ACTIVE_SECONDS": "3600",
+            },
+        )
 
 
 def test_strategy_config_rejects_unsupported_duration_between_profiles(

@@ -4974,11 +4974,11 @@ class _ExtendedTestnetObservation:
             return
         try:
             reasons, details = self._facts()
-            self.monitor.observe(reasons, details, final=final)
         except Exception as error:
             self.monitor.monitor_error = type(error).__name__
-            if final:
-                self.monitor.observe(("monitor_sample_failed",), {}, final=True)
+            reasons = ("monitor_sample_failed",)
+            details = {"sqlite_path": str(self.session.config.database_path)}
+        self.monitor.observe(reasons, details, final=final)
 
     def _facts(self) -> tuple[tuple[str, ...], dict[str, object]]:
         from gridlab.accounting.allocation import Account
@@ -4988,11 +4988,12 @@ class _ExtendedTestnetObservation:
         runtime = session.runtime
         now = self.clock()
         reasons = []
+        generation = session.active_market_generation
         latest = session.current_best_bid_event
         quote_age = _testnet_quote_age(latest, now).total_seconds() if latest is not None else None
         quote_ready = (
             quote_age is not None and 0 <= quote_age <= _MAX_TESTNET_BBO_AGE_SECONDS
-            and latest.generation_identity == session.active_market_generation.source_identity
+            and generation is not None and latest.generation_identity == generation.source_identity
         )
         if not quote_ready:
             reasons.append("current_bbo_unavailable")
@@ -5000,11 +5001,17 @@ class _ExtendedTestnetObservation:
             reasons.append("public_market_gap")
         if session.private_gap_open.is_set():
             reasons.append("private_stream_gap")
-        bar = session.latest_closed_klines[-1]
-        bar_age = (now.value - bar.received_time.value).total_seconds()
-        close_age = (now.value - bar.event_time.value).total_seconds()
+        bar = session.latest_closed_klines[-1] if session.latest_closed_klines else None
+        bar_age = (now.value - bar.received_time.value).total_seconds() if bar else None
+        close_age = (
+            (now.value - bar.canonical_event.event_time.value).total_seconds()
+            if bar is not None and bar.canonical_event is not None else None
+        )
         kline_ready = (
-            0 <= bar_age <= _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS
+            generation is not None and bar is not None
+            and bar.generation_identity == generation.source_identity
+            and bar_age is not None and 0 <= bar_age <= _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS
+            and close_age is not None
             and 0 <= close_age <= testnet_ingress_capacity_policy().max_freshness.total_seconds()
         )
         if not kline_ready:
@@ -7252,6 +7259,12 @@ def main(
     args = parser.parse_args(list(argv) if argv is not None else None)
     config = TestnetApplicationConfig.from_environment(environ)
     monitor_path = getattr(args, "monitor_evidence_file", None)
+    if (
+        monitor_path is None
+        and args.action in {"start", "restart"}
+        and config.runtime_limits().extended_strategy_duration
+    ):
+        monitor_path = config.database_path.with_suffix(f".{args.action}.monitor.json")
     monitor_trace = None
     if monitor_path is not None:
         monitor_path = monitor_path.expanduser()

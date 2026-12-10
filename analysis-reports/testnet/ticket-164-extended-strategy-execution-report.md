@@ -191,3 +191,19 @@ collections have at most one outstanding request each. Their results
 pass through the runtime's existing evidence validation and durable
 ingress. Standard STOP supplies final authenticated reconciliation
 independently of monitoring output.
+
+The one-hour runtime at `51dcb89` exposed an integration defect in the
+observer. It read `event_time` on the Binance envelope instead of its
+canonical closed-Kline event. The resulting `AttributeError` prevented
+native interval snapshots. The active loop continued applying the existing
+safety checks. Read-only journal and process samplers captured supplemental
+five-minute evidence while it ran.
+
+A recorded application regression reproduced the missed snapshot. The
+observer now uses the canonical timestamp and generation for the closed-Kline
+check, as the readiness diagnostic does. An observer exception produces an
+explicit `monitor_sample_failed` sample and preserves the snapshot schedule.
+The CLI also selects an evidence path beside the journal by default on
+extended START and restart, keeping ongoing evidence collection active when
+the operator omits a custom monitor path. The correction passed the recorded
+interval and failure-path checks. It awaits external observation.

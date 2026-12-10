@@ -4952,8 +4952,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         assert supplied_adapter is adapter
         active_sessions.append(session)
         runtime = session.runtime
-        if joined_restart_lifecycle or scenario == "bbo_ages_after_start_confirmation":
-            api.runtime = runtime
+        api.runtime = runtime
         if action == "restart":
             assert joined_restart_lifecycle
             assert stop_command_applied is False
@@ -4992,6 +4991,41 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             assert budget.active_since == clock()
         assert budget.effective_limits.active_duration_seconds == 300
         assert budget.placement_intents == len(preview.order_intents)
+        if scenario == "rest_depth_fallback_m3_lifecycle":
+            monitor_time = [0.0]
+            monitor_path = tmp_path / "recorded-active-monitor.json"
+            session.active_trace = testnet_application.TestnetReadinessTrace(
+                monotonic=lambda: monitor_time[0], startup_seconds=300,
+            )
+            monitor = testnet_application.TestnetActiveRunMonitor(
+                monitor_path, 3600, lambda: monitor_time[0], resource_reader=lambda: {},
+            )
+            observer = testnet_application._ExtendedTestnetObservation(
+                session, monitor, clock=clock,
+            )
+            observer.capture()
+            monitor_time[0] = 300.0
+            observer.capture()
+            report_path = tmp_path / "recorded-active-monitor.interval-0001.json"
+            assert report_path.is_file(), monitor.monitor_error
+            snapshot = json.loads(report_path.read_text(encoding="utf-8"))
+            assert snapshot["monitor_error"] is None
+            facts = snapshot["latest_redacted_details"]
+            assert facts["placement_intents"] == len(preview.order_intents)
+            assert facts["allocation"]["accounting_invariants_pass"]
+            assert facts["latest_closed_kline_age_seconds"] > 0
+            assert "continuity_events" in facts["network"]["market"]
+            with monkeypatch.context() as unavailable:
+                def unavailable_facts():
+                    raise ValueError("recorded monitor sample failure")
+
+                unavailable.setattr(observer, "_facts", unavailable_facts)
+                monitor_time[0] = 600.0
+                observer.capture()
+            error_path = tmp_path / "recorded-active-monitor.interval-0002.json"
+            error_report = json.loads(error_path.read_text(encoding="utf-8"))
+            assert error_report["monitor_error"] == "ValueError"
+            assert error_report["readiness"]["current_reasons"] == ["monitor_sample_failed"]
         initial_states = tuple(
             state
             for state in runtime.projection().command_states
