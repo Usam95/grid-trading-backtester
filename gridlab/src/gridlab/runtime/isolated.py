@@ -8183,7 +8183,18 @@ class SQLiteModeIsolatedRuntime:
         ):
             raise ValueError("Testnet initial plan requires a current formal safety evaluation")
         if not safety.placement_allowed or safety.posture is not SafetyPosture.NORMAL:
-            raise ValueError("Testnet formal safety evaluation does not allow placement")
+            unhealthy_evidence = ",".join(
+                evidence.evidence_class.value
+                for evidence in safety.freshness
+                if evidence.condition is not EvidenceCondition.HEALTHY
+            )
+            raise ValueError(
+                "Testnet formal safety evaluation does not allow placement: "
+                f"posture={safety.posture.value}; "
+                f"placement_allowed={safety.placement_allowed}; "
+                f"reason_codes={','.join(safety.reason_codes) or 'none'}; "
+                f"non_healthy_evidence={unhealthy_evidence or 'none'}"
+            )
         if any(
             evidence.condition is not EvidenceCondition.HEALTHY
             or evidence.observed_at is None
