@@ -3672,7 +3672,7 @@ def _testnet_market_incident_detail(
 ) -> str:
     """Render safe startup diagnostics without forwarding market payload content."""
     kind = str(getattr(incident, "kind", "UNKNOWN_MARKET_INCIDENT"))
-    if kind != "STALE_MARKET_EVENT":
+    if kind not in {"STALE_MARKET_EVENT", "DEPTH_BRIDGE_TIMEOUT"}:
         return kind
     detail = str(getattr(incident, "detail", ""))
     event_identity = getattr(incident, "event_identity", None) or "unavailable"

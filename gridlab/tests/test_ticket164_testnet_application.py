@@ -836,6 +836,17 @@ def test_testnet_market_incident_detail_includes_stale_metadata_only() -> None:
         application_phase="restart_market_readiness",
     ) == "MALFORMED_FRAME"
 
+    timeout = MarketIncident(
+        kind="DEPTH_BRIDGE_TIMEOUT",
+        detail="snapshot_last_update_id=100; next_expected_update_id=101; buffered_depth_frame_count=2",
+        event_identity=None,
+    )
+    rendered_timeout = testnet_application._testnet_market_incident_detail(
+        timeout,
+        application_phase="first_run_market_readiness",
+    )
+    assert "snapshot_last_update_id=100" in rendered_timeout
+    assert "application_phase=first_run_market_readiness" in rendered_timeout
 
 def test_testnet_market_ingress_binds_received_book_ticker_to_testnet_generation() -> None:
     config = TestnetApplicationConfig(database_path=Path("testnet.sqlite3"))
