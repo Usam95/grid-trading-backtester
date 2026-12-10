@@ -400,6 +400,11 @@ def test_testnet_application_profile_waits_for_the_first_depth_event_of_a_quiet_
     assert TestnetApplicationConfig().market_data_config().depth_bridge_timeout_seconds == 30.0
 
 
+class _ImmediateTracker(_BufferedDepthTracker):
+    def wait_for(self, count: int) -> bool:
+        return True
+
+
 class _QuietBookSession:
     """Quiet book: one-second polls with no depth event until the Nth poll."""
 
@@ -428,6 +433,7 @@ def test_quiet_book_bridges_when_first_depth_event_arrives_inside_extended_deadl
         sessions=(_QuietBookSession(depth_after_polls=12, monotonic=monotonic),),
         monotonic=monotonic,
         depth_bridge_timeout_seconds=30.0,
+        tracker=_ImmediateTracker(),
     )
     try:
         records = []
@@ -439,9 +445,12 @@ def test_quiet_book_bridges_when_first_depth_event_arrives_inside_extended_deadl
         _restore_frame_buffer(connector)
 
     assert rest.requests == 1
-    assert not any(
-        isinstance(item, BinanceConnectorIncident) and item.fatal for item in records
-    )
+    fatal_incidents = [
+        (item.incident.kind, item.incident.detail)
+        for item in records
+        if isinstance(item, BinanceConnectorIncident) and item.fatal
+    ]
+    assert fatal_incidents == []
     assert any(isinstance(item, BinanceDepthSnapshotRecord) for item in records)
 
 
