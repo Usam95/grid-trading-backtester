@@ -742,6 +742,8 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
         if "BUY" in request.initial_roles and not epoch.decision.permits_exposure_increasing_buy:
             return _refuse(request, "adaptation_policy_blocks_exposure_increasing_buy")
     intents: list[ExactOrderIntent] = []
+    initial_order_rungs: set[str] = set()
+    initial_paired_rungs: set[str] = set()
     buy_principal = Decimal("0")
     for obligation in epoch.plan.obligations:
         rung = rungs[obligation.rung_index]
@@ -785,11 +787,24 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
         qty = obligation.base_quantity.decimal
         if not _venue_terms_valid(request, price, qty, side=side):
             return _refuse(request, "obligation_quantity_violates_venue_rules")
+        rung_id = f"rung:{rung.index}"
+        paired_rung_id = f"rung:{paired.index}"
+        # A later initial order cannot occupy an earlier intent's paired rung,
+        # and its paired rung cannot occupy an earlier intent's source rung.
+        # Testnet M3 starts BUY-only, so its selected paired targets are unique.
+        # Mixed-side callers may still share a paired target; their follow-ons
+        # remain subject to the existing fill-time rung-occupancy checks.
+        if (
+            rung_id in initial_order_rungs
+            or rung_id in initial_paired_rungs
+            or paired_rung_id in initial_order_rungs
+        ):
+            continue
         intents.append(
             _intent(
                 request,
-                rung_id=f"rung:{rung.index}",
-                paired_rung_id=f"rung:{paired.index}",
+                rung_id=rung_id,
+                paired_rung_id=paired_rung_id,
                 role=role,
                 side=side,
                 price=price,
@@ -800,6 +815,8 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
                 lot_id=lot_id,
             )
         )
+        initial_order_rungs.add(rung_id)
+        initial_paired_rungs.add(paired_rung_id)
     if not any(item.role in request.initial_roles for item in epoch.plan.obligations):
         return _refuse(request, "initial_policy_has_no_matching_epoch_obligations")
     if buy_principal > request.allocation.balance(
@@ -827,6 +844,18 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
         for order in effective_orders
     ):
         return _refuse(request, "initial_rung_already_occupied")
+    if any(
+        order.grid_plan_epoch_id == epoch.epoch_id
+        and order.rung_id in {intent.paired_rung_id for intent in intents}
+        for order in effective_orders
+    ):
+        return _refuse(request, "initial_paired_rung_already_occupied")
+    if any(
+        order.grid_plan_epoch_id == epoch.epoch_id
+        and order.paired_rung_id in {intent.rung_id for intent in intents}
+        for order in effective_orders
+    ):
+        return _refuse(request, "initial_rung_reserved_by_existing_pair")
     open_count = len(effective_orders) + epoch.venue_rules.foreign_open_orders
     if max_orders is not None and open_count + len(intents) > max_orders:
         return _refuse(request, "venue_open_order_limit_exceeded")

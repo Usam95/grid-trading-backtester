@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import gridlab.runtime.binance_public as binance_public
@@ -46,6 +47,30 @@ class _RecordedWebSocketSession:
             return next(self._messages)
         except StopIteration:
             return None
+
+    def close(self) -> None:
+        return None
+
+
+class _OpenAfterMessagesWebSocketSession:
+    def __init__(
+        self,
+        messages: tuple[str, ...],
+        *,
+        monotonic: _ControlledMonotonic,
+    ) -> None:
+        self._messages = iter(messages)
+        self._monotonic = monotonic
+        self._next_bbo_update_id = 7
+
+    def recv(self, timeout: float) -> str:
+        try:
+            return next(self._messages)
+        except StopIteration:
+            time.sleep(timeout)
+            self._monotonic.advance(timeout)
+            self._next_bbo_update_id += 1
+            return _bbo_message(self._next_bbo_update_id)
 
     def close(self) -> None:
         return None
@@ -113,7 +138,7 @@ class _RecordedDepthRestTransport:
         )
 
 
-def _depth_message() -> str:
+def _depth_message(first_update_id: int = 101, final_update_id: int = 101) -> str:
     return json.dumps(
         {
             "stream": "btcusdt@depth@100ms",
@@ -121,8 +146,8 @@ def _depth_message() -> str:
                 "e": "depthUpdate",
                 "E": int(_NOW.value.timestamp() * 1000) + 200,
                 "s": "BTCUSDT",
-                "U": 101,
-                "u": 101,
+                "U": first_update_id,
+                "u": final_update_id,
                 "b": [["100.00", "1.00"]],
                 "a": [],
             },
@@ -326,3 +351,40 @@ def test_stale_exchange_timestamp_is_rejected_without_queue_delay() -> None:
     assert closed.metrics.maximum_queue_age_milliseconds == 0
     assert any(record.incident.kind == "STALE_EXCHANGE_TIME" for record in incidents)
     assert not any(record.incident.kind == "STALE_MARKET_EVENT" for record in incidents)
+
+
+def test_depth_bridge_timeout_records_bounded_frame_and_range_diagnostics() -> None:
+    monotonic = _ControlledMonotonic()
+    session = _OpenAfterMessagesWebSocketSession(
+        (_depth_message(first_update_id=100, final_update_id=100),),
+        monotonic=monotonic,
+    )
+    connector, rest, _websocket = _connector(
+        sessions=(session,),
+        monotonic=monotonic,
+    )
+    try:
+        records = list(connector.records(max_reconnects=0))
+    finally:
+        _restore_frame_buffer(connector)
+
+    closed = next(record for record in records if isinstance(record, BinanceGenerationClosed))
+    timeout = next(
+        record
+        for record in records
+        if isinstance(record, BinanceConnectorIncident)
+        and record.incident.kind == "DEPTH_BRIDGE_TIMEOUT"
+    )
+
+    assert rest.requests == 1
+    assert closed.generation.closure_reason == "DEPTH_BRIDGE_TIMEOUT"
+    assert "depth_stream=btcusdt@depth@100ms" in timeout.incident.detail
+    assert "bridge_timeout_ms=500" in timeout.incident.detail
+    assert "snapshot_last_update_id=100" in timeout.incident.detail
+    assert "next_expected_update_id=101" in timeout.incident.detail
+    assert "buffered_depth_frame_count=1" in timeout.incident.detail
+    assert "deferred_stream_frame_count=" in timeout.incident.detail
+    assert "valid_depth_range_count=1" in timeout.incident.detail
+    assert "observed_update_ranges=[100-100]" in timeout.incident.detail
+    assert "malformed_depth_frame_count=0" in timeout.incident.detail
+    assert _depth_message(first_update_id=100, final_update_id=100) not in timeout.incident.detail

@@ -6338,6 +6338,47 @@ class BinancePublicMarketDataConnector:
                 )
             return "WAIT", None
 
+        def bridge_timeout_detail(snapshot: BinanceDepthSnapshot) -> str:
+            observed_ranges: list[tuple[int, int]] = []
+            malformed_frame_count = 0
+            for frame in depth_frames:
+                try:
+                    _stream_name, data = _inspect_combined_message(
+                        frame.raw_message,
+                        config=config,
+                    )
+                    first_update_id = _required_int(data, "U")
+                    final_update_id = _required_int(data, "u")
+                except BinancePublicProtocolError:
+                    malformed_frame_count += 1
+                    continue
+                if first_update_id <= final_update_id:
+                    observed_ranges.append((first_update_id, final_update_id))
+
+            max_reported_ranges = 8
+            if len(observed_ranges) <= max_reported_ranges:
+                reported_ranges = observed_ranges
+            else:
+                reported_ranges = [*observed_ranges[:4], *observed_ranges[-4:]]
+            ranges_text = ",".join(
+                f"{first_update_id}-{final_update_id}"
+                for first_update_id, final_update_id in reported_ranges
+            )
+            omitted_range_count = len(observed_ranges) - len(reported_ranges)
+            return (
+                "no valid depth snapshot bridge arrived before the deadline; "
+                f"depth_stream={config.depth_stream_name}; "
+                f"bridge_timeout_ms={int(config.depth_bridge_timeout_seconds * 1000)}; "
+                f"snapshot_last_update_id={snapshot.last_update_id}; "
+                f"next_expected_update_id={snapshot.last_update_id + 1}; "
+                f"buffered_depth_frame_count={len(depth_frames)}; "
+                f"deferred_stream_frame_count={len(deferred_frames)}; "
+                f"valid_depth_range_count={len(observed_ranges)}; "
+                f"malformed_depth_frame_count={malformed_frame_count}; "
+                f"observed_update_ranges=[{ranges_text}]; "
+                f"omitted_depth_range_count={omitted_range_count}"
+            )
+
         try:
             with ThreadPoolExecutor(
                 max_workers=1,
@@ -6441,7 +6482,7 @@ class BinancePublicMarketDataConnector:
                         if remaining <= 0:
                             raise _DepthBootstrapError(
                                 "DEPTH_BRIDGE_TIMEOUT",
-                                "no valid depth snapshot bridge arrived before the deadline",
+                                bridge_timeout_detail(snapshot),
                             )
                         record = pump_one(min(config.receive_poll_seconds, remaining))
                         if record is not None:

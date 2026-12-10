@@ -4147,7 +4147,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         budget = runtime.testnet_budget_snapshot()
         assert budget.active_since == clock()
         assert budget.effective_limits.active_duration_seconds == 300
-        assert budget.placement_intents == 0
+        assert budget.placement_intents == len(preview.order_intents)
         initial_states = tuple(
             state
             for state in runtime.projection().command_states

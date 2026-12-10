@@ -218,6 +218,41 @@ def test_initial_exact_orders_use_side_prices_and_skip_inactive_activation_rung(
         OrderDecision.from_payload(tampered)
 
 
+def test_initial_buy_plan_skips_rung_reserved_by_prior_buy_pair():
+    base_epoch = epoch()
+    conflicting_epoch = replace(
+        base_epoch,
+        plan=Plan(
+            None,
+            (
+                Rung(0, "BUY", ex("98", "price"), ex("99", "price")),
+                Rung(1, "BUY", ex("99", "price"), ex("100", "price")),
+                Rung(2, "SELL", ex("100", "price"), ex("101", "price")),
+            ),
+            (
+                Obligation(0, "BUY", ex("1", "base_quantity"), ex("98", "quote_quantity")),
+                Obligation(1, "BUY", ex("1", "base_quantity"), ex("98", "quote_quantity")),
+            ),
+        ),
+    )
+    projection = replace(
+        AllocationProjection.initial("run-1", "allocation-1"),
+        balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),),
+    )
+    req = replace(
+        request(projection, DecisionKind.INITIAL, "conflicting-initial-buy-plan"),
+        epoch=conflicting_epoch,
+        initial_roles=("BUY",),
+    )
+
+    result = decide_initial_orders(req)
+
+    assert result.refusal_reason is None
+    assert [(item.side, item.rung_id, item.paired_rung_id) for item in result.intents] == [
+        ("BUY", "rung:0", "rung:1"),
+    ]
+
+
 def test_v1_order_decision_identity_remains_byte_stable():
     projection = AllocationProjection.initial("run-1", "allocation-1")
     projection = replace(

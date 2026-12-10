@@ -192,6 +192,7 @@ def _seed(
     adaptation_policy=None,
     observation=None,
     rung_count: int = 3,
+    maximum_quote_capital: str = "55",
 ):
     legacy = f.active_fixture()
     configuration = replace(
@@ -200,7 +201,7 @@ def _seed(
         quote_asset="USDT",
         rung_count=rung_count,
         fixed_quote_principal=exact("10", "quote_quantity"),
-        maximum_quote_capital=exact("55", "quote_quantity"),
+        maximum_quote_capital=exact(maximum_quote_capital, "quote_quantity"),
         fee_reserve=exact("5", "quote_quantity"),
     )
     if adaptation_policy is not None:
@@ -495,6 +496,8 @@ def _started_testnet_strategy_runtime(
     account_quote_balance: str = "50",
     unallocated_base_balance: str = "0",
     rung_count: int = 2,
+    maximum_quote_capital: str = "55",
+    max_new_placement_intents: int = 8,
     confirmation_safety_advance_ms: int = 0,
 ):
     boundary = DomainTime(datetime.now(timezone.utc))
@@ -504,6 +507,7 @@ def _started_testnet_strategy_runtime(
         adaptation_policy=policy,
         observation=observation,
         rung_count=rung_count,
+        maximum_quote_capital=maximum_quote_capital,
     )
     previewed_at = DomainTime(boundary.value + timedelta(milliseconds=30))
     seed_safety = replace(
@@ -523,7 +527,10 @@ def _started_testnet_strategy_runtime(
         allocation_id=content_identity("ticket164-allocation/v1", {"fill-reaction": case}),
         base_asset="BTC",
         quote_asset="USDT",
-        limits=_strategy_limits(),
+        limits=replace(
+            _strategy_limits(),
+            max_new_placement_intents=max_new_placement_intents,
+        ),
         testnet_generation=account_generation,
         origin_account_marker=marker,
     )
@@ -716,7 +723,7 @@ def test_ticket164_initial_plan_admission_keeps_reviewed_intents_after_safety_re
     reviewed_intents = tuple(_decode_intent(item) for item in reviewed_payload["intents"])
     admitted_intents = tuple(state.intent for state in runtime.command_states())
     assert admitted_intents == reviewed_intents
-    assert runtime.testnet_budget_snapshot().placement_intents == 0
+    assert runtime.testnet_budget_snapshot().placement_intents == len(reviewed_intents)
     assert runtime.testnet_budget_snapshot().stop_reason is None
 
 
@@ -905,7 +912,11 @@ def test_ticket164_rest_bootstrap_kline_is_admitted_to_testnet_runtime(tmp_path)
     assert processed is not None
 
 
-def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_orders(tmp_path) -> None:
+@pytest.mark.parametrize("max_new_placement_intents", [2, 8])
+def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_orders(
+    tmp_path,
+    max_new_placement_intents: int,
+) -> None:
     database_path = tmp_path / "ticket164-fill-reaction-paired-cycle.db"
     (
         runtime,
@@ -916,7 +927,11 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         placed,
         _adapter,
         previewed_at,
-    ) = _started_testnet_strategy_runtime(tmp_path, case="paired-cycle")
+    ) = _started_testnet_strategy_runtime(
+        tmp_path,
+        case="paired-cycle",
+        max_new_placement_intents=max_new_placement_intents,
+    )
     assert placed.side == "BUY"
     assert placed.exact_order_intent is not None
     assert len(runtime.command_states()) == 1
@@ -1198,6 +1213,7 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
     assert admitted.intent is not None
     assert admitted.command_id == admitted.intent.command_id
     assert admitted.source_execution_identity == full_execution.execution_identity
+    assert runtime.testnet_budget_snapshot().placement_intents == 2
     duplicate_admission = runtime.resolve_testnet_fill_consequence(
         managed_order_id=order_id,
         safety_evaluation=full_safety,
@@ -1389,15 +1405,24 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         DomainTime(sell_snapshot_at.value + timedelta(milliseconds=2)),
         venue_evidence_id=seed.venue_rules.evidence_id,
     )
-    runtime._latch_testnet_stop("operator_stop")
-    refused = runtime.resolve_testnet_fill_consequence(
-        managed_order_id=paired_sell.managed_order_id,
-        safety_evaluation=sell_safety,
-        committed_at=sell_safety.decision_time,
-    )
+    if max_new_placement_intents == 2:
+        refused = runtime.resolve_testnet_fill_consequence(
+            managed_order_id=paired_sell.managed_order_id,
+            safety_evaluation=sell_safety,
+            committed_at=sell_safety.decision_time,
+        )
+        assert "placement intent budget" in (refused.reason or "").lower()
+        assert runtime.testnet_budget_snapshot().placement_intents == 2
+    else:
+        runtime._latch_testnet_stop("operator_stop")
+        refused = runtime.resolve_testnet_fill_consequence(
+            managed_order_id=paired_sell.managed_order_id,
+            safety_evaluation=sell_safety,
+            committed_at=sell_safety.decision_time,
+        )
+        assert refused.reason == "Testnet fill reaction requires an operating, non-stopped run"
     assert refused.disposition.value == "REFUSED"
     assert refused.retryable is False
-    assert refused.reason == "Testnet fill reaction requires an operating, non-stopped run"
     assert any(fill.fill_id == sell_execution.execution_identity for fill in runtime.allocation_projection().fills)
     assert not any(
         state.intent.side == "BUY" and state.intent.managed_order_id != placed.managed_order_id
@@ -1447,8 +1472,22 @@ def _admit_testnet_bbo(
     runtime.process_next(committed_at=DomainTime(at.value + timedelta(milliseconds=2)))
 
 
-def test_ticket164_authenticated_partial_fills_are_atomic_exact_and_idempotent(tmp_path) -> None:
+def test_ticket164_authenticated_partial_fills_are_atomic_exact_and_idempotent(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    import gridlab.runtime.isolated as isolated_runtime
+
     boundary = DomainTime(datetime.now(timezone.utc) - timedelta(seconds=1))
+    runtime_wall_clock = [boundary.value + timedelta(milliseconds=10)]
+
+    class _ControlledRuntimeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = runtime_wall_clock[0]
+            return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+    monkeypatch.setattr(isolated_runtime, "datetime", _ControlledRuntimeDateTime)
     seed = _seed(boundary)
     origin_marker = _origin_marker(boundary)
     account_generation = _testnet_generation(origin_marker)
@@ -1644,7 +1683,63 @@ def test_ticket164_authenticated_partial_fills_are_atomic_exact_and_idempotent(t
     assert baseline_snapshot.fee_reserve_quote_equivalent.decimal == Decimal("0.3")
     assert baseline_snapshot.fee_reserve_valuations[0].quantity == exact("0.001")
 
-    start_at = DomainTime(datetime.now(timezone.utc) + timedelta(seconds=1))
+    start_at = DomainTime(boundary.value + timedelta(seconds=2))
+    runtime_wall_clock[0] = start_at.value + timedelta(milliseconds=200)
+    prestart_at = DomainTime(start_at.value - timedelta(milliseconds=200))
+    prestart_account = replace(
+        account,
+        exchange_update_time=prestart_at,
+        received_time=prestart_at,
+        source_event_identity="ticket164:account:pre-start",
+        source_payload_sha256=digest("ticket164:account:pre-start"),
+    )
+    runtime.admit_testnet_observation(
+        account_state=prestart_account,
+        admitted_at=prestart_account.received_time,
+    )
+    runtime.process_next(
+        committed_at=DomainTime(prestart_at.value + timedelta(milliseconds=1))
+    )
+    _admit_testnet_bbo(
+        runtime,
+        generation,
+        price="100",
+        sequence=2,
+        at=prestart_at,
+    )
+    prestart_fee_mark = BestBidOffer(
+        schema_version="market-bbo/v1",
+        source_event_key="ticket164:bbo:bnb:pre-start",
+        source_sequence=3,
+        symbol="BNBUSDT",
+        event_time=prestart_at,
+        received_time=prestart_at,
+        bid_price="300",
+        bid_quantity="1",
+        ask_price="301",
+        ask_quantity="1",
+    )
+    prestart_fee_mark_event = CanonicalEvent.create(
+        schema=prestart_fee_mark.schema_version,
+        source=EventSource("binance-testnet-public", "bnbusdt@bookTicker"),
+        source_event_key=prestart_fee_mark.source_event_key,
+        source_sequence=prestart_fee_mark.source_sequence,
+        event_time=prestart_fee_mark.event_time,
+        received_time=prestart_fee_mark.received_time,
+        correlation_id=generation.source_identity,
+        causation_id=None,
+        payload={"bid_price": prestart_fee_mark.bid_price, "ask_price": prestart_fee_mark.ask_price},
+    )
+    prestart_fee_receipt = runtime.admit_testnet_market_observation(
+        event=prestart_fee_mark_event,
+        market_event=prestart_fee_mark,
+        generation=generation,
+        committed_at=DomainTime(prestart_at.value + timedelta(milliseconds=1)),
+    )
+    assert prestart_fee_receipt.admitted, prestart_fee_receipt.backpressure
+    runtime.process_next(
+        committed_at=DomainTime(prestart_at.value + timedelta(milliseconds=2))
+    )
     start_request = OperatorCommandRequest(
         schema_version="operator-command-request/v1",
         kind=OperatorCommandKind.START,
@@ -1713,11 +1808,12 @@ def test_ticket164_authenticated_partial_fills_are_atomic_exact_and_idempotent(t
         committed_at=DomainTime(source_adaptation.event.received_time.value + timedelta(milliseconds=1)),
     )
     runtime.process_next(committed_at=DomainTime(source_adaptation.event.received_time.value + timedelta(milliseconds=2)))
-    fresh_fee_mark_time = DomainTime(datetime.now(timezone.utc) - timedelta(milliseconds=100))
+    fresh_fee_mark_time = DomainTime(start_at.value + timedelta(seconds=1, milliseconds=900))
+    runtime_wall_clock[0] = fresh_fee_mark_time.value + timedelta(milliseconds=100)
     fresh_fee_mark = BestBidOffer(
         schema_version="market-bbo/v1",
         source_event_key="ticket164:bbo:bnb:before-dispatch",
-        source_sequence=3,
+        source_sequence=4,
         symbol="BNBUSDT",
         event_time=fresh_fee_mark_time,
         received_time=fresh_fee_mark_time,
@@ -1746,6 +1842,7 @@ def test_ticket164_authenticated_partial_fills_are_atomic_exact_and_idempotent(t
     runtime.process_next(committed_at=DomainTime(fresh_fee_mark.received_time.value + timedelta(milliseconds=2)))
     command = runtime.command_states()[0]
     assert command.intent.quantity.decimal * command.intent.price.decimal <= Decimal("25")
+    assert runtime.testnet_budget_snapshot().placement_intents == 1
     adapter = _RecordedTestnetAdapter()
     acknowledgement = runtime.dispatch_next(
         adapter,
@@ -1987,6 +2084,48 @@ def test_ticket164_authenticated_partial_fills_are_atomic_exact_and_idempotent(t
         update_time_ms=int((boundary.value + timedelta(seconds=18)).timestamp() * 1000),
         known_order_ids=(),
         balances_digest=digest("ticket164:account-final-marker"),
+    )
+    recovery_market_at = DomainTime(boundary.value + timedelta(seconds=17, milliseconds=500))
+    runtime_wall_clock[0] = recovery_market_at.value + timedelta(milliseconds=500)
+    _admit_testnet_bbo(
+        runtime,
+        generation,
+        price="100",
+        sequence=3,
+        at=recovery_market_at,
+    )
+    fee_bbo = BestBidOffer(
+        schema_version="market-bbo/v1",
+        source_event_key="ticket164:bbo:bnb:recovery-refresh",
+        source_sequence=5,
+        symbol="BNBUSDT",
+        event_time=recovery_market_at,
+        received_time=recovery_market_at,
+        bid_price="300",
+        bid_quantity="1",
+        ask_price="301",
+        ask_quantity="1",
+    )
+    fee_bbo_event = CanonicalEvent.create(
+        schema=fee_bbo.schema_version,
+        source=EventSource("binance-testnet-public", "bnbusdt@bookTicker"),
+        source_event_key=fee_bbo.source_event_key,
+        source_sequence=fee_bbo.source_sequence,
+        event_time=fee_bbo.event_time,
+        received_time=fee_bbo.received_time,
+        correlation_id=generation.source_identity,
+        causation_id=None,
+        payload={"bid_price": fee_bbo.bid_price, "ask_price": fee_bbo.ask_price},
+    )
+    fee_bbo_receipt = runtime.admit_testnet_market_observation(
+        event=fee_bbo_event,
+        market_event=fee_bbo,
+        generation=generation,
+        committed_at=DomainTime(recovery_market_at.value + timedelta(milliseconds=1)),
+    )
+    assert fee_bbo_receipt.admitted, fee_bbo_receipt.backpressure
+    runtime.process_next(
+        committed_at=DomainTime(recovery_market_at.value + timedelta(milliseconds=2))
     )
     restarted = SQLiteModeIsolatedRuntime.reopen_testnet(
         path,
@@ -2456,7 +2595,7 @@ def test_ticket164_diagnostic_order_preview_start_and_durable_dispatch(tmp_path)
     while runtime.process_next(committed_at=decision_at) is not None:
         pass
     assert runtime.testnet_plan_authorization.preview_digest == preview.preview_digest
-    assert runtime.testnet_budget_snapshot().placement_intents == 0
+    assert runtime.testnet_budget_snapshot().placement_intents == len(preview.order_intents)
 
     class _CaptureAdapter(_RecordedTestnetAdapter):
         def dispatch(self, command, *, attempt_number, dispatched_at, follow_on_authorization=None):
@@ -2692,7 +2831,7 @@ def test_ticket164_diagnostic_order_preview_start_and_durable_dispatch(tmp_path)
 
 def test_ticket164_canonical_strategy_preview_persists_exact_terms_and_reuses_digest(tmp_path) -> None:
     boundary = DomainTime(datetime.now(timezone.utc) - timedelta(seconds=1))
-    seed = _seed(boundary)
+    seed = _seed(boundary, rung_count=6, maximum_quote_capital="100")
     safety_time = DomainTime(boundary.value + timedelta(milliseconds=100))
     fresh_safety = replace(
         seed.safety,
@@ -2871,7 +3010,7 @@ def test_ticket164_canonical_strategy_preview_persists_exact_terms_and_reuses_di
     assert preview.rung_count == 2
     assert {item.side for item in preview.order_intents} == {"BUY"}
     assert tuple(item.notional.decimal for item in preview.order_intents) == (
-        Decimal("9.9993600"), Decimal("9.9999919")
+        Decimal("9.9993600"), Decimal("9.9992256")
     )
     assert preview.intent_fingerprint.startswith("sha256:")
     assert preview.risk_limits_identity == content_identity("testnet-run-limits/v1", limits)
@@ -2935,7 +3074,7 @@ def test_ticket164_canonical_strategy_preview_persists_exact_terms_and_reuses_di
     )
     assert placement_ack is not None
     assert adapter.calls == 1
-    assert runtime.testnet_budget_snapshot().placement_intents == 1
+    assert runtime.testnet_budget_snapshot().placement_intents == len(admitted_intents)
     runtime.admit_transport_observation(
         placement_ack,
         committed_at=DomainTime(later.value + timedelta(milliseconds=9)),
@@ -2969,7 +3108,7 @@ def test_ticket164_canonical_strategy_preview_persists_exact_terms_and_reuses_di
     )
     assert cancel_acknowledgement is not None
     assert adapter.calls == 2
-    assert runtime.testnet_budget_snapshot().placement_intents == 1
+    assert runtime.testnet_budget_snapshot().placement_intents == len(admitted_intents)
     assert runtime.dispatch_next(
         adapter,
         dispatched_at=DomainTime(later.value + timedelta(seconds=301, milliseconds=4)),
@@ -3376,12 +3515,23 @@ def test_ticket164_restart_rebinds_pending_consequence_with_reconciled_open_orde
         _started_testnet_strategy_runtime(
             tmp_path,
             case="restart-pending-consequence",
-            rung_count=4,
+            rung_count=6,
+            maximum_quote_capital="100",
         )
     )
     initial_intents = tuple(state.intent for state in runtime.command_states())
     assert len(initial_intents) >= 2
     assert source_order.side == "BUY"
+    initial_rung_ids = {
+        intent.exact_order_intent.rung_id
+        for intent in initial_intents
+        if intent.exact_order_intent is not None
+    }
+    assert all(
+        intent.exact_order_intent is not None
+        and intent.exact_order_intent.paired_rung_id not in initial_rung_ids
+        for intent in initial_intents
+    )
 
     def account_payload(at: DomainTime) -> dict[str, object]:
         projection = runtime.allocation_projection()
@@ -3726,6 +3876,7 @@ def test_ticket164_strategy_stop_cancel_race_reconciles_late_paired_sell_fill(
     tmp_path,
     monkeypatch,
 ) -> None:
+    import gridlab.runtime.isolated as isolated_runtime
     from gridlab.runtime.testnet_application import (
         TestnetApplicationConfig,
         TestnetApplicationControl,
@@ -3745,8 +3896,19 @@ def test_ticket164_strategy_stop_cancel_race_reconciles_late_paired_sell_fill(
     ) = _started_testnet_strategy_runtime(
         tmp_path,
         case="strategy-stop-cancel-fill-race",
-        rung_count=4,
+        rung_count=6,
+        maximum_quote_capital="100",
     )
+    cursor = [previewed_at.value + timedelta(milliseconds=20)]
+    runtime_wall_clock = [cursor[0]]
+
+    class _ControlledRuntimeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = runtime_wall_clock[0]
+            return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+    monkeypatch.setattr(isolated_runtime, "datetime", _ControlledRuntimeDateTime)
     initial_buys = tuple(
         state.intent
         for state in runtime.command_states()
@@ -3756,16 +3918,32 @@ def test_ticket164_strategy_stop_cancel_race_reconciles_late_paired_sell_fill(
     assert len(initial_buys) >= 2
     assert source_buy in initial_buys
     assert all(intent.side == "BUY" for intent in initial_buys)
-
-    cursor = [previewed_at.value + timedelta(milliseconds=20)]
+    initial_rung_ids = {
+        intent.exact_order_intent.rung_id
+        for intent in initial_buys
+        if intent.exact_order_intent is not None
+    }
+    initial_paired_rung_ids = {
+        intent.exact_order_intent.paired_rung_id
+        for intent in initial_buys
+        if intent.exact_order_intent is not None
+    }
+    assert all(
+        intent.exact_order_intent is not None
+        and intent.exact_order_intent.paired_rung_id not in initial_rung_ids
+        for intent in initial_buys
+    )
+    assert len(initial_paired_rung_ids) == len(initial_buys)
 
     def tick() -> DomainTime:
         cursor[0] += timedelta(milliseconds=5)
+        runtime_wall_clock[0] = cursor[0]
         return DomainTime(cursor[0])
 
     def process_until_idle(at: DomainTime) -> None:
         cursor[0] = max(cursor[0], at.value)
         committed_at = DomainTime(cursor[0] + timedelta(milliseconds=1))
+        runtime_wall_clock[0] = committed_at.value
         while runtime.process_next(committed_at=committed_at) is not None:
             pass
         cursor[0] = max(cursor[0], committed_at.value)
@@ -3899,6 +4077,10 @@ def test_ticket164_strategy_stop_cancel_race_reconciles_late_paired_sell_fill(
     )
     assert source_receipt.admitted, source_receipt.backpressure
     process_until_idle(source_execution.received_time)
+    assert any(
+        fill.fill_id == source_execution.execution_identity
+        for fill in runtime.allocation_projection().fills
+    ), runtime.allocation_projection()
     reconcile_account_snapshot("ticket164:strategy-stop:account-source-filled")
     safety_at = tick()
     safety_snapshot = runtime.testnet_safety_accounting_snapshot(at=safety_at)

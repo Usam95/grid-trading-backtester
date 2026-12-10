@@ -8566,8 +8566,6 @@ class SQLiteModeIsolatedRuntime:
                 raise ValueError("Testnet exact canonical order terms changed after preview")
             if committed_at.value >= preview.expires_at.value:
                 raise ValueError("saved Testnet plan preview expired before confirmation")
-            if context.limits.max_new_placement_intents < len(current_intents):
-                raise ValueError("Testnet initial plan exceeds the durable placement-intent budget")
             self._testnet_managed_capital(connection, at=committed_at)
             reconciliation_reason = self._testnet_account_reconciliation_reason(
                 connection,
@@ -8610,6 +8608,7 @@ class SQLiteModeIsolatedRuntime:
                     at=committed_at,
                 ):
                     raise ValueError("Testnet authorization does not cover an exact canonical intent")
+            self._reserve_testnet_placement_intent_budget(connection, current_intents)
             intent_fingerprint = content_identity(
                 "testnet-authorized-command-intents/v1", current_intents
             )
@@ -9344,7 +9343,8 @@ class SQLiteModeIsolatedRuntime:
                 )
 
             budget = connection.execute(
-                "SELECT active_since, stop_reason FROM runtime_testnet_budget WHERE singleton = 1"
+                "SELECT active_since, stop_reason, placement_intents "
+                "FROM runtime_testnet_budget WHERE singleton = 1"
             ).fetchone()
             projection = self._projection(connection)
             allocation = self._allocation_journal._projection(connection)
@@ -9722,6 +9722,7 @@ class SQLiteModeIsolatedRuntime:
             )
             if not receipt.admitted and not receipt.duplicate:
                 raise ValueError("Testnet fill-reaction admission was refused by ingress backpressure")
+            self._reserve_testnet_placement_intent_budget(connection, (intent,))
             connection.execute(
                 "INSERT INTO runtime_testnet_consequence_authorizations "
                 "(command_id, source_execution_identity, source_managed_order_id, intent_json, "
@@ -15927,6 +15928,15 @@ class SQLiteModeIsolatedRuntime:
                 ),
                 active_epoch_id=entry.projection.active_epoch_id,
             )
+            if self._testnet_context is not None:
+                self._reserve_testnet_placement_intent_budget(
+                    connection,
+                    tuple(
+                        command.intent
+                        for command in entry.changed_commands
+                        if command.command_id not in existing_command_ids
+                    ),
+                )
             if crash_after is RuntimeCrashBoundary.CONSEQUENCE_COMPUTED:
                 raise RuntimeError(f"injected crash after {crash_after.value}")
             projection_json, projection_fingerprint = self._write_projection(
@@ -16082,6 +16092,64 @@ class SQLiteModeIsolatedRuntime:
                 batch_history.active = False
             connection.close()
 
+    def _reserve_testnet_placement_intent_budget(
+        self,
+        connection: sqlite3.Connection,
+        intents: Sequence[ManagedCommandIntent],
+    ) -> None:
+        """Reserve capacity for newly admitted placements in the durable run budget."""
+        context = self.testnet_context
+        if context is None:
+            raise RuntimeError("Testnet placement budget requires an immutable Testnet context")
+        placement_kinds = {
+            CommandIntentKind.BOOTSTRAP_BUY,
+            CommandIntentKind.PLACE_RUNG_ORDER,
+            CommandIntentKind.DIAGNOSTIC_LIMIT_ORDER,
+        }
+        unique: dict[str, ManagedCommandIntent] = {}
+        for intent in intents:
+            if intent.command_kind not in placement_kinds:
+                continue
+            if intent.environment != "testnet":
+                raise ValueError("Testnet placement budget cannot admit another environment")
+            prior = unique.get(intent.command_id)
+            if prior is not None and prior != intent:
+                raise ValueError("Testnet placement command identity conflicts within one admission")
+            unique[intent.command_id] = intent
+        if not unique:
+            return
+
+        uncounted: list[ManagedCommandIntent] = []
+        for intent in unique.values():
+            counted = connection.execute(
+                "SELECT 1 FROM runtime_testnet_authorized_intents WHERE command_id = ? "
+                "UNION ALL "
+                "SELECT 1 FROM runtime_testnet_consequence_authorizations WHERE command_id = ? "
+                "LIMIT 1",
+                (intent.command_id, intent.command_id),
+            ).fetchone()
+            if counted is None:
+                uncounted.append(intent)
+        if not uncounted:
+            return
+
+        budget = connection.execute(
+            "SELECT placement_intents FROM runtime_testnet_budget WHERE singleton = 1"
+        ).fetchone()
+        if budget is None:
+            raise ValueError("Testnet durable placement-intent budget is missing")
+        current = int(budget[0])
+        reserved = current + len(uncounted)
+        if reserved > context.limits.max_new_placement_intents:
+            raise ValueError("Testnet placement intent budget is exhausted")
+        updated = connection.execute(
+            "UPDATE runtime_testnet_budget SET placement_intents = ? "
+            "WHERE singleton = 1 AND placement_intents = ?",
+            (reserved, current),
+        )
+        if updated.rowcount != 1:
+            raise RuntimeError("Testnet placement-intent budget reservation lost its durable row")
+
     def _prepare_testnet_dispatch_in_transaction(
         self,
         connection: sqlite3.Connection,
@@ -16198,8 +16266,8 @@ class SQLiteModeIsolatedRuntime:
                 "WHERE order_status NOT IN ('FILLED', 'CANCELED', 'REJECTED', 'EXPIRED')"
             ).fetchone()[0]
         )
-        if placement_count >= context.limits.max_new_placement_intents:
-            raise ValueError("Testnet placement intent budget is exhausted")
+        if placement_count > context.limits.max_new_placement_intents:
+            raise ValueError("Testnet placement intent budget invariant is exceeded")
         if open_orders >= context.limits.max_open_managed_orders:
             raise ValueError("Testnet open managed order limit is exhausted")
         with localcontext() as decimal_context:
@@ -16409,9 +16477,9 @@ class SQLiteModeIsolatedRuntime:
             ),
         )
         connection.execute(
-            "UPDATE runtime_testnet_budget SET placement_intents = ?, "
-            "cumulative_submitted_quote_notional = ? WHERE singleton = 1",
-            (placement_count + 1, format(cumulative_after, "f")),
+            "UPDATE runtime_testnet_budget SET cumulative_submitted_quote_notional = ? "
+            "WHERE singleton = 1",
+            (format(cumulative_after, "f"),),
         )
 
     def dispatch_next(

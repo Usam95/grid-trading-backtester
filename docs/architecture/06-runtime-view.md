@@ -89,6 +89,10 @@ unmanaged assets remain excluded from managed-capital accounting.
 
 For strategy runs, confirmed START revalidates the saved preview's exact order
 terms with current safety evidence before admitting the reviewed commands.
+The canonical initial decision skips a later candidate when its rung is already
+the paired rung of a selected initial intent, or its paired rung is already an
+initial order rung. This keeps initial orders from occupying one another's
+paired-order slots; the exact selected set is bound by the preview digest.
 Reconciled terminal fills may authorize one paired or replacement order under a
 durable proof; unresolved ingress defers that decision, and a partially filled
 order that ends in cancellation latches STOP. Explicit restart reuses the saved
@@ -102,3 +106,8 @@ adapter observation and reconciles open orders, trade overlap, and a full
 account snapshot before it dispatches another placement. The strategy runtime
 therefore sees reservations against current free/locked balances; the account
 divergence gate remains fail-closed.
+
+The persisted placement-intent budget is reserved when the reviewed initial
+commands or a canonical fill consequence are durably admitted, before adapter
+dispatch. This keeps undispatched intents inside the across-restart cap; the
+submitted-notional counter remains tied to dispatch preparation.

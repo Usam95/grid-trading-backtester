@@ -174,9 +174,15 @@ A fatal `DEPTH_BRIDGE_TIMEOUT` means the connector did not observe a valid
 WebSocket depth update range beginning at or covering the REST depth snapshot's
 `lastUpdateId+1` before its existing five-second bridge deadline. This
 condition identifies the failed bridge check only; it does not prove that no
-frames arrived or that all observed ranges were unusable. Preserve the timeout
-and freshness bounds while adding redacted frame counts/range diagnostics
-before another strategy preview attempt.
+frames arrived or that all observed ranges were unusable. The connector records
+bounded redacted diagnostics at this boundary: the snapshot and expected next
+update IDs, buffered/valid/malformed/deferred frame counts, sampled update
+ranges, stream name, and configured deadline. Samples are capped and omit raw
+frames, credentials, and signed request material. These diagnostics do not
+extend the existing timeout or freshness bounds. Preserve them if a timeout
+recurs. The 2026-12-10 strategy startup passed this bridge and later refused its
+canonical plan on adjacent-cycle economics; see the Ticket 164 execution
+report.
 
 Strategy startup also depends on DNS and WebSocket connectivity to the
 configured public market stream host, `stream.testnet.binance.vision`. If name
@@ -193,8 +199,18 @@ At confirmed START, the runtime repeats the canonical decision with fresh
 safety evidence, checks that venue, scope, command, and economic terms still
 match the preview, and admits the saved reviewed commands. A changed order
 term refuses START and latches STOP before adapter dispatch. Placement counters
-advance when a placement reaches dispatch preparation; previewed or merely
-admitted commands do not count as submitted intents.
+reserve capacity when the reviewed placement commands are durably admitted at
+START and when a fill consequence is admitted. This counts not-yet-dispatched
+commands against the persisted intent cap across restart. The submitted quote
+notional counter advances only when an admitted placement reaches dispatch
+preparation. The budget is a ceiling rather than an authorization; canonical
+plan/consequence authorization and diagnostic readiness checks remain enforced
+by their respective command paths.
+
+The canonical initial decision skips a later candidate when its rung is already
+the paired rung of a selected initial intent, or its paired rung is already an
+initial order rung. The saved preview binds the resulting exact intent set;
+follow-on orders still require a confirmed, reconciled source fill.
 
 The runtime resolves a paired or replacement order only after its source fill
 is terminal, registry-bound, economically settled, and reconciled with
