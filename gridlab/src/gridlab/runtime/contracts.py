@@ -678,6 +678,9 @@ class TestnetDiagnosticReadinessV1:
         return content_identity("testnet-diagnostic-readiness/v1", self)
 
 
+MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE = 160
+
+
 @dataclass(frozen=True, slots=True)
 class TestnetRunLimitsV1:
     __test__ = False
@@ -741,8 +744,14 @@ class TestnetRunLimitsV1:
                 raise ValueError("strategy limits cannot exceed four open orders or eight intents")
             if self.max_cumulative_quote_notional is not None:
                 raise ValueError("strategy-run cumulative quote limit must remain unspecified")
-            if self.max_managed_capital_quote_equivalent.decimal > 100:
-                raise ValueError("strategy managed-capital limit cannot exceed 100 quote units")
+            if (
+                self.max_managed_capital_quote_equivalent.decimal
+                > MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE
+            ):
+                raise ValueError(
+                    "strategy managed-capital limit cannot exceed "
+                    f"{MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE} quote units"
+                )
 
 
 @dataclass(frozen=True, slots=True)

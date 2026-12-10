@@ -256,6 +256,31 @@ def test_testnet_application_config_selects_only_testnet_market_endpoints(
         )
 
 
+def test_testnet_strategy_capital_envelope_is_mode_scoped(tmp_path: Path) -> None:
+    config = TestnetApplicationConfig(
+        database_path=tmp_path / "strategy.sqlite3",
+        symbol="ETHUSDT",
+        base_asset="ETH",
+        grid_quote_principal_usdt=Decimal("15"),
+        initial_quote_allocation_usdt=Decimal("150"),
+        max_managed_capital_usdt=Decimal("160"),
+    )
+    limits = config.runtime_limits()
+    assert limits.max_managed_capital_quote_equivalent.decimal == Decimal("160")
+    assert limits.fee_headroom_quote_equivalent.decimal == Decimal("5")
+    assert limits.max_order_quote_notional.decimal == Decimal("25")
+    assert config.max_open_managed_orders == 4
+    assert config.max_new_placement_intents == 8
+
+    for mode, ceiling in ((TestnetMode.STRATEGY, "160"), (TestnetMode.ORDER_SMOKE, "55")):
+        with pytest.raises(ValueError, match=ceiling):
+            TestnetApplicationConfig(
+                mode=mode,
+                database_path=tmp_path / "unsafe.sqlite3",
+                max_managed_capital_usdt=Decimal(ceiling) + Decimal("0.01"),
+            )
+
+
 def test_testnet_explicit_fee_reserve_config_is_exact_and_selects_testnet_bbo() -> None:
     config = TestnetApplicationConfig(
         fee_reserves=(
@@ -4064,6 +4089,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             }
             self.next_order_id = 7010
             self.tick_size = "0.01"
+            self.account_update_time_ms: int | None = None
             self.reconciled_order_counts: list[int] = []
             self.venue_order_ids_by_client_id: dict[str, str] = {}
 
@@ -4082,6 +4108,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             balance = self.balances[locked_asset]
             balance["free"] -= locked_amount
             balance["locked"] += locked_amount
+            self.account_update_time_ms = int(clock().value.timestamp() * 1000)
             self.open_order_rows.append(
                 {
                     "symbol": "BTCUSDT",
@@ -4170,19 +4197,20 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         def account(self):
             nonlocal account_calls
             if account_calls == 0:
-                # The BBO is already queued while authenticated REST is delayed;
-                # the long-startup scenario models 16 s of bootstrap preparation
-                # after the Kline window and BBO were first observed.
+                # The long-startup case simulates authenticated bootstrap work
+                # exceeding the connector's raw-frame residence window.
                 app_clock[0] += timedelta(
                     seconds=16 if scenario == "long_startup_same_bar" else 4
                 )
             account_calls += 1
+            if self.account_update_time_ms is None:
+                self.account_update_time_ms = int(clock().value.timestamp() * 1000)
             self.reconciled_order_counts.append(len(self.open_order_rows))
             return self.evidence(
                 "/api/v3/account",
                 {
                     "accountType": "SPOT",
-                    "updateTime": int(clock().value.timestamp() * 1000),
+                    "updateTime": self.account_update_time_ms,
                     "balances": [
                         {
                             "asset": asset,
@@ -4395,7 +4423,6 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     api = _RecordedRestApi()
     pumps: list[_Pump] = []
     sessions: list[TestnetApplicationStartupSession] = []
-    sessions: list[TestnetApplicationStartupSession] = []
 
     def fresh_run(supplied_config: TestnetApplicationConfig):
         pump = _Pump(
@@ -4410,12 +4437,21 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             ]
         )
         pumps.append(pump)
+
+        def start_public_pump(_config):
+            if scenario == "long_startup_same_bar":
+                assert account_calls >= 2, "authenticated preparation opened a live queue"
+                # Model the observed 7.750 s wait from initial account overlap
+                # to seed funding while the public generation becomes ready.
+                app_clock[0] += timedelta(milliseconds=7750)
+            return pump
+
         session = start_new_testnet_application(
             replace(supplied_config, credential_provider=_CredentialProvider()),
             clock=clock,
             monotonic=lambda: 0.0,
             rest_api_factory=rest_api_factory,
-            public_record_pump_factory=lambda _config: pump,
+            public_record_pump_factory=start_public_pump,
             private_stream_client_factory=lambda _credential: _PrivateClient(),
         )
         sessions.append(session)
@@ -4431,6 +4467,13 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         "GRIDLAB_TESTNET_API_SECRET": "recorded-strategy-secret",
         "GRIDLAB_TESTNET_CREDENTIAL_VERSION": "recorded-strategy-testnet-v1",
     }
+    if scenario == "long_startup_same_bar":
+        env.update(
+            GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT="150",
+            GRIDLAB_TESTNET_MAX_MANAGED_CAPITAL_USDT="160",
+            GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT="15",
+            GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION="0",
+        )
     assert application_main(
         ["plan-preview"],
         fresh_run_factory=fresh_run,
@@ -4446,6 +4489,10 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         # Strategy input, account, clock and BBO were each re-observed at the final
         # boundary; none is a relabelled copy of the long-startup observation.
         final_at = clock().value
+        assert startup_session.runtime.allocation_projection().balance(
+            "USDT", Account.AVAILABLE
+        ) == Decimal("150")
+        assert startup_session.runtime.testnet_budget_snapshot().managed_capital_quote_equivalent.decimal == Decimal("155")
         assert startup_session.latest_closed_klines[-1].received_time.value >= (
             app_start.value + timedelta(seconds=16)
         )
@@ -5021,6 +5068,264 @@ def test_stop_during_placement_dispatch_cancels_the_late_acknowledgement(
     assert runtime.dispatched_command_ids == [placement_command_id, cancel_command_id]
     assert runtime.cancel_pending is True
     assert runtime.cancel_dispatched is True
+
+
+def test_recorded_strategy_fill_follow_on_dispatch_and_application_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Join authenticated fill accounting, paired dispatch, and operator STOP."""
+    from gridlab.accounting.allocation import Account
+    from gridlab.runtime.contracts import CommandIntentKind
+    from gridlab.runtime.testnet import managed_client_order_id
+    from gridlab.runtime.testnet_application import (
+        TestnetApplicationConfig,
+        TestnetApplicationControl,
+        TestnetApplicationStartupSession,
+        TestnetMode,
+    )
+    from test_ticket164_testnet_runtime import (
+        _fresh_safety,
+        _new_execution,
+        _new_update,
+        _started_testnet_strategy_runtime,
+    )
+
+    runtime, seed, context, _generation, seed_safety, buy, adapter, started_at = (
+        _started_testnet_strategy_runtime(
+            tmp_path,
+            case="application-fill-follow-on-stop",
+            max_new_placement_intents=2,
+        )
+    )
+    import gridlab.runtime.isolated as isolated_runtime
+
+    runtime_wall_clock = [started_at.value + timedelta(milliseconds=100)]
+
+    class _ControlledRuntimeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = runtime_wall_clock[0]
+            return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+    monkeypatch.setattr(isolated_runtime, "datetime", _ControlledRuntimeDateTime)
+    assert buy.side == "BUY"
+    assert buy.quantity is not None and buy.price is not None
+    binding = runtime.testnet_order_binding(managed_client_order_id(buy))
+    assert binding.venue_order_id is not None
+
+    step = seed.venue_rules.step_size
+    assert step.decimal < buy.quantity.decimal
+    first_base = ExactDecimal.parse(
+        format(step.decimal, "f"), kind="native_asset_quantity"
+    )
+    first_quote = ExactDecimal.parse(
+        format(first_base.decimal * buy.price.decimal, "f"),
+        kind="native_asset_quantity",
+    )
+    total_base = ExactDecimal.parse(
+        format(buy.quantity.decimal, "f"), kind="native_asset_quantity"
+    )
+    total_quote = ExactDecimal.parse(
+        format(buy.quantity.decimal * buy.price.decimal, "f"),
+        kind="native_asset_quantity",
+    )
+
+    def admit_fill(
+        *, trade_id: int, base: ExactDecimal, quote: ExactDecimal, status: str,
+        cumulative_base: ExactDecimal, cumulative_quote: ExactDecimal,
+        event_at: DomainTime,
+    ) -> None:
+        update = _new_update(
+            seed=seed,
+            generation_id=context.generation_id,
+            account_scope_id=context.account_scope_id,
+            client_order_id=managed_client_order_id(buy),
+            venue_order_id=binding.venue_order_id,
+            original=total_base,
+            status=status,
+            cumulative_base=cumulative_base,
+            cumulative_quote=cumulative_quote,
+            event_time=event_at,
+            source_key=f"application-fill:{trade_id}:status",
+        )
+        execution = _new_execution(
+            seed=seed,
+            generation_id=context.generation_id,
+            account_scope_id=context.account_scope_id,
+            client_order_id=managed_client_order_id(buy),
+            venue_order_id=binding.venue_order_id,
+            trade_id=trade_id,
+            side="BUY",
+            base_quantity=base,
+            quote_quantity=quote,
+            price=buy.price,
+            commission_quantity=ExactDecimal.parse("0", kind="native_asset_quantity"),
+            commission_asset=None,
+            event_time=event_at,
+            channel="user-data-stream",
+        )
+        receipt = runtime.admit_testnet_observation(
+            order_update=update,
+            execution=execution,
+            admitted_at=execution.received_time,
+        )
+        assert receipt.admitted
+        while runtime.process_next(
+            committed_at=DomainTime(execution.received_time.value + timedelta(milliseconds=1))
+        ) is not None:
+            pass
+
+    first_at = DomainTime(started_at.value + timedelta(milliseconds=20))
+    admit_fill(
+        trade_id=16401,
+        base=first_base,
+        quote=first_quote,
+        status="PARTIALLY_FILLED",
+        cumulative_base=first_base,
+        cumulative_quote=first_quote,
+        event_at=first_at,
+    )
+    assert len(runtime.allocation_projection().fills) == 1
+    assert runtime.allocation_projection().fills[0].base_quantity == first_base.decimal
+
+    remainder_base = ExactDecimal.parse(
+        format(total_base.decimal - first_base.decimal, "f"),
+        kind="native_asset_quantity",
+    )
+    remainder_quote = ExactDecimal.parse(
+        format(total_quote.decimal - first_quote.decimal, "f"),
+        kind="native_asset_quantity",
+    )
+    final_at = DomainTime(first_at.value + timedelta(milliseconds=20))
+    admit_fill(
+        trade_id=16402,
+        base=remainder_base,
+        quote=remainder_quote,
+        status="FILLED",
+        cumulative_base=total_base,
+        cumulative_quote=total_quote,
+        event_at=final_at,
+    )
+    projection = runtime.allocation_projection()
+    assert len(projection.fills) == 2
+    assert sum((fill.base_quantity for fill in projection.fills), Decimal("0")) == total_base.decimal
+    assert sum((fill.quote_quantity for fill in projection.fills), Decimal("0")) == total_quote.decimal
+
+    # Reconcile the current account projection before resolving the durable fill
+    # consequence; this is the same evidence boundary used by the app workflow.
+    balances = {}
+    for asset in (context.base_asset, context.quote_asset):
+        free = sum(
+            item.quantity for item in projection.balances
+            if item.native_asset == asset
+            and item.account in {Account.AVAILABLE, Account.INVENTORY, Account.RETAINED}
+        )
+        locked = sum(
+            item.quantity for item in projection.balances
+            if item.native_asset == asset and item.account is Account.RESERVED
+        )
+        balances[asset] = (free, locked)
+    from gridlab.runtime.contracts import TestnetAccountState, TestnetAssetBalance
+
+    account_at = DomainTime(final_at.value + timedelta(milliseconds=50))
+    account = TestnetAccountState(
+        schema_version="testnet-account-state/v1",
+        environment="testnet",
+        account_scope_id=context.account_scope_id,
+        generation_id=context.generation_id,
+        observation_kind="account_snapshot",
+        balances=tuple(
+            TestnetAssetBalance(
+                asset,
+                ExactDecimal.parse(format(free, "f"), kind="native_asset_quantity"),
+                ExactDecimal.parse(format(locked, "f"), kind="native_asset_quantity"),
+            )
+            for asset, (free, locked) in balances.items()
+        ) + (TestnetAssetBalance("BNB", ExactDecimal.parse("10", kind="native_asset_quantity"), ExactDecimal.parse("0", kind="native_asset_quantity")),),
+        exchange_update_time=DomainTime(account_at.value - timedelta(milliseconds=1)),
+        received_time=account_at,
+        source_channel="account-rest",
+        source_event_identity="application-fill:account-reconciled",
+        source_payload_sha256=content_identity("application-fill-account", 1),
+    )
+    runtime.admit_testnet_observation(account_state=account, admitted_at=account_at)
+    while runtime.process_next(committed_at=DomainTime(account_at.value + timedelta(milliseconds=1))) is not None:
+        pass
+    safety = _fresh_safety(
+        seed_safety,
+        DomainTime(account_at.value + timedelta(milliseconds=2)),
+        venue_evidence_id=seed.venue_rules.evidence_id,
+    )
+    consequence = runtime.resolve_testnet_fill_consequence(
+        managed_order_id=buy.managed_order_id,
+        safety_evaluation=safety,
+        committed_at=safety.decision_time,
+    )
+    assert consequence.disposition.value == "ADMITTED"
+    paired = consequence.intent
+    assert paired is not None and paired.exact_order_intent is not None
+    assert paired.exact_order_intent.role == "paired_sell"
+    runtime.process_next(committed_at=DomainTime(safety.decision_time.value + timedelta(milliseconds=1)))
+
+    # Use the application outbox dispatcher for the follow-on placement. REST
+    # reads are stubbed at this seam; runtime intent, ack, and binding remain real.
+    config = TestnetApplicationConfig(
+        mode=TestnetMode.STRATEGY,
+        database_path=tmp_path / "application-fill-follow-on-stop.db",
+    )
+    session = TestnetApplicationStartupSession(
+        runtime=runtime,
+        config=config,
+        credential=object(),
+        rest_api=object(),
+        market_pump=object(),
+        private_client=object(),
+        private_connection=object(),
+        market_ingress=SimpleNamespace(generation=None),
+        active_market_generation=None,
+        latest_closed_klines=(),
+        venue_rules=seed.venue_rules,
+    )
+    monkeypatch.setattr(
+        testnet_application,
+        "_refresh_testnet_active_account_overlap",
+        lambda *_args, **_kwargs: None,
+    )
+    dispatch_at = DomainTime(safety.decision_time.value + timedelta(milliseconds=5))
+    runtime_wall_clock[0] = dispatch_at.value
+    dispatched = testnet_application._dispatch_testnet_outbox_until_idle(
+        session,
+        adapter,
+        clock=lambda: dispatch_at,
+        max_commands=8,
+    )
+    assert dispatched >= 1
+    paired_binding = runtime.testnet_order_binding(managed_client_order_id(paired))
+    assert paired_binding.venue_order_id is not None
+    assert runtime.testnet_budget_snapshot().placement_intents == 2
+
+    monkeypatch.setattr(
+        testnet_application,
+        "testnet_application_evidence_report",
+        lambda _config, _runtime, *, lifecycle_action, **_kwargs: {
+            "lifecycle_action": lifecycle_action
+        },
+    )
+    stop_report = TestnetApplicationControl(config=config, clock=lambda: dispatch_at).invoke(
+        runtime,
+        action="stop",
+        operator_id="recorded-application-lifecycle",
+        confirmed=True,
+    )
+    assert stop_report["lifecycle_action"] == "stop"
+    assert runtime.projection().dispatch_interlock_active is True
+    assert runtime.testnet_budget_snapshot().stop_reason is not None
+    assert any(
+        state.intent.command_kind is CommandIntentKind.CANCEL_MANAGED_ORDER
+        and state.intent.managed_order_id == paired.managed_order_id
+        for state in runtime.command_states()
+    )
 
 
 def test_testnet_active_session_refuses_old_generation_bbo_after_close(

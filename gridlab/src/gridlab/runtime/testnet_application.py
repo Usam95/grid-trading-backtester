@@ -18,7 +18,6 @@ from typing import Callable, Mapping, Protocol, Sequence
 import uuid
 
 from gridlab.canonical.events import DomainTime
-from gridlab.runtime.clock_ports import ClockCalibration, PlacementClock
 from gridlab.runtime.binance_public import (
     BinanceHttpResponse,
     BinancePublicKlineRestTransport,
@@ -28,6 +27,8 @@ from gridlab.runtime.binance_public import (
     UrllibBinancePublicKlineRestTransport,
     parse_binance_public_klines_rest_page,
 )
+from gridlab.runtime.clock_ports import ClockCalibration, PlacementClock
+from gridlab.runtime.contracts import MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE
 
 
 TESTNET_CAPITAL_ACCOUNTING_DEFINITION = (
@@ -42,7 +43,7 @@ _MAX_READINESS_SECONDS = 300
 _MAX_ACTIVE_SECONDS = 300
 _MAX_SMOKE_CUMULATIVE_NOTIONAL_USDT = Decimal("50")
 _MAX_SMOKE_MANAGED_CAPITAL_USDT = Decimal("55")
-_MAX_STRATEGY_MANAGED_CAPITAL_USDT = Decimal("100")
+_DEFAULT_STRATEGY_MANAGED_CAPITAL_USDT = Decimal("100")
 _MIN_FEE_HEADROOM_USDT = Decimal("5")
 _DEFAULT_GRID_PRINCIPAL_USDT = Decimal("10")
 _MAX_MARKETABLE_DEVIATION_BPS = 50
@@ -393,12 +394,12 @@ class TestnetApplicationConfig:
                 "max_open_managed_orders": 4,
                 "max_new_placement_intents": 8,
                 "max_cumulative_submitted_notional_usdt": None,
-                "max_managed_capital_usdt": _MAX_STRATEGY_MANAGED_CAPITAL_USDT,
+                "max_managed_capital_usdt": _DEFAULT_STRATEGY_MANAGED_CAPITAL_USDT,
             }
             ceilings = {
                 "max_open_managed_orders": 4,
                 "max_new_placement_intents": 8,
-                "max_managed_capital_usdt": _MAX_STRATEGY_MANAGED_CAPITAL_USDT,
+                "max_managed_capital_usdt": Decimal(MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE),
             }
         for field_name, default in defaults.items():
             if getattr(self, field_name) is None:
@@ -436,8 +437,11 @@ class TestnetApplicationConfig:
             or self.max_managed_capital_usdt < self.fee_headroom_usdt
         ):
             raise ValueError("managed capital must include the configured fee headroom")
-        if self.max_managed_capital_usdt > ceilings["max_managed_capital_usdt"]:
-            raise ValueError("managed capital cannot exceed the mode's fixed maximum")
+        managed_capital_ceiling = ceilings["max_managed_capital_usdt"]
+        if self.max_managed_capital_usdt > managed_capital_ceiling:
+            raise ValueError(
+                f"managed capital cannot exceed the mode's fixed maximum of {managed_capital_ceiling} USDT"
+            )
         if type(self.grid_quote_principal_usdt) is not Decimal or (
             not self.grid_quote_principal_usdt.is_finite()
             or not Decimal(0) < self.grid_quote_principal_usdt <= self.max_order_notional_usdt
@@ -448,13 +452,11 @@ class TestnetApplicationConfig:
             or self.initial_base_allocation < 0
         ):
             raise ValueError("initial base allocation must be a non-negative Decimal")
-        quote_ceiling = (
-            self.max_managed_capital_usdt
-            - self.fee_headroom_usdt
-            - self.grid_quote_principal_usdt
-        )
-        if quote_ceiling <= 0:
+        quote_ceiling = self.max_managed_capital_usdt - self.fee_headroom_usdt
+        if quote_ceiling <= self.grid_quote_principal_usdt:
             raise ValueError("managed capital must cover fee headroom and the configured grid principal")
+        if self.mode is TestnetMode.ORDER_SMOKE:
+            quote_ceiling -= self.grid_quote_principal_usdt
         if self.initial_quote_allocation_usdt is not None and (
             type(self.initial_quote_allocation_usdt) is not Decimal
             or not self.initial_quote_allocation_usdt.is_finite()
@@ -462,7 +464,7 @@ class TestnetApplicationConfig:
             or self.initial_quote_allocation_usdt > quote_ceiling
         ):
             raise ValueError(
-                "initial quote allocation must be positive and fit below managed capital less fee headroom and grid principal"
+                "initial quote allocation must be positive and fit the mode's managed-capital budget"
             )
         cumulative = self.max_cumulative_submitted_notional_usdt
         if cumulative is not None:
@@ -1163,12 +1165,11 @@ def build_testnet_runtime_seed(
     quote_allocation_ceiling = (
         config.max_managed_capital_usdt
         - config.fee_headroom_usdt
-        - config.grid_quote_principal_usdt
         - base_value_quote
         - fee_reserve_quote_equivalent
     )
     if quote_allocation_ceiling <= 0:
-        raise ValueError("Testnet allocation leaves no quote capital after fee and grid headroom")
+        raise ValueError("Testnet allocation leaves no quote capital after inventory and fee headroom")
     quote_allocation = config.initial_quote_allocation_usdt
     if quote_allocation is None:
         raise ValueError(
@@ -5125,13 +5126,104 @@ def start_new_testnet_application(
     best_bid_event = None
     fee_reserve_events: dict[str, BinancePublicMarketEvent] = {}
     klines: tuple[BinancePublicMarketEvent, ...] = ()
-    if config.mode is TestnetMode.STRATEGY:
-        market_pump = (
-            public_record_pump_factory(config)
-            if public_record_pump_factory is not None
-            else _TestnetMarketRecordPump(config, wall_clock=wall_clock)
+
+    private_client = (
+        private_stream_client_factory(credential)
+        if private_stream_client_factory is not None
+        else BinanceSpotTestnetUserDataStreamClient(
+            WebsocketsTestnetUserStreamTransport(),
+            credential,
+            clock=wall_clock,
+            timestamp_clock=wall_clock,
         )
-        try:
+    )
+    private_connection = None
+    try:
+        if config.mode is TestnetMode.ORDER_SMOKE:
+            private_connection = private_client.connect()
+            private_subscribed_at = wall_clock()
+        initial_open_orders = rest_api.open_orders(symbol=config.symbol)
+        initial_account = rest_api.account()
+        if (
+            initial_open_orders.status_code != 200
+            or initial_open_orders.method != "GET"
+            or initial_open_orders.path != "/api/v3/openOrders"
+            or type(initial_open_orders.body) is not list
+            or initial_open_orders.body
+        ):
+            raise RuntimeError("new Testnet run requires an authenticated empty symbol open-order set")
+        if (
+            initial_account.status_code != 200
+            or initial_account.method != "GET"
+            or initial_account.path != "/api/v3/account"
+            or not isinstance(initial_account.body, MappingType)
+        ):
+            raise RuntimeError("new Testnet run requires a complete authenticated account snapshot")
+        origin_marker = testnet_account_marker_from_rest_snapshot(
+            initial_account.body,
+            (),
+        )
+        account_ledger = TestnetGenerationLedger(credential)
+        account_generation = account_ledger.establish(
+            origin_marker,
+            at=initial_account.received_at,
+        )
+        identity = config.runtime_identity(
+            account_generation_id=account_generation.generation_id
+        )
+        def collect_origin_overlap():
+            overlap = collect_rest_overlap_evidence(
+                rest_api,
+                symbol=config.symbol,
+                last_observed_trade_id=None,
+                account_scope_id=identity.account_scope_id,
+                generation_id=identity.generation_id,
+            )
+            observed_marker = testnet_account_marker_from_rest_snapshot(
+                overlap.account_evidence.body,
+                overlap.open_orders,
+            )
+            if observed_marker != origin_marker or not overlap.trade_history_complete:
+                raise RuntimeError(
+                    "authenticated Testnet account/open-order/trade evidence changed or is incomplete during startup"
+                )
+            return overlap
+
+        rest_overlap = collect_origin_overlap()
+        if monotonic_clock() > deadline:
+            raise TimeoutError("Testnet readiness deadline expired before seed construction")
+        if config.mode is TestnetMode.ORDER_SMOKE:
+            clock_request_started_at = wall_clock()
+            clock_response = rest_api.server_time()
+            clock_evidence = _observed_testnet_clock_evidence(
+                discovery=SimpleNamespace(server_time_response=clock_response),
+                request_started_at=clock_request_started_at,
+                clock_discipline=clock_discipline,
+            )
+            quote_evidence = _testnet_diagnostic_quote_from_rest(
+                rest_api,
+                symbol=config.symbol,
+                clock=wall_clock,
+            )
+            decision_time = wall_clock()
+            built = build_testnet_diagnostic_runtime_seed(
+                config=config,
+                account_generation=account_generation,
+                account_origin_marker=origin_marker,
+                venue_discovery=discovery,
+                rest_evidence=rest_overlap,
+                quote_evidence=quote_evidence,
+                clock_evidence=clock_evidence,
+                decision_time=decision_time,
+            )
+        else:
+            # Prepare authenticated overlap before opening the bounded market
+            # queue. The final readiness pass still re-observes account state.
+            market_pump = (
+                public_record_pump_factory(config)
+                if public_record_pump_factory is not None
+                else _TestnetMarketRecordPump(config, wall_clock=wall_clock)
+            )
             first_record = market_pump.next(
                 timeout_seconds=max(0.0, deadline - monotonic_clock())
             )
@@ -5180,121 +5272,40 @@ def start_new_testnet_application(
                             best_bid_event = record
                         else:
                             fee_reserve_events[record.symbol] = record
-        except Exception as startup_error:
-            _close_testnet_startup_resources_preserving_error(startup_error, market_pump)
-            raise
-
-    try:
-        private_client = (
-            private_stream_client_factory(credential)
-            if private_stream_client_factory is not None
-            else BinanceSpotTestnetUserDataStreamClient(
-                WebsocketsTestnetUserStreamTransport(),
-                credential,
-                clock=wall_clock,
-                timestamp_clock=wall_clock,
-            )
-        )
-        private_connection = private_client.connect()
-    except Exception as startup_error:
-        _close_testnet_startup_resources_preserving_error(startup_error, market_pump)
-        raise
-    private_subscribed_at = wall_clock()
-    try:
-        initial_open_orders = rest_api.open_orders(symbol=config.symbol)
-        initial_account = rest_api.account()
-        if (
-            initial_open_orders.status_code != 200
-            or initial_open_orders.method != "GET"
-            or initial_open_orders.path != "/api/v3/openOrders"
-            or type(initial_open_orders.body) is not list
-            or initial_open_orders.body
-        ):
-            raise RuntimeError("new Testnet run requires an authenticated empty symbol open-order set")
-        if (
-            initial_account.status_code != 200
-            or initial_account.method != "GET"
-            or initial_account.path != "/api/v3/account"
-            or not isinstance(initial_account.body, MappingType)
-        ):
-            raise RuntimeError("new Testnet run requires a complete authenticated account snapshot")
-        origin_marker = testnet_account_marker_from_rest_snapshot(
-            initial_account.body,
-            (),
-        )
-        account_ledger = TestnetGenerationLedger(credential)
-        account_generation = account_ledger.establish(
-            origin_marker,
-            at=initial_account.received_at,
-        )
-        identity = config.runtime_identity(
-            account_generation_id=account_generation.generation_id
-        )
-        rest_overlap = collect_rest_overlap_evidence(
-            rest_api,
-            symbol=config.symbol,
-            last_observed_trade_id=None,
-            account_scope_id=identity.account_scope_id,
-            generation_id=identity.generation_id,
-        )
-        observed_marker = testnet_account_marker_from_rest_snapshot(
-            rest_overlap.account_evidence.body,
-            rest_overlap.open_orders,
-        )
-        if observed_marker != origin_marker or not rest_overlap.trade_history_complete:
-            raise RuntimeError(
-                "authenticated Testnet account/open-order/trade evidence changed or is incomplete during startup"
-            )
-        if monotonic_clock() > deadline:
-            raise TimeoutError("Testnet readiness deadline expired before seed construction")
-        if config.mode is TestnetMode.ORDER_SMOKE:
-            clock_request_started_at = wall_clock()
-            clock_response = rest_api.server_time()
-            clock_evidence = _observed_testnet_clock_evidence(
-                discovery=SimpleNamespace(server_time_response=clock_response),
-                request_started_at=clock_request_started_at,
-                clock_discipline=clock_discipline,
-            )
-            quote_evidence = _testnet_diagnostic_quote_from_rest(
-                rest_api,
-                symbol=config.symbol,
-                clock=wall_clock,
-            )
-            decision_time = wall_clock()
-            built = build_testnet_diagnostic_runtime_seed(
+            klines = _reobserve_testnet_kline_window(
                 config=config,
-                account_generation=account_generation,
-                account_origin_marker=origin_marker,
-                venue_discovery=discovery,
-                rest_evidence=rest_overlap,
-                quote_evidence=quote_evidence,
-                clock_evidence=clock_evidence,
-                decision_time=decision_time,
+                rest_api=rest_api,
+                generation_identity=generation.source_identity,
+                previous=klines,
+                clock=wall_clock,
             )
-        else:
-            if market_pump is not None:
-                best_bid_event, fee_reserve_events = _refresh_testnet_startup_bbo_before_decision(
-                    config=config,
-                    market_pump=market_pump,
-                    generation=generation,
-                    best_bid_event=best_bid_event,
-                    fee_reserve_events=fee_reserve_events,
-                    wall_clock=wall_clock,
-                    monotonic_clock=monotonic_clock,
-                    deadline=deadline,
-                )
-            if config.mode is TestnetMode.STRATEGY:
-                # Bootstrap preparation may exceed the strategy-input limit. Re-observe
-                # the Kline window now, so the seed is built on the freshest
-                # completed bar and its receipt time is genuine.
-                klines = _reobserve_testnet_kline_window(
-                    config=config,
-                    rest_api=rest_api,
-                    generation_identity=generation.source_identity,
-                    previous=klines,
-                    clock=wall_clock,
-                )
+            private_connection = private_client.connect()
+            private_subscribed_at = wall_clock()
+            funding_freshness = timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)
+            account_age = wall_clock().value - rest_overlap.account_state.received_time.value
+            if account_age >= funding_freshness - timedelta(milliseconds=500):
+                rest_overlap = collect_origin_overlap()
+            best_bid_event, fee_reserve_events = _refresh_testnet_startup_bbo_before_decision(
+                config=config,
+                market_pump=market_pump,
+                generation=generation,
+                best_bid_event=best_bid_event,
+                fee_reserve_events=fee_reserve_events,
+                wall_clock=wall_clock,
+                monotonic_clock=monotonic_clock,
+                deadline=deadline,
+            )
             decision_time = wall_clock()
+            account_age = decision_time.value - rest_overlap.account_state.received_time.value
+            if not timedelta(0) <= account_age <= funding_freshness:
+                raise TestnetFinalReadinessExpired(
+                    "Testnet account snapshot is not current at allocation funding",
+                    stage="initial_allocation_funding",
+                    required_evidence="ACCOUNT_SNAPSHOT",
+                    measured_age=account_age,
+                    limit=funding_freshness,
+                    observation_identity=rest_overlap.account_state.state_identity,
+                ).refusal()
             readiness = TestnetStartupReadinessEvidence(
                 clock_evidence=clock_evidence,
                 private_stream_subscribed_at=private_subscribed_at,

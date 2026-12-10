@@ -57,7 +57,7 @@ explicitly configured with `GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION`.
 | Mode | Readiness deadline | Active duration | Effective open orders | New placement intents | Per-order quote notional | Additional bound |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Order smoke | 300 s | Up to 300 s after explicit smoke START | 1 | 2 | 25 USDT | 50 USDT cumulative submitted notional; 55 USDT managed capital including 5 USDT fee headroom. |
-| Strategy | 300 s | 300 s after confirmed START | 4 | 8 | 25 USDT | 100 USDT managed capital including 5 USDT fee headroom. |
+| Strategy | 300 s | 300 s after confirmed START | 4 | 8 | 25 USDT | Up to 160 USDT managed capital including 5 USDT fee headroom. The default is 100 USDT. |
 
 Counters and limits are bound to the durable Testnet run and remain in force
 after restart. A restart does not reset submitted-notional, placement-intent,
@@ -140,6 +140,12 @@ accounting.
 
 ### Strategy path
 
+First-run strategy startup prepares authenticated account, open-order, and
+trade overlap before opening the public stream. This keeps initial account
+preparation out of the public record handoff. Startup subscribes to the
+private stream after the initial market observations and refreshes the
+authenticated overlap again at final readiness.
+
 Strategy startup obtains 1m Klines and current venue time from Spot Testnet. It requests
 one extra candle so the still-forming current candle can be excluded, retains
 120 closed bars for warmup, and requires a continuous sequence. The stream then
@@ -158,6 +164,13 @@ times: safety binds the exact reconciled account snapshot and the active
 generation's bid, ask and observed time. If either observation expires or a
 current mark does not arrive before the account snapshot expires, startup fails
 closed; it does not relax either freshness limit.
+
+For the bounded ETHUSDT setup, configure 15 USDT principal per rung, an
+explicit 150 USDT quote allocation, 5 USDT fee headroom, a 160 USDT
+managed-capital limit, and zero initial ETH. The configured principal is
+funded from the quote allocation. Startup checks the actual free quote
+balance, values allocated inventory and third-asset reserves, and checks
+canonical order commitments and fees before creating the preview.
 
 Public market records pass through a bounded startup handoff sized to the
 connector's existing `max_buffered_frames` bound. This lets the public reader

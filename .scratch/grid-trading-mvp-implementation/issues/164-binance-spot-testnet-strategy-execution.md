@@ -23,7 +23,7 @@ Binance Spot **Testnet only**, isolated credentials/account/run/database, curren
 
 Order-lifecycle smoke: at most one open bot-owned order; at most two new intents; at most 25 USDT per intent and 50 USDT cumulative submitted notional; reserve fee headroom within the allocation; derive quantity from current venue filters. First order is passive limit and may fill. Optional second marketable limit is allowed only after the first is fully reconciled and is bounded to at most 0.5% beyond the relevant current Testnet best quote. Never repeat orders to force a fill.
 
-Strategy run: 300 seconds active after confirmed START, separate startup/readiness deadline default 300 seconds, at most four open managed orders and eight new placement intents across restart, at most 25 USDT per order, and at most 100 USDT total strategy-managed capital/exposure with its accounting definition recorded. Persist limits/counters across restart, honor stricter risk policy, and do not raise limits or weaken admission to force a result.
+Strategy run: 300 seconds active after confirmed START, separate startup/readiness deadline default 300 seconds, at most four open managed orders and eight new placement intents across restart, and at most 25 USDT per order. The 2026-12-10 continuation authorizes a Testnet-only ceiling of 160 USDT total strategy-managed capital for a fresh ETHUSDT run with explicit 150 USDT quote allocation, 15 USDT principal per rung, 5 USDT fee headroom, and zero initial ETH. The default ceiling remains 100 USDT. Persist limits and counters across restart and honor stricter risk and admission policies.
 
 Credentials remain local and are never printed or requested in chat. The prompt authorizes the bounded Testnet validations when credentials and permissions are available. Production trading is not authorized.
 
@@ -205,3 +205,9 @@ Root cause: seed-time strategy-input evaluation on ~16 s-old Kline evidence. Fix
 
 ### Note 2026-12-10 — attempt 12
 One authorized attempt: preview refused at startup (STALE_MARKET_EVENT, kline_1m queue age 4453 ms > 2000 ms). No START/order. M3 remains BLOCKED; see report section AI.
+
+## Answer — 150/160 USDT continuation — 2026-12-10
+
+**M3 BLOCKED.** The first-run preflight now prepares authenticated overlap before opening the public stream. A slow startup can age the account snapshot past the funding limit, so startup reacquires and validates it before creating the allocation. The ETHUSDT strategy accepts the explicit 150 USDT quote allocation and 160 USDT managed-capital limit. The final application suite passed 74 tests, including the reproduced 7.750 s funding race and a recorded partial-fill, paired rung sell dispatch, and application STOP case. Application restart and full final cancellation reconciliation still need a single joined recorded lifecycle.
+
+Two bounded read-only previews exercised the new configuration. The first reached canonical seed construction and blocked at stale funding evidence. The reproduced defect was corrected before the second preview, which refused with `FROZEN` and `clock_observation_unhealthy`. The later public clock-only observation passed independently. Neither preview produced a digest or sent an order. M2 remains PASS. See [the consolidated execution report](../../../analysis-reports/testnet/ticket-164-execution-report.md#al-external-previews-and-m3-disposition--2026-12-10).
