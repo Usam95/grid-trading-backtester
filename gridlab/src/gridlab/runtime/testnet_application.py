@@ -1291,7 +1291,18 @@ def build_testnet_runtime_seed(
             for item in freshness_by_class.values()
         )
     ):
-        raise ValueError("current Testnet safety evaluation is incomplete or does not permit placement")
+        raise ValueError(
+            "current Testnet safety evaluation is incomplete or does not permit placement: "
+            f"posture={safety_evaluation.posture.value}; "
+            f"placement_allowed={safety_evaluation.placement_allowed}; "
+            f"reason_codes={','.join(safety_evaluation.reason_codes) or 'none'}; "
+            "evidence="
+            + ",".join(
+                f"{key}:{item.condition.value}:"
+                f"age_s={(decision_time.value - item.observed_at.value).total_seconds() if item.observed_at else 'none'}"
+                for key, item in sorted(freshness_by_class.items())
+            )
+        )
 
     limits = config.runtime_limits()
     if type(limits) is not TestnetRunLimitsV1:
@@ -4932,6 +4943,17 @@ def start_new_testnet_application(
                 decision_time=decision_time,
             )
         else:
+            if market_pump is not None:
+                best_bid_event, fee_reserve_events = _refresh_testnet_startup_bbo_before_decision(
+                    config=config,
+                    market_pump=market_pump,
+                    generation=generation,
+                    best_bid_event=best_bid_event,
+                    fee_reserve_events=fee_reserve_events,
+                    wall_clock=wall_clock,
+                    monotonic_clock=monotonic_clock,
+                    deadline=deadline,
+                )
             decision_time = wall_clock()
             readiness = TestnetStartupReadinessEvidence(
                 clock_evidence=clock_evidence,
@@ -5022,6 +5044,71 @@ def start_new_testnet_application(
             market_pump,
         )
         raise
+
+
+def _refresh_testnet_startup_bbo_before_decision(
+    *,
+    config: TestnetApplicationConfig,
+    market_pump: object,
+    generation: object,
+    best_bid_event: BinancePublicMarketEvent,
+    fee_reserve_events: dict[str, BinancePublicMarketEvent],
+    wall_clock: Callable[[], DomainTime],
+    monotonic_clock: Callable[[], float],
+    deadline: float,
+) -> tuple[BinancePublicMarketEvent, dict[str, BinancePublicMarketEvent]]:
+    """Replace startup BBO marks that aged during REST reconciliation.
+
+    The 5 s valuation freshness limit is not relaxed: newer same-generation
+    marks are taken from the live pump, and startup fails if none arrive.
+    """
+    from gridlab.runtime.binance_public import (
+        BinanceConnectorIncident,
+        BinanceGenerationClosed,
+        BinanceGenerationStarted,
+        BinancePublicMarketEvent,
+    )
+
+    margin = timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS - 0.5)
+    marks = dict(fee_reserve_events)
+    marks[config.symbol] = best_bid_event
+
+    def is_fresh(event: BinancePublicMarketEvent) -> bool:
+        return timedelta(0) <= wall_clock().value - event.received_time.value <= margin
+
+    while not all(
+        symbol in marks and is_fresh(marks[symbol]) for symbol in config.required_bbo_symbols
+    ):
+        remaining = deadline - monotonic_clock()
+        if remaining <= 0:
+            raise TimeoutError("Testnet readiness deadline expired while refreshing BBO marks")
+        record = market_pump.next(timeout_seconds=remaining)
+        if isinstance(record, (BinanceGenerationStarted, BinanceGenerationClosed)):
+            raise RuntimeError("Testnet market generation changed before the startup decision")
+        if isinstance(record, BinanceConnectorIncident):
+            if record.fatal:
+                raise TestnetMarketStartupIncident(
+                    kind=str(getattr(record.incident, "kind", "UNKNOWN_MARKET_INCIDENT")),
+                    application_phase="startup_bbo_refresh",
+                    rendered=_testnet_market_incident_detail(
+                        record.incident, application_phase="startup_bbo_refresh"
+                    ),
+                    incident=record.incident,
+                )
+            continue
+        if (
+            isinstance(record, BinancePublicMarketEvent)
+            and record.kind.value == "BBO"
+            and record.generation_identity == generation.source_identity
+            and record.symbol in config.required_bbo_symbols
+            and record.book_ticker is not None
+            and is_fresh(record)
+        ):
+            marks[record.symbol] = record
+    return (
+        marks[config.symbol],
+        {symbol: event for symbol, event in marks.items() if symbol != config.symbol},
+    )
 
 
 def reopen_testnet_application(

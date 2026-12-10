@@ -750,6 +750,58 @@ def test_testnet_startup_skips_stale_queued_bbo_and_uses_next_current_bbo() -> N
     assert session.current_best_bid_event is current_bbo
 
 
+def test_testnet_startup_replaces_bbo_that_aged_during_reconciliation() -> None:
+    config = TestnetApplicationConfig(database_path=Path("testnet.sqlite3"))
+    market_config = config.market_data_config()
+    generation_identity = content_identity(
+        "testnet-market-generation/v1", {"test": "bbo-aged-before-decision"}
+    )
+
+    def _bbo(update_id: int, received_at: DomainTime):
+        return normalize_binance_public_message(
+            json.dumps(
+                {
+                    "stream": "btcusdt@bookTicker",
+                    "data": {"u": update_id, "s": "BTCUSDT", "b": "100.49",
+                             "B": "0.5", "a": "100.50", "A": "0.5"},
+                },
+                separators=(",", ":"),
+            ),
+            config=market_config,
+            received_time=received_at,
+            generation_identity=generation_identity,
+        )
+
+    aged = _bbo(98, DomainTime(_NOW.value - timedelta(seconds=8)))
+    current = _bbo(99, DomainTime(_NOW.value - timedelta(milliseconds=100)))
+
+    class _Pump:
+        def __init__(self, records: list[object]) -> None:
+            self.records = records
+
+        def next(self, *, timeout_seconds: float) -> object:
+            if not self.records:
+                raise TimeoutError("no BBO")
+            return self.records.pop(0)
+
+    def refresh(pump: _Pump):
+        return testnet_application._refresh_testnet_startup_bbo_before_decision(
+            config=config,
+            market_pump=pump,
+            generation=SimpleNamespace(source_identity=generation_identity),
+            best_bid_event=aged,
+            fee_reserve_events={},
+            wall_clock=lambda: _NOW,
+            monotonic_clock=lambda: 0.0,
+            deadline=10.0,
+        )
+
+    best, reserves = refresh(_Pump([aged, current]))
+    assert best is current and reserves == {}
+    with pytest.raises(TimeoutError):
+        refresh(_Pump([]))
+
+
 def test_testnet_startup_market_refresh_preserves_redacted_queue_diagnostics() -> None:
     from gridlab.runtime.market_data import MarketIncident
     from gridlab.runtime.binance_public import BinanceConnectorIncident
