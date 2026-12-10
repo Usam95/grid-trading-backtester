@@ -183,6 +183,7 @@ def _connector(
     max_reconnects: int = 0,
     sleeper=lambda _seconds: None,
     tracker: _BufferedDepthTracker | None = None,
+    depth_bridge_timeout_seconds: float = 0.5,
 ) -> tuple[
     BinancePublicMarketDataConnector,
     _RecordedDepthRestTransport,
@@ -195,7 +196,7 @@ def _connector(
         max_event_age_seconds=2.0,
         connection_timeout_seconds=1.0,
         receive_poll_seconds=0.005,
-        depth_bridge_timeout_seconds=0.5,
+        depth_bridge_timeout_seconds=depth_bridge_timeout_seconds,
         close_timeout_seconds=0.5,
         max_reconnects=max_reconnects,
         market_data_environment=BinancePublicMarketDataEnvironment.TESTNET,
@@ -389,6 +390,59 @@ def test_stale_exchange_timestamp_is_rejected_without_queue_delay() -> None:
     assert closed.metrics.maximum_queue_age_milliseconds == 0
     assert any(record.incident.kind == "STALE_EXCHANGE_TIME" for record in incidents)
     assert not any(record.incident.kind == "STALE_MARKET_EVENT" for record in incidents)
+
+
+def test_testnet_application_profile_waits_for_the_first_depth_event_of_a_quiet_book() -> None:
+    from gridlab.runtime.testnet_application import TestnetApplicationConfig
+
+    # Preview 5: the Testnet depth stream is event-driven and can stay silent
+    # for longer than the 5 s Paper default; the bridge itself is unchanged.
+    assert TestnetApplicationConfig().market_data_config().depth_bridge_timeout_seconds == 30.0
+
+
+class _QuietBookSession:
+    """Quiet book: one-second polls with no depth event until the Nth poll."""
+
+    def __init__(self, *, depth_after_polls: int, monotonic: _ControlledMonotonic) -> None:
+        self._polls = 0
+        self._depth_after_polls = depth_after_polls
+        self._monotonic = monotonic
+        self._depth_sent = False
+
+    def recv(self, _timeout: float) -> str | None:
+        time.sleep(0.002)
+        self._monotonic.advance(1.0)
+        self._polls += 1
+        if self._polls >= self._depth_after_polls and not self._depth_sent:
+            self._depth_sent = True
+            return _depth_message()
+        return _bbo_message(1000 + self._polls)
+
+    def close(self) -> None:
+        return None
+
+
+def test_quiet_book_bridges_when_first_depth_event_arrives_inside_extended_deadline() -> None:
+    monotonic = _ControlledMonotonic()
+    connector, rest, _websocket = _connector(
+        sessions=(_QuietBookSession(depth_after_polls=12, monotonic=monotonic),),
+        monotonic=monotonic,
+        depth_bridge_timeout_seconds=30.0,
+    )
+    try:
+        records = []
+        for record in connector.records(max_reconnects=0):
+            records.append(record)
+            if any(isinstance(item, BinanceDepthSnapshotRecord) for item in records) and len(records) > 12:
+                break
+    finally:
+        _restore_frame_buffer(connector)
+
+    assert rest.requests == 1
+    assert not any(
+        isinstance(item, BinanceConnectorIncident) and item.fatal for item in records
+    )
+    assert any(isinstance(item, BinanceDepthSnapshotRecord) for item in records)
 
 
 def test_depth_bridge_timeout_records_bounded_frame_and_range_diagnostics() -> None:

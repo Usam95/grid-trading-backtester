@@ -491,6 +491,9 @@ class TestnetApplicationConfig:
             aggregate_trade_stream_enabled=False,
             raw_trade_stream_enabled=False,
             kline_1m_enabled=self.mode is TestnetMode.STRATEGY,
+            # The Testnet depth stream is event-driven; a quiet book can take
+            # longer than the Paper 5 s default to emit the bridging update.
+            depth_bridge_timeout_seconds=30.0,
             max_kline_response_bytes=self.max_kline_response_bytes,
             market_data_environment=BinancePublicMarketDataEnvironment.TESTNET,
         )
