@@ -620,6 +620,44 @@ class TestnetSeedBuildResult:
     economic_diagnostic: object | None = None
 
 
+class TestnetMarketStartupIncident(RuntimeError):
+    """A fatal public-market incident ended startup; carries only redacted bounded detail."""
+
+    def __init__(self, *, kind: str, application_phase: str, rendered: str, incident: object) -> None:
+        self.kind = kind
+        self.application_phase = application_phase
+        self.rendered = rendered
+        self.incident_detail = str(getattr(incident, "detail", ""))
+        self.event_identity = getattr(incident, "event_identity", None)
+        super().__init__("Testnet market connector reported fatal incident " + rendered)
+
+
+def _startup_incident_report(config: "TestnetApplicationConfig", error: TestnetMarketStartupIncident) -> dict[str, object]:
+    fields: dict[str, str] = {}
+    for part in error.incident_detail.split("; "):
+        key, separator, value = part.partition("=")
+        if separator:
+            fields[key] = value
+    frames_at_return = fields.get("reader_frames_observed_at_snapshot_return")
+    return {
+        "schema_version": "ticket-164-m3-startup-incident/v1",
+        "outcome": "PREVIEW BLOCKED",
+        "environment": "testnet",
+        "symbol": config.symbol,
+        "database": str(config.database_path),
+        "startup_phase": error.application_phase,
+        "failed_condition": error.kind,
+        "event_identity": error.event_identity,
+        "connector_detail_fields": fields,
+        "reader_received_frames_during_snapshot": (
+            int(frames_at_return) > 0
+            if frames_at_return is not None and frames_at_return.isdigit()
+            else None
+        ),
+        "order_actions": "none",
+    }
+
+
 class TestnetCanonicalPlanRejected(ValueError):
     """A canonical strategy plan was refused with its non-actionable operands."""
 
@@ -4780,7 +4818,12 @@ def start_new_testnet_application(
                         record.incident,
                         application_phase="first_run_market_readiness",
                     )
-                    raise RuntimeError("Testnet market connector reported fatal incident " + detail)
+                    raise TestnetMarketStartupIncident(
+                        kind=str(getattr(record.incident, "kind", "UNKNOWN_MARKET_INCIDENT")),
+                        application_phase="first_run_market_readiness",
+                        rendered=detail,
+                        incident=record.incident,
+                    )
                 if (
                     isinstance(record, BinancePublicMarketEvent)
                     and record.kind.value == "BBO"
@@ -5576,6 +5619,17 @@ def main(
                     config,
                     **({"clock": clock} if fresh_run_factory is None else {}),
                 )
+            except TestnetMarketStartupIncident as incident_error:
+                payload = _startup_incident_report(config, incident_error)
+                destination = getattr(args, "evidence_file", None)
+                if destination is not None:
+                    destination = destination.expanduser()
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_text(
+                        json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+                    )
+                print(json.dumps(payload, sort_keys=True, indent=2))
+                return 3
             except TestnetCanonicalPlanRejected as rejected:
                 payload = _testnet_economic_rejection_report(config, rejected)
                 destination = getattr(args, "economic_rejection_file", None)

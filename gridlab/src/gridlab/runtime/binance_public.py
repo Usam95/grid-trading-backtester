@@ -6318,6 +6318,11 @@ class BinancePublicMarketDataConnector:
                             stream_name=stream_name,
                             extra=(
                                 f"snapshot_last_update_id={snapshot.last_update_id}; "
+                                f"next_expected_update_id={snapshot.last_update_id + 1}; "
+                                f"frames_buffered_at_snapshot_return={bootstrap_timing.get('frames_at_snapshot_return', 'unavailable')}; "
+                                                                f"reader_frames_observed_at_snapshot_return={bootstrap_timing.get('reader_frames_observed', 'unavailable')}; "
+                                f"max_event_age_ms={int(config.max_event_age_seconds * 1000)}; "
+                                f"deferred_stream_frame_count={len(deferred_frames)}; "
                                 f"frame_first_update_id={first_update_id}; "
                                 f"frame_final_update_id={final_update_id}; "
                                 f"frame_index={index}; "
@@ -6379,10 +6384,22 @@ class BinancePublicMarketDataConnector:
                 for first_update_id, final_update_id in reported_ranges
             )
             omitted_range_count = len(observed_ranges) - len(reported_ranges)
+            now = self._monotonic()
+            ages_ms = [int((now - frame.received_monotonic) * 1000) for frame in depth_frames]
+            bridge_started_at = bootstrap_timing.get("bridge_started_at")
             return (
                 "no valid depth snapshot bridge arrived before the deadline; "
                 f"depth_stream={config.depth_stream_name}; "
                 f"bridge_timeout_ms={int(config.depth_bridge_timeout_seconds * 1000)}; "
+                f"bridge_elapsed_ms={int((now - bridge_started_at) * 1000) if bridge_started_at is not None else 'unavailable'}; "
+                f"snapshot_request_ms={bootstrap_timing.get('snapshot_request_ms', 'unavailable')}; "
+                f"snapshot_attempt={bootstrap_timing.get('attempt', 'unavailable')}; "
+                f"frames_buffered_at_snapshot_return={bootstrap_timing.get('frames_at_snapshot_return', 'unavailable')}; "
+                                f"reader_frames_observed_at_snapshot_return={bootstrap_timing.get('reader_frames_observed', 'unavailable')}; "
+                f"queue_capacity_frames={config.max_buffered_frames}; "
+                f"max_event_age_ms={int(config.max_event_age_seconds * 1000)}; "
+                f"frame_residence_ms_min={min(ages_ms) if ages_ms else 'none'}; "
+                f"frame_residence_ms_max={max(ages_ms) if ages_ms else 'none'}; "
                 f"snapshot_last_update_id={snapshot.last_update_id}; "
                 f"next_expected_update_id={snapshot.last_update_id + 1}; "
                 f"buffered_depth_frame_count={len(depth_frames)}; "
@@ -6459,6 +6476,8 @@ class BinancePublicMarketDataConnector:
                     bootstrap_timing["snapshot_request_ms"] = int(
                         (self._monotonic() - request_started_at) * 1000
                     )
+                    bootstrap_timing["frames_at_snapshot_return"] = len(depth_frames)
+                    bootstrap_timing["reader_frames_observed"] = buffer.stats()[0]
                     snapshot = _parse_depth_snapshot(
                         response,
                         symbol=config.symbol,
@@ -6467,6 +6486,7 @@ class BinancePublicMarketDataConnector:
                         received_time=self._wall_clock(),
                     )
                     bridge_deadline = self._monotonic() + config.depth_bridge_timeout_seconds
+                    bootstrap_timing["bridge_started_at"] = self._monotonic()
                     while True:
                         if cancel_event.is_set():
                             raise _DepthBootstrapError(

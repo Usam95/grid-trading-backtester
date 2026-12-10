@@ -4221,10 +4221,101 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             private_stream_client_factory=lambda _credential: _PrivateClient(),
         )
 
+    # A real connector bridge failure must reach the CLI evidence artifact with
+    # its bounded timing and update-ID detail, for both depth-bridge incidents.
+    from test_ticket164_testnet_public_market import (
+        _ControlledMonotonic,
+        _OpenAfterMessagesWebSocketSession,
+        _RecordedWebSocketSession,
+        _connector,
+        _depth_message,
+        _restore_frame_buffer,
+    )
+
+    def failing_bridge_records(scenario: str) -> list[object]:
+        monotonic = _ControlledMonotonic()
+        if scenario == "stale":
+            connector, _rest, _ws = _connector(
+                sessions=(_RecordedWebSocketSession((_depth_message(),)),),
+                monotonic=monotonic,
+                advances_by_request=(2.25,),
+            )
+        else:
+            connector, _rest, _ws = _connector(
+                sessions=(
+                    _OpenAfterMessagesWebSocketSession(
+                        (_depth_message(first_update_id=100, final_update_id=100),),
+                        monotonic=monotonic,
+                    ),
+                ),
+                monotonic=monotonic,
+            )
+        try:
+            return list(connector.records(max_reconnects=0))
+        finally:
+            _restore_frame_buffer(connector)
+
+    for scenario, kind in (("stale", "STALE_MARKET_EVENT"), ("timeout", "DEPTH_BRIDGE_TIMEOUT")):
+        bridge_records = failing_bridge_records(scenario)
+        generation_started = next(
+            record for record in bridge_records if isinstance(record, BinanceGenerationStarted)
+        )
+        assert generation_started.generation.source_name == "binance-testnet-public"
+        artifact = tmp_path / f"bridge-{scenario}.json"
+
+        def failing_run(supplied_config, _records=bridge_records):
+            return start_new_testnet_application(
+                replace(supplied_config, credential_provider=_CredentialProvider()),
+                clock=clock,
+                monotonic=lambda: 0.0,
+                rest_api_factory=rest_api_factory,
+                public_record_pump_factory=lambda _config: _Pump(list(_records)),
+                private_stream_client_factory=lambda _credential: _PrivateClient(),
+            )
+
+        app_clock[0] = app_start.value
+        assert application_main(
+            ["plan-preview", "--evidence-file", str(artifact)],
+            fresh_run_factory=failing_run,
+            clock=clock,
+            environ={
+                "GRIDLAB_TESTNET_MODE": "strategy",
+                "GRIDLAB_TESTNET_DATABASE": str(tmp_path / f"bridge-{scenario}.sqlite3"),
+                "GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT": "25",
+                "GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION": "0.001",
+                "GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT": "6.5",
+            },
+        ) == 3
+        capsys.readouterr()
+        evidence = json.loads(artifact.read_text(encoding="utf-8"))
+        fields = evidence["connector_detail_fields"]
+        assert evidence["failed_condition"] == kind
+        assert evidence["startup_phase"] == "first_run_market_readiness"
+        assert evidence["order_actions"] == "none"
+        assert fields["snapshot_last_update_id"] == "100"
+        assert fields["snapshot_request_ms"].isdigit()
+        assert fields["snapshot_attempt"] == "1"
+        assert fields["queue_capacity_frames"].isdigit()
+        assert fields["max_event_age_ms"] == "2000"
+        assert fields["next_expected_update_id"] == "101"
+        assert fields["frames_buffered_at_snapshot_return"].isdigit()
+        assert evidence["reader_received_frames_during_snapshot"] is True
+        assert "frame_residence_ms_max" in fields or "queue_age_ms" in fields
+        if scenario == "stale":
+            assert fields["frame_first_update_id"] == "101"
+            assert fields["frame_final_update_id"] == "101"
+            assert float(fields["queue_age_ms"]) > 2000
+        else:
+            assert fields["observed_update_ranges"] == "[100-100]"
+            assert fields["bridge_timeout_ms"] == "500"
+            assert fields["bridge_elapsed_ms"].isdigit()
+        assert _depth_message() not in artifact.read_text(encoding="utf-8")
+
     app_clock[0] = app_start.value
     account_calls = 0
     api = _RecordedRestApi()
     pumps: list[_Pump] = []
+    sessions: list[TestnetApplicationStartupSession] = []
     sessions: list[TestnetApplicationStartupSession] = []
 
     def fresh_run(supplied_config: TestnetApplicationConfig):
