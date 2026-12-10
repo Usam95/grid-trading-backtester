@@ -4760,9 +4760,11 @@ def _refresh_testnet_startup_market_marks(
                     record.incident,
                     application_phase="final_startup_market_mark_refresh",
                 )
-                raise RuntimeError(
-                    "Testnet market connector reported a fatal final safety incident "
-                    f"({detail})"
+                raise TestnetMarketStartupIncident(
+                    kind=record.incident.kind,
+                    application_phase="final_startup_market_mark_refresh",
+                    rendered=detail,
+                    incident=record.incident,
                 )
             continue
         if not isinstance(record, BinancePublicMarketEvent):

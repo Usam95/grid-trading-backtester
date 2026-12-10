@@ -309,6 +309,45 @@ def test_optional_diagnostics_report_bounded_queue_and_bridge_facts() -> None:
                                    BinancePublicMarketEvent, BinanceConnectorIncident)) for record in records)
 
 
+def test_stale_depth_already_covered_by_snapshot_does_not_block_fresh_bridge() -> None:
+    monotonic = _ControlledMonotonic()
+
+    class _CoveredThenFresh(_RecordedWebSocketSession):
+        def recv(self, timeout: float) -> str | None:
+            if not getattr(self, "_covered_delivered", False):
+                self._covered_delivered = True
+                return _depth_message(94, 100)
+            deadline = time.monotonic() + 2
+            while monotonic() < 2.094 and time.monotonic() < deadline:
+                time.sleep(min(timeout, 0.001))
+            assert monotonic() >= 2.094
+            return super().recv(timeout)
+
+    connector, rest, _websocket = _connector(
+        sessions=(_CoveredThenFresh((_depth_message(),)),),
+        monotonic=monotonic,
+        advances_by_request=(2.094,),
+    )
+    try:
+        records = list(connector.records(max_reconnects=0))
+    finally:
+        _restore_frame_buffer(connector)
+
+    assert rest.requests == 1
+    assert not any(
+        item.incident.kind == "STALE_MARKET_EVENT"
+        for item in records if isinstance(item, BinanceConnectorIncident)
+    )
+    depth_updates = [
+        item.source_sequence
+        for item in records
+        if isinstance(item, BinancePublicMarketEvent) and item.kind is MarketEventKind.DEPTH_DIFF
+    ]
+    assert depth_updates == [101]
+    closed = next(item for item in records if isinstance(item, BinanceGenerationClosed))
+    assert closed.metrics.snapshot_covered_depth_frames == 1
+
+
 def test_stale_depth_bridge_incident_reports_bounded_timing_and_sequence_evidence() -> None:
     monotonic = _ControlledMonotonic()
     tracker = _BufferedDepthTracker()

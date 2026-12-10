@@ -6415,6 +6415,11 @@ class BinancePublicMarketDataConnector:
                         "CLOCK_REGRESSION",
                         "monotonic receive clock moved backward during depth bootstrap",
                     )
+                if final_update_id <= snapshot.last_update_id:
+                    # The verified snapshot has already incorporated this
+                    # range. It will be discarded, never used to bridge or
+                    # update the executable book.
+                    continue
                 if age_seconds > config.max_event_age_seconds:
                     raise _DepthBootstrapError(
                         "STALE_EVENT",
@@ -6434,7 +6439,7 @@ class BinancePublicMarketDataConnector:
                                 f"frame_first_update_id={first_update_id}; "
                                 f"frame_final_update_id={final_update_id}; "
                                 f"frame_index={index}; "
-                                f"covered_by_snapshot={str(final_update_id <= snapshot.last_update_id).lower()}; "
+                                "covered_by_snapshot=false; "
                                 f"buffered_depth_frame_count={len(depth_frames)}; "
                                 f"snapshot_request_ms={bootstrap_timing.get('snapshot_request_ms', 'unavailable')}; "
                                 f"snapshot_attempt={bootstrap_timing.get('attempt', 'unavailable')}; "
@@ -6453,8 +6458,6 @@ class BinancePublicMarketDataConnector:
                     )
                 except BinanceSourceTimeError as exc:
                     raise _DepthBootstrapError(exc.kind, str(exc)) from exc
-                if final_update_id <= snapshot.last_update_id:
-                    continue
                 if first_update_id > next_update_id:
                     return "GAP", None
                 if first_update_id <= next_update_id <= final_update_id:

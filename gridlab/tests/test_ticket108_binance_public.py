@@ -3213,7 +3213,7 @@ def test_stale_queued_source_frames_fail_closed() -> None:
     assert all(character in "0123456789abcdef" for character in stale.incident.event_identity)
 
 
-def test_stale_snapshot_covered_depth_frame_fails_closed() -> None:
+def test_stale_snapshot_covered_depth_frame_cannot_establish_a_bridge() -> None:
     config = BinancePublicMarketDataConfig(
         symbol="BTCUSDT",
         max_event_age_seconds=0.005,
@@ -3227,9 +3227,10 @@ def test_stale_snapshot_covered_depth_frame_fails_closed() -> None:
     closed = next(record for record in records if isinstance(record, BinanceGenerationClosed))
     incidents = [record for record in records if isinstance(record, BinanceConnectorIncident)]
 
-    assert closed.generation.closure_reason == "STALE_EVENT"
+    assert closed.generation.closure_reason == "DEPTH_BRIDGE_UNAVAILABLE"
     assert closed.metrics.snapshot_covered_depth_frames == 0
-    assert any(item.incident.kind == "STALE_MARKET_EVENT" and item.fatal for item in incidents)
+    assert any(item.incident.kind == "DEPTH_BRIDGE_UNAVAILABLE" and item.fatal for item in incidents)
+    assert not any(isinstance(item, BinancePublicMarketEvent) for item in records)
 
 
 def test_bounded_frame_queue_reports_backpressure_without_dropping_silently() -> None:
