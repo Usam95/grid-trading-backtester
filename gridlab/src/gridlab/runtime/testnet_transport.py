@@ -523,7 +523,7 @@ class UrllibTestnetRestTransport:
         if api_key is not None:
             request.add_header("X-MBX-APIKEY", api_key)
         try:
-            with urllib.request.urlopen(request, timeout=timeout_seconds) as response:  # noqa: S310
+            with self._open(request, timeout_seconds) as response:
                 payload = self._read_response(response, timeout_seconds)
                 return self._response_from_payload(
                     int(getattr(response, "status")),
@@ -542,6 +542,9 @@ class UrllibTestnetRestTransport:
             # enter exception text, diagnostics, or operator-facing outcomes.
             raise TestnetTransportError("testnet REST transport failed") from None
 
+    def _open(self, request: urllib.request.Request, timeout_seconds: float) -> Any:
+        return urllib.request.urlopen(request, timeout=timeout_seconds)  # noqa: S310
+
     def _read_response(self, response: Any, timeout_seconds: float) -> bytes:
         deadline = time.monotonic() + timeout_seconds
         chunks: list[bytes] = []
@@ -556,3 +559,56 @@ class UrllibTestnetRestTransport:
             chunks.append(chunk)
             if time.monotonic() >= deadline:
                 raise TestnetTransportError("testnet REST response exceeded its bounded read time")
+
+
+class OrderDisabledTestnetRestTransport(UrllibTestnetRestTransport):
+    """Only permit the observation's known Testnet reads, with no redirects."""
+
+    _READ_PATHS = frozenset({
+        "/api/v3/time", "/api/v3/exchangeInfo", "/api/v3/account",
+        "/api/v3/openOrders", "/api/v3/myTrades", "/api/v3/order",
+        "/api/v3/depth", "/api/v3/ticker/bookTicker",
+    })
+
+    def __init__(self) -> None:
+        super().__init__()
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        self._opener = urllib.request.build_opener(NoRedirect())
+
+    def request(self, method: str, path: str, **kwargs) -> TestnetHttpResponse:
+        if method != "GET" or path not in self._READ_PATHS:
+            raise PermissionError("order-disabled Testnet transport blocked a REST operation")
+        return super().request(method, path, **kwargs)
+
+    def _open(self, request: urllib.request.Request, timeout_seconds: float) -> Any:
+        if self.base_url != "https://testnet.binance.vision":
+            raise PermissionError("order-disabled Testnet transport requires the Spot Testnet host")
+        return self._opener.open(request, timeout=timeout_seconds)
+
+
+class _SubscriptionOnlyTestnetWebSocket:
+    def __init__(self, connection: TestnetWebSocketSession) -> None:
+        self._connection = connection
+
+    def send(self, message: str) -> None:
+        payload = _parse_json_body(message)
+        if not isinstance(payload, dict) or payload.get("method") != "userDataStream.subscribe.signature":
+            raise PermissionError("order-disabled Testnet transport only permits user-data subscription")
+        self._connection.send(message)
+
+    def recv(self, timeout: float | None = None):
+        return self._connection.recv(timeout=timeout)
+
+    def close(self) -> None:
+        self._connection.close()
+
+
+class OrderDisabledTestnetUserStreamTransport(WebsocketsTestnetUserStreamTransport):
+    def connect(self, url: str = TESTNET_SPOT_WS_API_URL, **kwargs) -> TestnetWebSocketSession:
+        if url != TESTNET_SPOT_WS_API_URL:
+            raise PermissionError("order-disabled Testnet transport requires the Testnet user stream")
+        return _SubscriptionOnlyTestnetWebSocket(super().connect(url, **kwargs))
