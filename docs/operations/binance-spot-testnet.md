@@ -76,6 +76,20 @@ cutoff. Risk and quote limits apply independently of the monitor.
 For a pinned unattended run, verify the clean revision before launch and
 provide its full Git SHA in `GRIDLAB_TESTNET_SOURCE_REVISION`.
 
+The Testnet strategy's configured one-minute Kline stream permits up to
+15.000 seconds of local monotonic queue residence, inclusive. The allowance
+follows the validated stream, symbol and Kline identity through ordinary
+delivery, depth bootstrap, deferred replay and planned rotation. The
+connector retains the original receive time and the venue timestamps.
+Open-candle updates remain transport evidence. Depth, book ticker and
+other streams retain their existing two-second local queue limit.
+
+The longer allowance accommodates local buffering of minute-scale
+strategy inputs. Before admission, the application still verifies the
+bounded REST overlap and refreshes strategy observations under the
+existing freshness checks. The executable quote, account and clock
+conditions still apply independently.
+
 Counters and limits are bound to the durable Testnet run and remain in force
 after restart. A restart does not reset submitted-notional, placement-intent,
 order-count, or managed-capital limits. Smoke's 300 second active window bounds

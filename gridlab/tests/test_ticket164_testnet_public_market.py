@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 import gridlab.runtime.binance_public as binance_public
 from gridlab.canonical.events import DomainTime
@@ -173,6 +176,17 @@ def _bbo_message(update_id: int) -> str:
     )
 
 
+def _kline_message(*, closed: bool = True, interval: str = "1m") -> str:
+    now_ms = int(_NOW.value.timestamp() * 1000)
+    return json.dumps({
+        "stream": "btcusdt@kline_1m",
+        "data": {"e": "kline", "s": "BTCUSDT", "E": now_ms,
+                 "k": {"s": "BTCUSDT", "i": interval, "x": closed,
+                       "t": now_ms - 60_000, "T": now_ms - 1,
+                       "o": "100", "h": "101", "l": "99", "c": "100", "v": "1"}},
+    })
+
+
 def _connector(
     *,
     sessions: tuple[_RecordedWebSocketSession, ...],
@@ -185,13 +199,15 @@ def _connector(
     tracker: _BufferedDepthTracker | None = None,
     depth_bridge_timeout_seconds: float = 0.5,
     diagnostic_observer=None,
+    market_config=None,
+    on_pop=None,
 ) -> tuple[
     BinancePublicMarketDataConnector,
     _RecordedDepthRestTransport,
     _RecordedWebSocketTransport,
 ]:
     tracker = tracker or _BufferedDepthTracker()
-    config = BinancePublicMarketDataConfig(
+    config = market_config or BinancePublicMarketDataConfig(
         symbol="BTCUSDT",
         raw_trade_stream_enabled=False,
         max_event_age_seconds=2.0,
@@ -217,6 +233,12 @@ def _connector(
                 tracker.record()
             return appended
 
+        def pop(self, *args, **kwargs):
+            frame = super().pop(*args, **kwargs)
+            if frame is not None and on_pop is not None:
+                on_pop(frame)
+            return frame
+
     # Tie the synthetic REST response to a frame that has actually entered
     # the connector's bounded receive buffer.
     binance_public._FrameBuffer = _TrackingFrameBuffer
@@ -239,6 +261,74 @@ def _restore_frame_buffer(
 ) -> None:
     binance_public._FrameBuffer = connector._test_restore_frame_buffer
     del connector._test_restore_frame_buffer
+
+
+@pytest.mark.parametrize("phase", ["delivery", "deferred"])
+@pytest.mark.parametrize("age,legacy,accepted", [
+    (4.875, True, False), (4.875, False, True),
+    (14.999, False, True), (15.000, False, True), (15.001, False, False),
+])
+def test_testnet_kline_delivery_queue_limit(phase, age, legacy, accepted):
+    from gridlab.runtime.testnet_application import TestnetApplicationConfig
+
+    monotonic = _ControlledMonotonic()
+    diagnostics = []
+    received = threading.Event()
+    def observe(sample):
+        diagnostics.append(sample)
+        if sample["event"] == "raw_frame_received" and sample["stream"] == "btcusdt@kline_1m":
+            received.set()
+
+    config = replace(
+        TestnetApplicationConfig(symbol="BTCUSDT").market_data_config(),
+        receive_poll_seconds=0.005, depth_bridge_timeout_seconds=0.5,
+    )
+    if legacy:
+        config = BinancePublicMarketDataConfig(
+            symbol="BTCUSDT", raw_trade_stream_enabled=False, kline_1m_enabled=True,
+            receive_poll_seconds=0.005, depth_bridge_timeout_seconds=0.5,
+            market_data_environment=BinancePublicMarketDataEnvironment.TESTNET,
+        )
+    kline = _kline_message()
+    frames = (kline, _depth_message()) if phase == "deferred" else (_depth_message(), kline)
+    connector, _, _ = _connector(
+        sessions=(_RecordedWebSocketSession(frames),), monotonic=monotonic,
+        diagnostic_observer=observe, market_config=config,
+    )
+    records = connector._records_one_generation(
+        predecessor=None, stop_event=None, cancel_event=threading.Event(),
+        rotation_control=binance_public._RotationHandoff(), rotation_armed=threading.Event(),
+    )
+    try:
+        for record in records:
+            if phase == "deferred" and isinstance(record, BinanceDepthSnapshotRecord):
+                break
+            if phase == "delivery" and isinstance(record, binance_public._GenerationMarketEvent):
+                assert record.event.depth_diff is not None
+                break
+        else:
+            pytest.fail("connector did not reach the queue-age fixture")
+        assert received.wait(2.0)
+        monotonic.advance(age)
+        result = next(records)
+        if accepted:
+            assert isinstance(result, binance_public._GenerationMarketEvent)
+            assert result.event.closed_kline is not None
+            assert result.received_monotonic == 0
+            assert result.event.received_time == _NOW
+            assert result.event.closed_kline.close_time_ms == int(_NOW.value.timestamp() * 1000) - 1
+        else:
+            assert isinstance(result, BinanceConnectorIncident)
+            assert result.incident.kind == "STALE_MARKET_EVENT"
+            assert f"queue_age_ms={age * 1000:.3f}" in result.incident.detail
+            assert f"limit_ms={2000 if legacy else 15000}.000" in result.incident.detail
+        if not legacy:
+            target = [item for item in diagnostics if item["event"] == "raw_frame_delivered"
+                      and item["stream"] == "btcusdt@kline_1m"][-1]
+            assert target["queue_age_limit_ms"] == 15000
+    finally:
+        records.close()
+        _restore_frame_buffer(connector)
 
 
 def test_frame_at_two_second_monotonic_queue_boundary_is_admitted() -> None:
@@ -271,6 +361,69 @@ def test_frame_at_two_second_monotonic_queue_boundary_is_admitted() -> None:
     assert websocket.urls and "testnet.binance.vision" in websocket.urls[0]
 
 
+@pytest.mark.parametrize("age,expected_stream,expected_limit", [
+    (4.875, "btcusdt@depth@100ms", 2000),
+    (15.000, "btcusdt@depth@100ms", 2000),
+    (15.001, "btcusdt@kline_1m", 15000),
+])
+def test_testnet_kline_queue_limit_while_waiting_for_depth_snapshot(age, expected_stream, expected_limit):
+    from gridlab.runtime.testnet_application import TestnetApplicationConfig
+
+    monotonic = _ControlledMonotonic()
+    diagnostics = []
+    tracker = _BufferedDepthTracker()
+
+    def age_first_kline(frame):
+        if frame.raw_message == _kline_message():
+            assert tracker.wait_for(1)
+            monotonic.advance(age)
+
+    connector, _, _ = _connector(
+        sessions=(_RecordedWebSocketSession((_kline_message(), _depth_message())),),
+        monotonic=monotonic, diagnostic_observer=diagnostics.append,
+        tracker=tracker, on_pop=age_first_kline,
+        market_config=replace(
+            TestnetApplicationConfig(symbol="BTCUSDT").market_data_config(),
+            depth_bridge_timeout_seconds=0.5, connection_timeout_seconds=60.0,
+        ),
+    )
+    try:
+        records = list(connector.records(max_reconnects=0))
+    finally:
+        _restore_frame_buffer(connector)
+    failure = next(record for record in records if isinstance(record, BinanceConnectorIncident) and record.fatal)
+    assert failure.incident.kind == "STALE_MARKET_EVENT"
+    assert f"stream={expected_stream}" in failure.incident.detail
+    assert f"limit_ms={expected_limit}.000" in failure.incident.detail
+    kline = next(sample for sample in diagnostics if sample["event"] == "raw_frame_delivered"
+                 and sample["stream"] == "btcusdt@kline_1m")
+    assert kline["queue_age_limit_ms"] == 15_000
+    assert kline["stale"] == int(age > 15.0)
+
+
+@pytest.mark.parametrize("message,limit", [
+    (_kline_message(closed=False), 15.0),
+    (_kline_message(interval="5m"), 2.0),
+    (_bbo_message(7), 2.0),
+    (_depth_message(), 2.0),
+])
+def test_kline_allowance_requires_validated_testnet_stream_identity(message, limit):
+    from gridlab.runtime.testnet_application import TestnetApplicationConfig
+
+    config = TestnetApplicationConfig(symbol="BTCUSDT").market_data_config()
+    assert binance_public._frame_queue_age_limit(message, config) == limit
+
+
+def test_testnet_open_kline_remains_transport_only_with_queue_allowance():
+    from gridlab.runtime.testnet_application import TestnetApplicationConfig
+
+    assert binance_public.normalize_binance_public_message(
+        _kline_message(closed=False),
+        config=TestnetApplicationConfig(symbol="BTCUSDT").market_data_config(),
+        received_time=_NOW, generation_identity="generation-1",
+    ) is None
+
+
 def test_optional_diagnostics_report_bounded_queue_and_bridge_facts() -> None:
     monotonic = _ControlledMonotonic()
     diagnostics = []
@@ -299,7 +452,7 @@ def test_optional_diagnostics_report_bounded_queue_and_bridge_facts() -> None:
         set(event) <= {
             "event", "stream", "observed_frames", "raw_queue_depth_frames",
             "raw_queue_peak_frames", "raw_queue_peak_bytes", "raw_queue_bytes",
-            "residence_ms", "stale", "attempt", "snapshot_request_ms",
+            "residence_ms", "queue_age_limit_ms", "stale", "attempt", "snapshot_request_ms",
             "reader_observed_frames", "buffered_depth_frames", "bridge_elapsed_ms",
             "valid_depth_ranges",
         }

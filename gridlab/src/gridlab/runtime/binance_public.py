@@ -1140,6 +1140,7 @@ class BinancePublicMarketDataConfig:
         BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
     )
     additional_bbo_symbols: tuple[str, ...] = ()
+    testnet_kline_queue_age_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.market_data_environment, str):
@@ -1173,6 +1174,15 @@ class BinancePublicMarketDataConfig:
             raise ValueError("raw_trade_stream_enabled must be a boolean")
         if type(self.kline_1m_enabled) is not bool:
             raise ValueError("kline_1m_enabled must be a boolean")
+        kline_limit = self.testnet_kline_queue_age_seconds
+        if kline_limit is not None and (
+            self.market_data_environment is not BinancePublicMarketDataEnvironment.TESTNET
+            or not self.kline_1m_enabled
+            or type(kline_limit) not in (int, float)
+            or not math.isfinite(kline_limit)
+            or kline_limit <= 0
+        ):
+            raise ValueError("Testnet Kline queue age requires an enabled Testnet Kline stream and a positive limit")
         if self.aggregate_trade_stream_enabled and (
             self.aggregate_trade_reconciliation_policy is None
         ):
@@ -3069,6 +3079,7 @@ def _emit_frame_delivery_diagnostic(
     buffer: _FrameBuffer,
     config: BinancePublicMarketDataConfig,
     age_seconds: float,
+    limit_seconds: float,
     stale: bool = False,
 ) -> None:
     observed, peak_frames, peak_bytes, queued_bytes, queued_frames = buffer.stats()
@@ -3077,6 +3088,7 @@ def _emit_frame_delivery_diagnostic(
         "raw_frame_delivered",
         stream=_best_effort_configured_stream_name(frame.raw_message, config=config) or "unknown",
         residence_ms=max(0, int(age_seconds * 1000)),
+        queue_age_limit_ms=round(limit_seconds * 1000),
         stale=int(stale),
         observed_frames=observed,
         raw_queue_depth_frames=queued_frames,
@@ -3107,6 +3119,7 @@ def _stale_frame_diagnostic(
     *,
     age_seconds: float,
     config: BinancePublicMarketDataConfig,
+    limit_seconds: float,
     phase: str,
     stream_name: str | None = None,
     extra: str = "",
@@ -3117,10 +3130,38 @@ def _stale_frame_diagnostic(
     )
     return (
         f"queue_age_ms={age_seconds * 1000:.3f}; "
-        f"limit_ms={config.max_event_age_seconds * 1000:.3f}; "
+        f"limit_ms={limit_seconds * 1000:.3f}; "
         f"clock_domain=monotonic; phase={phase}; "
         f"stream={safe_stream_name or 'unavailable'}" + (f"; {extra}" if extra else "")
     )
+
+
+def _frame_queue_age_limit(
+    raw_message: str | bytes, config: BinancePublicMarketDataConfig,
+) -> float:
+    limit = config.testnet_kline_queue_age_seconds
+    if limit is None:
+        return config.max_event_age_seconds
+    try:
+        stream_name, data = _inspect_combined_message(raw_message, config=config)
+    except BinancePublicProtocolError:
+        return config.max_event_age_seconds
+    kline = data.get("k")
+    if (
+        stream_name == f"{config.symbol.lower()}@kline_1m"
+        and data.get("e") == "kline"
+        and isinstance(kline, dict)
+        and kline.get("s") == config.symbol
+        and kline.get("i") == "1m"
+        and type(kline.get("x")) is bool
+        and type(kline.get("t")) is int
+        and kline["t"] > 0
+        and kline["t"] % 60_000 == 0
+        and type(kline.get("T")) is int
+        and kline["T"] == kline["t"] + 59_999
+    ):
+        return limit
+    return config.max_event_age_seconds
 
 
 def parse_binance_depth_snapshot(
@@ -5165,6 +5206,7 @@ class BinancePublicMarketDataConnector:
             arm_rotation=False,
         )
         successor_records: list[BinanceConnectorRecord] = []
+        successor_kline_receipts: dict[str, float] = {}
         successor_record_count = 0
         successor_buffer_bytes = 0
         overlap_keys: dict[tuple[str, str], str] = {}
@@ -5231,6 +5273,11 @@ class BinancePublicMarketDataConnector:
         ) -> None:
             nonlocal successor_record_count, successor_buffer_bytes, successor_start
             if isinstance(record, _GenerationMarketEvent):
+                if (
+                    config.testnet_kline_queue_age_seconds is not None
+                    and record.event.closed_kline is not None
+                ):
+                    successor_kline_receipts[record.event.source_event_key] = record.received_monotonic
                 record = record.event
             if isinstance(record, BinanceGenerationStarted):
                 successor_start = record
@@ -5410,7 +5457,6 @@ class BinancePublicMarketDataConnector:
                     )
                 else:
                     remember_successor_event(item.event, item.received_order)
-                item = item.event
             append_successor_record(item)
             if isinstance(item, BinanceDepthSnapshotRecord):
                 successor_snapshot_bridged = (
@@ -5522,6 +5568,28 @@ class BinancePublicMarketDataConnector:
                 if failure is None and not yield_records:
                     time.sleep(min(config.receive_poll_seconds, 0.01))
 
+            def replay_timing_failure(record: BinanceConnectorRecord) -> tuple[str, str] | None:
+                if not isinstance(record, BinancePublicMarketEvent) or record.closed_kline is None:
+                    return None
+                received = successor_kline_receipts.get(record.source_event_key)
+                limit = config.testnet_kline_queue_age_seconds
+                if received is None or limit is None:
+                    return None
+                age = self._monotonic() - received
+                if age < 0:
+                    return "CLOCK_REGRESSION", "monotonic receive clock moved backward during rotation replay"
+                if age > limit:
+                    return (
+                        "STALE_MARKET_EVENT",
+                        f"queue_age_ms={age * 1000:.3f}; limit_ms={limit * 1000:.3f}; "
+                        f"clock_domain=monotonic; phase=rotation_replay; stream={record.stream_name}",
+                    )
+                return None
+
+            # Keep source receipt provenance through the additional rotation
+            # buffer. Recheck before publishing a successor Kline.
+            replayed_records = 0
+            predecessor_emitted = False
             if failure is None and predecessor_close is not None:
                 for record in successor_records:
                     if isinstance(record, BinancePublicMarketEvent):
@@ -5538,22 +5606,31 @@ class BinancePublicMarketDataConnector:
                                 f"{record.source_sequence} is not newer than the predecessor",
                             )
                             break
+                        else:
+                            failure = replay_timing_failure(record)
+                            if failure is not None:
+                                break
                 if failure is None:
                     successor_start_record: BinanceGenerationStarted | None = None
                     suppressed = 0
                     assert predecessor_close is not None
+                    predecessor_emitted = True
                     yield predecessor_close
                     for record in successor_records:
+                        replayed_records += 1
                         if isinstance(record, BinancePublicMarketEvent):
                             key = (record.source_sequence_scope, record.source_event_key)
                             if key in duplicate_keys:
                                 suppressed += 1
                                 continue
+                            failure = replay_timing_failure(record)
+                            if failure is not None:
+                                break
                         formatted = self._with_generation_continuity(record, "proven")
                         if isinstance(formatted, BinanceGenerationStarted):
                             successor_start_record = formatted
                         yield formatted
-                    if suppressed:
+                    if suppressed and failure is None:
                         assert successor_start is not None
                         yield BinanceConnectorIncident(
                             generation_identity=successor_start.generation.source_identity,
@@ -5565,12 +5642,13 @@ class BinancePublicMarketDataConnector:
                             ),
                             fatal=False,
                         )
-                    if successor_start_record is None or predecessor_close is None:
+                    if failure is None and successor_start_record is None:
                         failure = (
                             "PLANNED_ROTATION_EVIDENCE_INCOMPLETE",
                             "handoff closed without successor start or predecessor close evidence",
                         )
-                    else:
+                    if failure is None:
+                        assert successor_start_record is not None
                         successor_handed_off = True
                         post_handoff_continuity = _PostHandoffContinuity(
                             event_fingerprints={
@@ -5632,10 +5710,12 @@ class BinancePublicMarketDataConnector:
                     break
                 time.sleep(min(config.receive_poll_seconds, 0.01))
 
-            for record in successor_records:
+            for record in successor_records[replayed_records:]:
                 if isinstance(record, BinancePublicMarketEvent):
                     key = (record.source_sequence_scope, record.source_event_key)
                     if key in duplicate_keys:
+                        continue
+                    if replay_timing_failure(record) is not None:
                         continue
                 yield self._with_generation_continuity(record, "gap")
             if successor_close is not None:
@@ -5646,9 +5726,9 @@ class BinancePublicMarketDataConnector:
                     incident=MarketIncident(failure_kind, failure_detail, None),
                     fatal=True,
                 )
-            if predecessor_close is not None:
+            if predecessor_close is not None and not predecessor_emitted:
                 yield predecessor_close
-            else:
+            elif predecessor_close is None:
                 stop_retries = True
                 yield BinanceConnectorIncident(
                     generation_identity=predecessor_start.generation.source_identity,
@@ -5935,13 +6015,15 @@ class BinancePublicMarketDataConnector:
                             continue
 
                         age_seconds = self._monotonic() - frame.received_monotonic
+                        limit_seconds = _frame_queue_age_limit(frame.raw_message, config)
                         _emit_frame_delivery_diagnostic(
                             self._diagnostic_observer,
                             frame=frame,
                             buffer=buffer,
                             config=config,
                             age_seconds=age_seconds,
-                            stale=age_seconds > config.max_event_age_seconds,
+                            limit_seconds=limit_seconds,
+                            stale=age_seconds > limit_seconds,
                         )
                         capture_stats.maximum_queue_age_milliseconds = max(
                             capture_stats.maximum_queue_age_milliseconds,
@@ -5955,7 +6037,7 @@ class BinancePublicMarketDataConnector:
                             while pending_records:
                                 yield pending_records.pop(0)
                             break
-                        if age_seconds > config.max_event_age_seconds:
+                        if age_seconds > limit_seconds:
                             fatal = True
                             depth_decision = DepthDecision.FAIL
                             closure_reason = "STALE_EVENT"
@@ -5965,6 +6047,7 @@ class BinancePublicMarketDataConnector:
                                     frame,
                                     age_seconds=age_seconds,
                                     config=config,
+                                    limit_seconds=limit_seconds,
                                     phase="market_stream_delivery",
                                 ),
                                 frame.payload_sha256,
@@ -6273,13 +6356,15 @@ class BinancePublicMarketDataConnector:
             held_for_replay = True
             try:
                 age_seconds = self._monotonic() - frame.received_monotonic
+                limit_seconds = _frame_queue_age_limit(frame.raw_message, config)
                 _emit_frame_delivery_diagnostic(
                     self._diagnostic_observer,
                     frame=frame,
                     buffer=buffer,
                     config=config,
                     age_seconds=age_seconds,
-                    stale=age_seconds > config.max_event_age_seconds,
+                    limit_seconds=limit_seconds,
+                    stale=age_seconds > limit_seconds,
                 )
                 capture_stats.maximum_queue_age_milliseconds = max(
                     capture_stats.maximum_queue_age_milliseconds,
@@ -6317,13 +6402,14 @@ class BinancePublicMarketDataConnector:
                     keep_for_replay = True
                     return None
 
-                if age_seconds > config.max_event_age_seconds:
+                if age_seconds > limit_seconds:
                     raise _DepthBootstrapError(
                         "STALE_EVENT",
                         _stale_frame_diagnostic(
                             frame,
                             age_seconds=age_seconds,
                             config=config,
+                            limit_seconds=limit_seconds,
                             phase="depth_bootstrap",
                             stream_name=stream_name,
                         ),
@@ -6427,6 +6513,7 @@ class BinancePublicMarketDataConnector:
                             frame,
                             age_seconds=age_seconds,
                             config=config,
+                            limit_seconds=config.max_event_age_seconds,
                             phase="depth_snapshot_bridge",
                             stream_name=stream_name,
                             extra=(

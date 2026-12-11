@@ -64,6 +64,7 @@ _INITIAL_KLINE_BARS = 120
 _REST_TIMEOUT_SECONDS = 10.0
 _MAX_KLINE_RESPONSE_BYTES = 1024 * 1024
 _MAX_TESTNET_BBO_AGE_SECONDS = 5
+_TESTNET_KLINE_QUEUE_AGE_SECONDS = 15.0
 _TESTNET_MARKET_SOURCE = "binance-testnet-public"
 _TESTNET_APPLICATION_SOURCE_SHA256 = sha256(Path(__file__).read_bytes()).hexdigest()
 
@@ -521,6 +522,9 @@ class TestnetApplicationConfig:
             aggregate_trade_stream_enabled=False,
             raw_trade_stream_enabled=False,
             kline_1m_enabled=self.mode is TestnetMode.STRATEGY,
+            testnet_kline_queue_age_seconds=(
+                _TESTNET_KLINE_QUEUE_AGE_SECONDS if self.mode is TestnetMode.STRATEGY else None
+            ),
             # The Testnet depth stream is event-driven; a quiet book can take
             # longer than the Paper 5 s default to emit the bridging update.
             depth_bridge_timeout_seconds=30.0,
@@ -7926,6 +7930,7 @@ def _public_configuration_report(config: TestnetApplicationConfig) -> dict[str, 
         "market_data_source": _TESTNET_MARKET_SOURCE,
         "market_data_rest_base_url": config.market_data_config().rest_api_base_url,
         "market_data_websocket_url": config.market_data_config().websocket_url,
+        "testnet_kline_queue_age_seconds": config.market_data_config().testnet_kline_queue_age_seconds,
         "readiness_deadline_seconds": limits.readiness_deadline_seconds,
         "active_duration_seconds": limits.active_duration_seconds,
         "active_session_profile": "extended_strategy" if limits.extended_strategy_duration else limits.purpose,
