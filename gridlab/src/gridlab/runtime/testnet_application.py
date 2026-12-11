@@ -833,6 +833,9 @@ class TestnetApplicationStartupSession:
     economic_diagnostic: object | None = field(default=None, repr=False)
     refresh_strategy_readiness: Callable[[], None] | None = field(default=None, repr=False)
     active_trace: TestnetReadinessTrace | None = field(default=None, repr=False)
+    active_depth_snapshot_count: int = 0
+    latest_active_depth_snapshot: dict[str, object] | None = None
+    unsupported_active_market_record: dict[str, str] | None = None
     strategy_checks: int = 0
     latest_strategy_state: str | None = None
     latest_strategy_reason: str | None = None
@@ -5230,6 +5233,9 @@ class _ExtendedTestnetObservation:
             "unknown_gates": unknown,
             "evidence_hold_seconds": max(0.0, min(lifetime)) if not reasons else 1.25,
             "active_market_generation": generation.source_identity if generation is not None else None,
+            "active_depth_snapshot_count": session.active_depth_snapshot_count,
+            "latest_active_depth_snapshot": session.latest_active_depth_snapshot,
+            "unsupported_active_market_record": session.unsupported_active_market_record,
             "quote_identity": _testnet_quote_identity(latest) if latest is not None else None,
             "quote_source": latest.stream_name if latest is not None else None,
             "quote_received_at_utc": latest.received_time.value.isoformat() if latest is not None else None,
@@ -5364,6 +5370,16 @@ def run_testnet_active_session(
         if isinstance(record, BinanceDepthSnapshotRecord):
             # The connector owns the depth bridge. Its snapshot marker can
             # reach the runner after START and is not an executable quote.
+            session.active_depth_snapshot_count += 1
+            session.latest_active_depth_snapshot = {
+                "generation_identity": record.generation_identity,
+                "symbol": record.snapshot.symbol,
+                "last_update_id": record.snapshot.last_update_id,
+                "bridge_status": record.bridge_status.value,
+                "snapshot_received_at": record.snapshot.received_time.identity_payload(),
+                "consumed_at": wall_clock().identity_payload(),
+                "source_payload_sha256": record.snapshot.source_payload_sha256,
+            }
             return True
         if isinstance(record, BinanceGenerationClosed):
             closed_at = record.generation.ended_at or wall_clock()
@@ -5421,9 +5437,14 @@ def run_testnet_active_session(
                 clock=wall_clock,
             )
             return True
+        record_type = type(record).__name__
+        session.unsupported_active_market_record = {
+            "record_type": record_type,
+            "consumed_at": wall_clock().identity_payload(),
+        }
         raise RuntimeError(
             "Testnet public market pump emitted an unrecognized record "
-            f"({type(record).__name__})"
+            f"({record_type})"
         )
 
     def apply_stop_and_drain() -> None:

@@ -4141,6 +4141,7 @@ def test_testnet_active_session_retains_latest_kline_and_bbo_evidence(
         "long_startup_same_bar",
         "fill_restart_stop",
         "rest_depth_fallback_m3_lifecycle",
+        "active_depth_snapshot_after_ack",
     ],
 )
 def test_recorded_strategy_application_previews_starts_and_dispatches_first_canonical_order(
@@ -4169,6 +4170,10 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     )
     from gridlab.runtime.testnet_user_stream import BinanceSpotTestnetUserDataStreamClient
     from urllib.parse import parse_qs
+
+    active_depth_boundary = scenario == "active_depth_snapshot_after_ack"
+    if active_depth_boundary:
+        scenario = "rest_depth_fallback_m3_lifecycle"
 
     # Pin the wall clock to :20 of a minute so a completed 1m bar can roll over
     # deterministically between preview and START.
@@ -4431,6 +4436,9 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                 item = item()
             self.consumed.append(item)
             return item
+
+        def poll(self, *, timeout_seconds: float) -> object | None:
+            return self.next(timeout_seconds=1.0) if self.records else None
 
     config = TestnetApplicationConfig(
         mode=TestnetMode.STRATEGY,
@@ -5176,6 +5184,81 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             assert mark.active_bbo_bid is not None
             assert mark.active_bbo_bid.decimal == Decimal("100.49")
             assert mark.active_bbo_observed_at == selected.best_bid_offer.event_time
+        if active_depth_boundary:
+            from gridlab.runtime.binance_public import (
+                BinanceDepthSnapshotRecord,
+                BinanceHttpResponse,
+                DepthDecision,
+                parse_binance_depth_snapshot,
+            )
+
+            class UnsupportedMarketRecord:
+                pass
+
+            client_id = managed_client_order_id(dispatched.intent)
+            binding = runtime.testnet_order_binding(client_id)
+            assert binding.venue_order_id is not None
+            assert any(row["status"] == "NEW" for row in api.open_order_rows)
+            budget_before = runtime.testnet_budget_snapshot()
+            allocation_before = runtime.allocation_projection()
+            old_quote = session.current_best_bid_event
+            assert old_quote is not None
+            old_mark = runtime.testnet_safety_accounting_snapshot(at=clock())
+            source_generation = session.market_ingress.generation.source_identity
+            app_clock[0] += timedelta(milliseconds=10)
+            snapshot = parse_binance_depth_snapshot(
+                BinanceHttpResponse(
+                    status_code=200,
+                    body=b'{"lastUpdateId":511,"bids":[["99","1"]],"asks":[["101","1"]]}',
+                    headers={},
+                ),
+                symbol=config.symbol,
+                limit=5,
+                max_response_bytes=1024,
+                received_time=clock(),
+            )
+            sample = BinanceDepthSnapshotRecord(
+                source_generation, snapshot, DepthDecision.ACCEPT
+            )
+            next_quote = bbo(512, clock(), source_generation)
+
+            def after_snapshot():
+                assert session.current_best_bid_event is old_quote
+                assert session.active_depth_snapshot_count == 1
+                assert session.latest_active_depth_snapshot["source_payload_sha256"] == (
+                    snapshot.source_payload_sha256
+                )
+                mark = runtime.testnet_safety_accounting_snapshot(at=clock())
+                assert mark.active_bbo_observed_at == old_mark.active_bbo_observed_at
+                assert mark.active_bbo_bid == old_mark.active_bbo_bid
+                return next_quote
+
+            def after_quote():
+                assert session.current_best_bid_event is next_quote
+                mark = runtime.testnet_safety_accounting_snapshot(at=clock())
+                assert mark.active_bbo_observed_at == next_quote.best_bid_offer.event_time
+                assert runtime.testnet_order_binding(client_id) == binding
+                assert runtime.testnet_budget_snapshot() == budget_before
+                assert runtime.allocation_projection() == allocation_before
+                assert len(recorded_transport.requests) == dispatched_count
+                return UnsupportedMarketRecord()
+
+            session.market_pump = _Pump([sample, after_snapshot, after_quote])
+            session.private_frame_pump = SimpleNamespace(
+                poll=lambda **_kwargs: None, close=lambda: None,
+            )
+            with pytest.raises(RuntimeError, match=r"unrecognized record \(UnsupportedMarketRecord\)"):
+                testnet_application.run_testnet_active_session(
+                    session, supplied_adapter, action="start", operator_id=operator_id,
+                    clock=clock, monotonic=lambda: 0.0, sleep=lambda _delay: None,
+                )
+            assert session.unsupported_active_market_record["record_type"] == "UnsupportedMarketRecord"
+            assert runtime.testnet_budget_snapshot().stop_reason == "operator_stop"
+            assert runtime.testnet_order_binding(client_id).venue_order_id == binding.venue_order_id
+            return testnet_application.run_testnet_active_session(
+                session, supplied_adapter, action="stop", operator_id=operator_id,
+                clock=clock, stop_command_applied=True,
+            )
         if joined_restart_lifecycle:
             from test_ticket164_testnet_runtime import _new_execution, _new_update
 
@@ -5470,6 +5553,15 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         environ=env,
     )
     start_report = json.loads(capsys.readouterr().out)
+    if active_depth_boundary:
+        assert result == 0
+        assert start_report["stop_reconciliation"]["complete"] is True
+        assert start_report["stop_reconciliation"]["open_managed_orders"] == 0
+        assert [method for method, _path, _params in recorded_transport.requests] == [
+            "POST", "DELETE"
+        ]
+        assert start_report["budget"]["placement_intents"] == len(preview.order_intents)
+        return
     if scenario not in {
         "same_bar", "completed_bar_rollover", "long_startup_same_bar", "fill_restart_stop",
         "bbo_ages_after_start_confirmation",
