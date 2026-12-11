@@ -2471,6 +2471,8 @@ class TestnetKlineBootstrap:
         generation_identity: str,
         received_at: DomainTime,
         venue_server_time_ms: int,
+        receipt_clock: Callable[[], DomainTime] | None = None,
+        request_timing: dict[str, object] | None = None,
     ) -> tuple[BinancePublicMarketEvent, ...]:
         """Fetch an exact bounded count of latest closed 1m Testnet bars."""
         if type(count) is not int or not 1 <= count <= 999:
@@ -2487,12 +2489,21 @@ class TestnetKlineBootstrap:
         if trace is not None:
             trace.check()
             timeout = min(timeout, trace.remaining())
+        started = time.monotonic()
         response: BinanceHttpResponse = self.transport.get_klines(
             symbol=self.config.symbol, interval="1m", limit=request_limit,
             timeout_seconds=timeout, max_response_bytes=self.config.max_kline_response_bytes,
         )
-        if self._receipt_clock is not None:
-            received_at = self._receipt_clock()
+        capture_clock = receipt_clock or self._receipt_clock
+        if capture_clock is not None:
+            received_at = capture_clock()
+        if request_timing is not None:
+            request_timing.update(
+                limit=request_limit,
+                venue_server_time_ms=venue_server_time_ms,
+                response_received_at=received_at.identity_payload(),
+                request_elapsed_ms=round((time.monotonic() - started) * 1000, 3),
+            )
         if trace is not None:
             trace.check()
         events = parse_binance_public_klines_rest_page(
@@ -2514,6 +2525,25 @@ class TestnetKlineBootstrap:
         return window
 
 
+def _redacted_kline_source(event: BinancePublicMarketEvent) -> dict[str, object]:
+    # These are the already validated, unmodified public OHLCV lexemes. The
+    # digest identifies the full sourced row without copying unknown fields.
+    bar = event.closed_kline
+    assert bar is not None
+    return {
+        "stream": event.stream_name,
+        "generation_identity": event.generation_identity,
+        "source_payload_sha256": event.source_payload_sha256,
+        "exchange_event_time_ms": event.exchange_event_time_ms,
+        "received_at": event.received_time.identity_payload(),
+        "row": {
+            "open_time_ms": bar.open_time_ms,
+            "close_time_ms": bar.close_time_ms,
+            **{name: getattr(bar, name) for name in ("open", "high", "low", "close", "volume")},
+        },
+    }
+
+
 class TestnetKlineOverlapConflict(ValueError):
     """Two admitted-source representations of the same closed candle disagree."""
 
@@ -2529,6 +2559,8 @@ class TestnetKlineOverlapConflict(ValueError):
             "prior_received_at": prior.received_time.identity_payload(),
             "replacement_source": replacement.stream_name,
             "replacement_received_at": replacement.received_time.identity_payload(),
+            "prior_public_row": _redacted_kline_source(self.prior_event) if self.prior_event else None,
+            "replacement_public_row": _redacted_kline_source(replacement),
             "differing_fields": {
                 name: {"prior": getattr(prior, name), "replacement": getattr(observed, name)}
                 for name in ("open", "high", "low", "close", "volume")
@@ -4088,6 +4120,7 @@ def _rebind_testnet_market_generation(
         generation_identity=replacement_generation.source_identity,
         received_at=clock(),
         venue_server_time_ms=server_time_ms(time_evidence.body),
+        receipt_clock=clock,
     )
     previous_klines = session.runtime.testnet_latest_closed_klines(
         limit=session.config.initial_kline_bars,
@@ -4669,16 +4702,23 @@ def _reobserve_testnet_kline_window(
         or not isinstance(time_evidence.body, Mapping)
     ):
         raise RuntimeError("Kline re-observation requires current REST venue time")
+    request_timing: dict[str, object] = {}
     fetched = TestnetKlineBootstrap(config=config).fetch_closed_klines(
         config.initial_kline_bars,
         generation_identity=generation_identity,
         received_at=clock(),
         venue_server_time_ms=server_time_ms(time_evidence.body),
+        receipt_clock=clock,
+        request_timing=request_timing,
     )
-    reconcile_testnet_kline_overlap(
-        previous_closed_klines=previous,
-        replacement_closed_klines=fetched,
-    )
+    try:
+        reconcile_testnet_kline_overlap(
+            previous_closed_klines=previous,
+            replacement_closed_klines=fetched,
+        )
+    except TestnetKlineOverlapConflict as error:
+        error.details["rest_request"] = request_timing
+        raise
     return fetched
 
 
@@ -4995,6 +5035,7 @@ class _ExtendedTestnetObservation:
         self.clock = clock
         self.overlap: Future | None = None
         self.klines: Future | None = None
+        self.clock_read: Future | None = None
         self.next_overlap_at = 0.0
         self.next_klines_at = 0.0
         self.last_network_report: dict[str, object] = {}
@@ -5018,9 +5059,11 @@ class _ExtendedTestnetObservation:
     def _record_kline_overlap_conflict(self, error: TestnetKlineOverlapConflict) -> None:
         self.kline_overlap_conflict = error
         incident = self.session.observation_incidents.setdefault("kline_overlap", {"count": 0})
-        incident["count"] = int(incident["count"]) + 1
+        count = int(incident["count"]) + 1
+        incident["count"] = count
         incident["last_at"] = self.clock().identity_payload()
         incident["details"] = error.details
+        self.monitor.write_kline_conflict(count, error.details)
 
     def _background_read(self, name: str, scheduled: float, read: Callable[[], object]) -> Future:
         timing = {"scheduled_monotonic": scheduled}
@@ -5034,6 +5077,30 @@ class _ExtendedTestnetObservation:
                 timing["completed_monotonic"] = time.monotonic()
 
         return _start_testnet_read_task(observe)
+
+    def advance_observation_clock(self) -> None:
+        """Renew the read-only clock without making the consumer wait on remote I/O."""
+        from gridlab.runtime.testnet_clock import TestnetClockUnavailable
+
+        discipline = self.session.clock_discipline
+        if discipline is None:
+            return
+        now = time.monotonic()
+        if self.clock_read is not None:
+            if not self.clock_read.done():
+                return
+            completed, self.clock_read = self.clock_read, None
+            self.refresh_timing["clock"]["consumed_monotonic"] = now
+            try:
+                self.session.clock_evidence = completed.result()
+            except TestnetClockUnavailable:
+                # The shared discipline publishes rejection and expiry itself.
+                self.refresh_timing["clock"]["refused"] = True
+        if discipline.refresh_due or discipline.validation_retry_due:
+            self.clock_read = self._background_read(
+                "clock", now,
+                lambda: _read_testnet_clock_evidence(discipline, self.session.rest_api, self.clock),
+            )
 
     def advance(self) -> None:
         """Only collect read-only REST facts off the single durable writer."""
@@ -5224,6 +5291,9 @@ class _ExtendedTestnetObservation:
         else:
             evidence_lifetime["account"] = _MAX_TESTNET_BBO_AGE_SECONDS - account_age
         clock_report = session.clock_discipline.report() if session.clock_discipline is not None else {}
+        clock_read_timing = self.refresh_timing.get("clock", {})
+        worker_begin = clock_read_timing.get("started_monotonic")
+        worker_end = clock_read_timing.get("completed_monotonic")
         if not clock_report.get("calibration_evidence_id") or not clock_report.get("validation_evidence_id"):
             unknown.append(str(clock_report.get("reason") or "clock_evidence_unavailable"))
         elif clock_report.get("placement_ready") is not True:
@@ -5347,6 +5417,11 @@ class _ExtendedTestnetObservation:
             "previous_monitor_capture_ms": self.last_capture_ms,
             "runtime_processing_ms": self.processing_ms,
             "clock_refresh_ms": self.clock_refresh_ms,
+            "clock_worker_last_ms": (
+                (worker_end - worker_begin) * 1000
+                if worker_begin is not None and worker_end is not None else None
+            ),
+            "clock_worker_pending": self.clock_read is not None and not self.clock_read.done(),
             "account_and_kline_refresh_ms": self.account_and_kline_refresh_ms,
             "previous_dispatch_ms": self.previous_dispatch_ms,
             "allocation_processing_position": allocation.processing_position,
@@ -5464,7 +5539,7 @@ def run_testnet_active_session(
     observing = action == "observe"
     if observing != session.order_disabled or (
         observing and (
-            adapter is not None or not observe_seconds or observe_seconds > 3600
+            adapter is not None or observe_seconds is None or not 1 <= observe_seconds <= 21600
             or monitor_evidence_file is None or stop_command_applied
             or session.config.mode is not TestnetMode.STRATEGY
         )
@@ -5638,6 +5713,8 @@ def run_testnet_active_session(
                             ("awaiting_initial_monitored_dispatch",)
                             if require_endurance_checkpoint and action == "start" else ()
                         ),
+                        hourly_summaries=observing,
+                        start_on_first_sample=observing,
                         provenance={
                             "session_identity": getattr(session.seed, "run_id", None),
                             "active_since_utc": active_since.value.isoformat(),
@@ -5690,14 +5767,18 @@ def run_testnet_active_session(
                 clock_refresh_started = monotonic()
                 if observer is not None:
                     observer.processing_ms = (clock_refresh_started - processing_started) * 1000
-                _refresh_testnet_clock_if_due(session, clock=wall_clock)
+                if observing:
+                    assert observer is not None
+                    observer.advance_observation_clock()
+                else:
+                    _refresh_testnet_clock_if_due(session, clock=wall_clock)
                 if observer is not None:
                     refresh_started = monotonic()
                     observer.clock_refresh_ms = (refresh_started - clock_refresh_started) * 1000
                     observer.advance()
                     observer.account_and_kline_refresh_ms = (monotonic() - refresh_started) * 1000
                     checkpoint_due = (
-                        require_endurance_checkpoint and first_hour_checkpoint is None
+                        (require_endurance_checkpoint or observing) and first_hour_checkpoint is None
                         and observer.monitor.elapsed_seconds >= 3600
                     )
                     sampled = observer.capture(force=checkpoint_due)
@@ -5709,7 +5790,7 @@ def run_testnet_active_session(
                         break
                     if checkpoint_due:
                         first_hour_checkpoint = observer.first_hour_checkpoint()
-                        if first_hour_checkpoint["failed_checks"]:
+                        if require_endurance_checkpoint and first_hour_checkpoint["failed_checks"]:
                             stop_reason = "first_hour_qualification_failed"
                             break
                     if require_endurance_checkpoint and sampled and observer.critical_reason is not None:
@@ -5742,6 +5823,8 @@ def run_testnet_active_session(
                 stop_reason = "active_window_expired"
         if observer is not None:
             observer.capture(final=True)
+            if observing and first_hour_checkpoint is None and observer.monitor.elapsed_seconds >= 3600:
+                first_hour_checkpoint = observer.first_hour_checkpoint()
         apply_stop_and_drain()
     except KeyboardInterrupt:
         stop_reason = "operator_interrupt"
@@ -5780,6 +5863,7 @@ def run_testnet_active_session(
             "run_id": session.seed.run_id,
             "configuration_id": session.seed.active_epoch.configuration.configuration_id,
             "clock": session.clock_discipline.report() if session.clock_discipline is not None else None,
+            "first_hour_checkpoint": first_hour_checkpoint,
         }
 
     try:
@@ -7128,6 +7212,7 @@ def _open_existing_testnet_application_session(
             generation_identity=replacement_generation.source_identity,
             received_at=wall_clock(),
             venue_server_time_ms=kline_server_time_ms,
+            receipt_clock=wall_clock,
         )
         previous_klines = runtime.testnet_latest_closed_klines(
             limit=config.initial_kline_bars,
@@ -7671,6 +7756,7 @@ def _run_order_disabled_endurance(
     config: TestnetApplicationConfig,
     *,
     monitor_path: Path,
+    observe_seconds: int,
     trace: TestnetReadinessTrace,
     clock: Callable[[], DomainTime] | None,
 ) -> dict[str, object]:
@@ -7682,11 +7768,11 @@ def _run_order_disabled_endurance(
     )
     try:
         # A short read-only overlap is collected after the fixed observation window.
-        trace.begin_observation(3600 + 30)
+        trace.begin_observation(observe_seconds + 30)
         session.active_trace = trace
         report = run_testnet_active_session(
             session, None, action="observe", operator_id="read-only",
-            monitor_evidence_file=monitor_path, observe_seconds=3600,
+            monitor_evidence_file=monitor_path, observe_seconds=observe_seconds,
         )
     finally:
         session.close()
@@ -7733,10 +7819,11 @@ def main(
     diagnostic.add_argument("--observe-seconds", type=int, default=75, choices=range(1, 301), metavar="1..300")
     diagnostic.add_argument("--evidence-file", type=Path, required=True)
     observation = subparsers.add_parser(
-        "endurance-observation", help="observe the real strategy runtime for one hour without order authority",
+        "endurance-observation", help="observe the real strategy runtime without order authority",
     )
     observation.add_argument("--evidence-file", type=Path, required=True)
     observation.add_argument("--monitor-evidence-file", type=Path, required=True)
+    observation.add_argument("--observe-seconds", type=int, choices=(3600, 21600), default=3600)
     for name in (
         "status", "plan-preview", "start", "stop", "restart", "smoke-second",
         "recover-terminal-identity",
@@ -7823,7 +7910,8 @@ def main(
         assert monitor_path is not None and monitor_trace is not None
         try:
             payload = _run_order_disabled_endurance(
-                config, monitor_path=monitor_path, trace=monitor_trace, clock=clock,
+                config, monitor_path=monitor_path, observe_seconds=args.observe_seconds,
+                trace=monitor_trace, clock=clock,
             )
         except Exception as error:
             payload = {

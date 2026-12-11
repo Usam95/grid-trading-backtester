@@ -128,6 +128,8 @@ class TestnetActiveRunMonitor:
         elapsed_before_monitor: float = 0.0,
         provenance: dict[str, Any] | None = None,
         initial_failed_reasons: tuple[str, ...] = (),
+        hourly_summaries: bool = False,
+        start_on_first_sample: bool = False,
     ) -> None:
         if active_seconds <= 0:
             raise ValueError("active_seconds must be positive")
@@ -142,6 +144,7 @@ class TestnetActiveRunMonitor:
         self._next_due = now
         self._next_heartbeat = now
         self._provenance = self._redacted_json(provenance or {})
+        self._start_on_first_sample = start_on_first_sample
         self._valid_until: int = 0
         self._coverage_gap_count = 0
         self._coverage_gaps: deque[dict[str, Any]] = deque(maxlen=_MAX_RECENT_COVERAGE_GAPS)
@@ -172,6 +175,8 @@ class TestnetActiveRunMonitor:
         self._thread_max: int | None = None
         self._last_resource_sample: dict[str, int | float | None] = {}
         self._interval_written = int(offset // _SNAPSHOT_SECONDS)
+        self._hourly_summaries = hourly_summaries
+        self._hour_written = int(offset // 3600)
         self._terminal_written = False
         self.monitor_error: str | None = None
         self._write_failures = 0
@@ -184,6 +189,8 @@ class TestnetActiveRunMonitor:
 
     @property
     def elapsed_seconds(self) -> float:
+        if self._start_on_first_sample:
+            return 0.0
         if self._terminal_elapsed is not None:
             return self._terminal_elapsed
         return min(self.active_seconds, max(0.0, self._monotonic() - self._started))
@@ -208,9 +215,15 @@ class TestnetActiveRunMonitor:
             if self._terminal_written:
                 return ()
             now = self._monotonic()
-            elapsed = min(self.active_seconds, max(0.0, now - self._started))
             if not (final or transition or now >= self._next_due):
                 return ()
+            if self._start_on_first_sample:
+                # The exploratory window starts at its first sample. Setup time
+                # is outside that window and receives no readiness credit.
+                self._started = self._next_due = now
+                self._start_on_first_sample = False
+                self._provenance["active_since_utc"] = self._wall_clock().astimezone(timezone.utc).isoformat()
+            elapsed = min(self.active_seconds, max(0.0, now - self._started))
             observed = now if evidence_observed_monotonic is None else evidence_observed_monotonic
             try:
                 safe_details = self._redacted_json(details)
@@ -243,6 +256,7 @@ class TestnetActiveRunMonitor:
                             "account_received_at_utc", "clock_evidence_ids",
                             "allocation_processing_position", "source_evidence_hold_seconds",
                             "runtime_processing_ms", "clock_refresh_ms", "account_and_kline_refresh_ms",
+                            "clock_worker_pending", "clock_worker_last_ms",
                             "previous_dispatch_ms", "previous_monitor_capture_ms",
                             "public_transport_gap", "private_transport_gap",
                         ) if key in safe_details
@@ -251,7 +265,8 @@ class TestnetActiveRunMonitor:
             )
             self._sample_resources()
             if now >= self._next_due:
-                self._next_due = now + _SAMPLE_SECONDS
+                missed_ticks = math.floor((now - self._next_due) / _SAMPLE_SECONDS)
+                self._next_due += (missed_ticks + 1) * _SAMPLE_SECONDS
             self._last_write_ms = 0.0
             written: list[Path] = []
             due_interval = int(elapsed // _SNAPSHOT_SECONDS)
@@ -264,6 +279,24 @@ class TestnetActiveRunMonitor:
                     break
                 self._interval_written = index
                 written.append(destination)
+            due_hour = int(elapsed // 3600)
+            while self._hourly_summaries and self._hour_written < due_hour:
+                hour = self._hour_written + 1
+                path = self.path.with_name(f"{self.path.stem}.hour-{hour:04d}.json")
+                if not self._write(path, {
+                    "schema_version": "testnet-exploratory-hour/v1",
+                    "hour": hour,
+                    "observed_at_utc": self._wall_clock().astimezone(timezone.utc).isoformat(),
+                    "readiness_at_hour_boundary": self.qualification_at(hour * 3600),
+                    "samples": self._samples,
+                    "latest_redacted_details": self._last_details,
+                    "resources": dict(self._last_resource_sample),
+                    "sqlite": _sqlite_sizes(self._database_path),
+                    "provenance": self._provenance,
+                }):
+                    break
+                self._hour_written = hour
+                written.append(path)
             if self._samples == 1:
                 startup = self.path.with_name(f"{self.path.stem}.startup.json")
                 self._write(startup, self._snapshot("startup", elapsed))
@@ -309,6 +342,15 @@ class TestnetActiveRunMonitor:
             "observed_at_utc": self._wall_clock().astimezone(timezone.utc).isoformat(),
             "provenance": self._provenance,
             **report,
+        })
+
+    def write_kline_conflict(self, index: int, details: dict[str, Any]) -> bool:
+        destination = self.path.with_name(f"{self.path.stem}.kline-conflict-{index:04d}.json")
+        return self._write(destination, {
+            "schema_version": "testnet-kline-overlap-conflict/v1",
+            "observed_at_utc": self._wall_clock().astimezone(timezone.utc).isoformat(),
+            "provenance": self._provenance,
+            "details": details,
         })
 
     @staticmethod

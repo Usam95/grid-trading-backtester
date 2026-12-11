@@ -618,7 +618,9 @@ def test_order_disabled_overlap_refuses_strategy_and_retains_the_conflict(monkey
         order_disabled=True, observation_incidents={}, latest_closed_klines=previous,
         active_market_generation=SimpleNamespace(source_identity=generation),
     )
-    observer = testnet_application._ExtendedTestnetObservation(session, None, clock=lambda: _NOW)
+    monitor_file = tmp_path / "observer.json"
+    monitor = testnet_application.TestnetActiveRunMonitor(monitor_file, 3600)
+    observer = testnet_application._ExtendedTestnetObservation(session, monitor, clock=lambda: _NOW)
     observer.next_overlap_at = observer.next_klines_at = float("inf")
     observer.refresh_timing["kline"] = {}
     observer.klines = Future()
@@ -629,6 +631,12 @@ def test_order_disabled_overlap_refuses_strategy_and_retains_the_conflict(monkey
     assert session.observation_incidents["kline_overlap"]["details"]["differing_fields"] == {
         "volume": {"prior": "1.0", "replacement": "2.0"},
     }
+    recorded = json.loads(monitor_file.with_name("observer.kline-conflict-0001.json").read_text())
+    assert recorded["details"]["prior_public_row"]["row"]["volume"] == "1.0"
+    assert recorded["details"]["replacement_public_row"]["row"]["volume"] == "2.0"
+    assert recorded["details"]["replacement_public_row"]["source_payload_sha256"] == (
+        disagreeing[-1].source_payload_sha256
+    )
 
     admitted = []
     monkeypatch.setattr(
@@ -3180,6 +3188,7 @@ def test_testnet_restart_collects_order_cursor_and_account_overlap_before_reopen
                     origin_account_marker=SimpleNamespace(update_time_ms=0),
                     account_scope_id=scope_id,
                     generation_id=generation_id,
+                        limits=config.runtime_limits(),
                 ),
                 seed=SimpleNamespace(
                     active_epoch=SimpleNamespace(

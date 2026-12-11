@@ -2,12 +2,14 @@
 
 from datetime import datetime, timedelta, timezone
 import json
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
 from gridlab.canonical.events import DomainTime
 from gridlab.runtime import testnet_application as application
+from gridlab.runtime.testnet_active_monitor import TestnetActiveRunMonitor
 from gridlab.runtime.testnet_transport import (
     OrderDisabledTestnetRestTransport,
     _SubscriptionOnlyTestnetWebSocket,
@@ -90,3 +92,67 @@ def test_actual_observer_continues_to_deadline_without_start_or_dispatch(monkeyp
             session, object(), action="observe", operator_id="recorded",
             monitor_evidence_file=monitor_path, observe_seconds=4,
         )
+
+
+def test_held_clock_worker_does_not_block_monitor_capture(monkeypatch, tmp_path):
+    entered, release = Event(), Event()
+    elapsed = [0.0]
+    original, renewed = object(), object()
+    discipline = SimpleNamespace(refresh_due=True, validation_retry_due=False)
+    session = SimpleNamespace(
+        clock_discipline=discipline, clock_evidence=original, rest_api=None,
+        market_gap_open=False, private_gap_open=SimpleNamespace(is_set=lambda: False),
+    )
+    monitor = TestnetActiveRunMonitor(
+        tmp_path / "session.json", 10, lambda: elapsed[0], resource_reader=lambda: {},
+    )
+    observer = application._ExtendedTestnetObservation(session, monitor, clock=lambda: None)
+
+    def clock_read(*_args):
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("test did not release the worker")
+        return renewed
+
+    monkeypatch.setattr(application, "_read_testnet_clock_evidence", clock_read)
+    observer._facts = lambda: ((), {"unknown_gates": [], "evidence_hold_seconds": 1.25})
+    observer.advance_observation_clock()
+    worker = observer.clock_read
+    assert entered.wait(1)
+    try:
+        for second in range(4):
+            elapsed[0] = float(second)
+            observer.advance_observation_clock()
+            assert observer.clock_read is worker
+            assert observer.capture()
+            assert session.clock_evidence is original
+        assert monitor.qualification_at(3)["unknown_seconds"] == 0
+    finally:
+        release.set()
+    assert worker.result(timeout=1) is renewed
+    discipline.refresh_due = False
+    observer.advance_observation_clock()
+    assert session.clock_evidence is renewed
+    assert observer.clock_read is None
+
+
+def test_six_hour_monitor_preserves_all_checkpoint_cutoffs(tmp_path):
+    elapsed = [20.0]
+    monitor_path = tmp_path / "six.json"
+    monitor = TestnetActiveRunMonitor(
+        monitor_path, 21600, lambda: elapsed[0], resource_reader=lambda: {},
+        hourly_summaries=True, start_on_first_sample=True,
+    )
+    monitor.observe((), {}, valid_for_seconds=1.25)
+    for second in range(1, 21601):
+        elapsed[0] = 20 + second
+        monitor.observe(("injected_quote_refusal",) if 100 <= second < 105 else (), {},
+                        valid_for_seconds=1.25, final=second == 21600)
+    assert monitor.elapsed_seconds == 21600
+    for hour in range(1, 7):
+        assert (tmp_path / f"six.hour-{hour:04d}.json").exists()
+    assert len(list(tmp_path.glob("six.interval-*.json"))) == 72
+    score = monitor.qualification_at(21600)
+    assert score["ready_seconds"] == 21595
+    assert score["known_unavailable_seconds"] == 5
+    assert score["unknown_seconds"] == 0
