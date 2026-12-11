@@ -217,6 +217,10 @@ class CommandLifecycle(str, Enum):
     UNRESOLVED = "UNRESOLVED"
 
 
+class _TestnetBuyCapacityExhausted(ValueError):
+    """A new BUY would consume capacity owed to an inventory-backed SELL."""
+
+
 class RuntimeCrashBoundary(str, Enum):
     INPUT_ADMITTED = "INPUT_ADMITTED"
     CONSEQUENCE_COMPUTED = "CONSEQUENCE_COMPUTED"
@@ -3005,6 +3009,8 @@ def _encode_testnet_context(context: TestnetRuntimeContextV1) -> dict[str, Any]:
             "fee_headroom_quote_equivalent": limits.fee_headroom_quote_equivalent.to_payload(),
             "readiness_deadline_seconds": limits.readiness_deadline_seconds,
             "active_duration_seconds": limits.active_duration_seconds,
+            **({"fill_observation_candidate": limits.fill_observation_candidate}
+               if limits.fill_observation_candidate is not None else {}),
         },
     }
 
@@ -3103,6 +3109,7 @@ def _decode_testnet_context(payload: dict[str, Any]) -> TestnetRuntimeContextV1:
             ),
             readiness_deadline_seconds=int(limits["readiness_deadline_seconds"]),
             active_duration_seconds=int(limits["active_duration_seconds"]),
+            fill_observation_candidate=limits.get("fill_observation_candidate"),
         ),
     )
 
@@ -8076,6 +8083,35 @@ class SQLiteModeIsolatedRuntime:
             return None
         return TestnetPlanAuthorization.from_payload(json.loads(str(row[0])))
 
+    def _testnet_initial_buy_cycle(self, intent: ManagedCommandIntent):
+        from gridlab.canonical.initial_epoch import evaluate_adjacent_maker_cycle
+
+        epoch = self._seed.active_epoch
+        exact = intent.exact_order_intent
+        if epoch is None or exact is None or exact.role != "initial_buy":
+            raise ValueError("the reviewed Testnet BUY lacks its canonical paired rung")
+        left = epoch.plan.rungs[int(exact.rung_id.removeprefix("rung:"))]
+        right = epoch.plan.rungs[int(exact.paired_rung_id.removeprefix("rung:"))]
+        if left.buy_price != exact.price or right.sell_price != exact.paired_price:
+            raise ValueError("the reviewed Testnet BUY and paired SELL prices diverge from the epoch")
+        return evaluate_adjacent_maker_cycle(
+            left=left, right=right, buy_quantity=exact.base_quantity.decimal,
+            principal=exact.fixed_quote_principal.decimal,
+            maker_fee=epoch.configuration.maker_fee, venue_rules=self._seed.venue_rules,
+        )
+
+    def testnet_reviewed_initial_buy_cycles(self):
+        """Return economics for the exact saved BUYs, including BUY/BUY neighbors."""
+        self.testnet_context
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT intents_json FROM runtime_testnet_plan_state WHERE singleton = 1"
+            ).fetchone()
+        if row is None:
+            return ()
+        intents = (_decode_intent(item) for item in json.loads(str(row[0]))["intents"])
+        return tuple(self._testnet_initial_buy_cycle(intent) for intent in intents if intent.side == "BUY")
+
     def _testnet_canonical_initial_plan(
         self,
         connection: sqlite3.Connection,
@@ -8352,6 +8388,34 @@ class SQLiteModeIsolatedRuntime:
             notional = intent.price.decimal * intent.quantity.decimal
             if notional > context.limits.max_order_quote_notional.decimal:
                 raise ValueError("canonical initial plan exceeds the Testnet per-order notional cap")
+            if context.limits.fill_observation_candidate is not None:
+                cycle = self._testnet_initial_buy_cycle(intent)
+                sell_notional = cycle.paired_sell_notional.decimal
+                maximum = self._seed.venue_rules.maximum_notional
+                if (
+                    not cycle.minimum_quantity_met
+                    or not cycle.paired_sell_minimum_notional_met
+                    or cycle.net_cycle_margin.decimal <= 0
+                    or sell_notional > context.limits.max_order_quote_notional.decimal
+                    or (maximum is not None and sell_notional > maximum.decimal)
+                ):
+                    raise TestnetStartRefusal(
+                        "FILL_PROFILE_PAIRED_ECONOMICS_REFUSED",
+                        "a selected BUY lacks a filter-valid positive rounded paired SELL",
+                        details={
+                            "buy_price": str(intent.price.decimal),
+                            "paired_sell_price": str(cycle.quantized_sell_price.decimal),
+                            "sellable_base": str(cycle.net_sell_quantity.decimal),
+                            "net_cycle_margin_usdt": str(cycle.net_cycle_margin.decimal),
+                            "paired_sell_notional": str(sell_notional),
+                        },
+                    )
+                if intent.price.decimal >= Decimal(str(bbo[3])):
+                    raise TestnetStartRefusal(
+                        "FILL_PROFILE_BUY_NOT_PASSIVE",
+                        "a selected LIMIT_MAKER BUY meets or exceeds the executable ask",
+                        details={"buy_price": str(intent.price.decimal), "ask": str(bbo[3])},
+                    )
         risk_limits_identity = content_identity("testnet-run-limits/v1", context.limits)
         preview = preview_plan(
             epoch_id=epoch.epoch_id,
@@ -9256,7 +9320,11 @@ class SQLiteModeIsolatedRuntime:
                 stopped = self.testnet_stop_budget_snapshot().stop_reason is not None
             except Exception:
                 stopped = True
-            if not stopped and any(marker in message for marker in retryable_markers):
+            if isinstance(exc, _TestnetBuyCapacityExhausted):
+                # This chain ended normally. Keep the durable refusal for
+                # replay without disabling other outstanding paired sells.
+                disposition = TestnetFillConsequenceDisposition.REFUSED
+            elif not stopped and any(marker in message for marker in retryable_markers):
                 disposition = TestnetFillConsequenceDisposition.DEFERRED
             else:
                 disposition = TestnetFillConsequenceDisposition.REFUSED
@@ -16632,6 +16700,35 @@ class SQLiteModeIsolatedRuntime:
                 batch_history.active = False
             connection.close()
 
+    @staticmethod
+    def _testnet_uncovered_buy_count(connection: sqlite3.Connection) -> int:
+        # A binding is created at dispatch, so authorized pending BUYs must
+        # participate even before a binding or allocation order exists.
+        return int(connection.execute(
+            """
+            WITH authorized AS (
+                SELECT command_id, intent_json FROM runtime_testnet_authorized_intents
+                UNION
+                SELECT command_id, intent_json FROM runtime_testnet_consequence_authorizations
+            ), buys AS (
+                SELECT DISTINCT json_extract(a.intent_json, '$.managed_order_id') AS order_id
+                FROM authorized a
+                WHERE json_extract(a.intent_json, '$.side') = 'BUY'
+            )
+            SELECT COUNT(*) FROM buys
+            LEFT JOIN runtime_testnet_order_bindings b ON b.managed_order_id = buys.order_id
+            WHERE NOT (
+                COALESCE(b.order_status, '') IN ('CANCELED', 'CANCELLED', 'REJECTED', 'EXPIRED')
+                AND b.reconciliation_required = 0
+                AND trim(b.cumulative_base_quantity, '0.') = ''
+            ) AND NOT EXISTS (
+                SELECT 1 FROM authorized a
+                WHERE json_extract(a.intent_json, '$.side') = 'SELL'
+                AND json_extract(a.intent_json, '$.exact_order_intent.origin_order_id') = buys.order_id
+            )
+            """
+        ).fetchone()[0])
+
     def _reserve_testnet_placement_intent_budget(
         self,
         connection: sqlite3.Connection,
@@ -16680,6 +16777,15 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Testnet durable placement-intent budget is missing")
         current = int(budget[0])
         reserved = current + len(uncounted)
+        new_buys = sum(intent.side == "BUY" for intent in uncounted)
+        if context.limits.fill_observation_candidate is not None and new_buys:
+            uncovered = self._testnet_uncovered_buy_count(connection)
+            if reserved + uncovered + new_buys > context.limits.max_new_placement_intents:
+                raise _TestnetBuyCapacityExhausted(
+                    "testnet_buy_capacity_reserved_for_paired_sells: "
+                    f"spent={current}, uncovered_buys={uncovered}, new_buys={new_buys}, "
+                    f"placement_limit={context.limits.max_new_placement_intents}"
+                )
         if reserved > context.limits.max_new_placement_intents:
             raise ValueError("Testnet placement intent budget is exhausted")
         updated = connection.execute(

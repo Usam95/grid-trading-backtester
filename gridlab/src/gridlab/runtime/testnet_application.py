@@ -34,6 +34,11 @@ from gridlab.runtime.binance_public import (
 )
 from gridlab.runtime.clock_ports import ClockCalibration, PlacementClock
 from gridlab.runtime.contracts import (
+    TESTNET_FILL_OBSERVATION_CANDIDATES,
+    TESTNET_FILL_OBSERVATION_MAX_INTENTS,
+    TESTNET_FILL_OBSERVATION_PROFILE,
+)
+from gridlab.runtime.contracts import (
     MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE,
     validate_testnet_active_duration_seconds,
 )
@@ -282,6 +287,7 @@ class TestnetApplicationConfig:
     account_scope_label: str = "local-testnet-account"
     allocation_label: str = "grid-1"
     run_label: str = "run-1"
+    fill_observation_candidate: str | None = None
     credential_provider: TestnetCredentialProvider = field(
         default_factory=EnvironmentTestnetCredentialProvider,
         repr=False,
@@ -300,6 +306,7 @@ class TestnetApplicationConfig:
         values = os.environ if environ is None else environ
         return cls(
             mode=values.get("GRIDLAB_TESTNET_MODE", TestnetMode.STRATEGY.value),
+            fill_observation_candidate=values.get("GRIDLAB_TESTNET_FILL_CANDIDATE"),
             database_path=Path(
                 values.get(
                     "GRIDLAB_TESTNET_DATABASE",
@@ -403,6 +410,17 @@ class TestnetApplicationConfig:
             1 <= self.readiness_deadline_seconds <= _MAX_READINESS_SECONDS
         ):
             raise ValueError("readiness deadline must be between 1 and 300 seconds")
+        if self.fill_observation_candidate is not None and (
+            self.fill_observation_candidate not in TESTNET_FILL_OBSERVATION_CANDIDATES
+            or self.mode is not TestnetMode.STRATEGY or self.symbol != "ETHUSDT"
+            or self.active_duration_seconds != 21_600
+            or self.grid_quote_principal_usdt != Decimal("15")
+            or self.initial_quote_allocation_usdt != Decimal("150")
+            or self.initial_base_allocation != 0
+            or self.fee_headroom_usdt != Decimal("5")
+            or self.fee_reserves
+        ):
+            raise ValueError("the fill-observation candidate requires the ETHUSDT 15/150 zero-base six-hour profile")
 
         if self.mode is TestnetMode.ORDER_SMOKE:
             defaults = {
@@ -428,7 +446,9 @@ class TestnetApplicationConfig:
             }
             ceilings = {
                 "max_open_managed_orders": 4,
-                "max_new_placement_intents": 8,
+                "max_new_placement_intents": (
+                    TESTNET_FILL_OBSERVATION_MAX_INTENTS if self.fill_observation_candidate else 8
+                ),
                 "max_managed_capital_usdt": Decimal(MAX_TESTNET_STRATEGY_MANAGED_CAPITAL_QUOTE),
             }
         for field_name, default in defaults.items():
@@ -625,12 +645,22 @@ class TestnetApplicationConfig:
             ),
             readiness_deadline_seconds=self.readiness_deadline_seconds,
             active_duration_seconds=self.active_duration_seconds,
+            fill_observation_candidate=self.fill_observation_candidate,
         )
 
     @property
     def strategy_rung_count(self) -> int:
         """Use the canonical two-bound minimum for the passive smoke bootstrap."""
+        if self.fill_observation_candidate is not None:
+            return TESTNET_FILL_OBSERVATION_CANDIDATES[self.fill_observation_candidate][0]
         return 2 if self.mode is TestnetMode.ORDER_SMOKE else 3
+
+    @property
+    def strategy_geometry(self) -> tuple[str, str, str, str]:
+        if self.fill_observation_candidate is None:
+            return "0.025", "0.03", "0.03", "0.01"
+        _, normal, high = TESTNET_FILL_OBSERVATION_CANDIDATES[self.fill_observation_candidate]
+        return normal, high, high, "0"
 
     @property
     def capital_accounting_definition(self) -> str:
@@ -1273,6 +1303,7 @@ def build_testnet_runtime_seed(
     reference_price = ExactDecimal.parse(
         candles[-1].close.source, kind="price"
     )
+    normal_width, high_width, max_width, upward_shift = config.strategy_geometry
     policy = AdaptationPolicy(
         schema_version="adaptation-policy/v1",
         observation_window=timedelta(minutes=5),
@@ -1285,10 +1316,10 @@ def build_testnet_runtime_seed(
         transition_cooldown=timedelta(minutes=2),
         transition_expiry=timedelta(minutes=5),
         maximum_transitions_per_day=2,
-        normal_width=ExactDecimal.parse("0.025", kind="ratio"),
-        high_volatility_width=ExactDecimal.parse("0.03", kind="ratio"),
-        maximum_width=ExactDecimal.parse("0.03", kind="ratio"),
-        maximum_upward_shift=ExactDecimal.parse("0.01", kind="ratio"),
+        normal_width=ExactDecimal.parse(normal_width, kind="ratio"),
+        high_volatility_width=ExactDecimal.parse(high_width, kind="ratio"),
+        maximum_width=ExactDecimal.parse(max_width, kind="ratio"),
+        maximum_upward_shift=ExactDecimal.parse(upward_shift, kind="ratio"),
     )
     if quote_allocation <= config.fee_headroom_usdt:
         raise ValueError(
@@ -6348,6 +6379,11 @@ def reopen_testnet_application(
     path = config.database_path.expanduser()
     snapshot = runtime_class.load_testnet_seed_snapshot(path)
     context = snapshot.context
+    if (
+        context.limits.fill_observation_candidate is not None
+        or config.fill_observation_candidate is not None
+    ) and config.runtime_limits() != context.limits:
+        raise ValueError("fill-observation settings do not match the journal's persisted limits")
     symbol = (
         snapshot.seed.active_epoch.configuration.symbol
         if snapshot.seed.active_epoch is not None
@@ -7672,6 +7708,10 @@ def main(
                         session.economic_diagnostic if session is not None else None
                     ),
                 )
+                if config.fill_observation_candidate is not None:
+                    payload["selected_buy_cycle_economics"] = _economic_json_value(
+                        runtime.testnet_reviewed_initial_buy_cycles()
+                    )
                 if session is not None and session.clock_discipline is not None:
                     payload["clock_sync"] = session.clock_discipline.report()
             except TestnetStartRefusal as refusal:
@@ -7939,6 +7979,13 @@ def _public_configuration_report(config: TestnetApplicationConfig) -> dict[str, 
         "readiness_deadline_seconds": limits.readiness_deadline_seconds,
         "active_duration_seconds": limits.active_duration_seconds,
         "active_session_profile": "extended_strategy" if limits.extended_strategy_duration else limits.purpose,
+        "strategy_profile": TESTNET_FILL_OBSERVATION_PROFILE if config.fill_observation_candidate else "baseline",
+        "fill_observation_candidate": config.fill_observation_candidate,
+        "strategy_rung_count": config.strategy_rung_count,
+        "strategy_geometry": dict(zip(
+            ("normal_half_width", "high_volatility_half_width", "maximum_half_width", "maximum_upward_shift"),
+            config.strategy_geometry, strict=True,
+        )),
         "max_open_managed_orders": limits.max_open_managed_orders,
         "max_new_placement_intents": limits.max_new_placement_intents,
         "max_order_quote_notional_usdt": str(limits.max_order_quote_notional.decimal),
@@ -8082,6 +8129,8 @@ def _testnet_plan_preview_report(
         "start_confirmed": False,
         "plan_confirmation_required": True,
         "preview_digest": preview.preview_digest,
+        "configuration_id": preview.configuration_id,
+        "fill_observation_candidate": config.fill_observation_candidate,
         "epoch_id": preview.epoch_id,
         "generation_id": preview.generation_id,
         "venue_rules_id": preview.venue_rules_id,

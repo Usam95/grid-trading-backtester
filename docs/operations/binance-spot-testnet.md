@@ -76,6 +76,17 @@ cutoff. Risk and quote limits apply independently of the monitor.
 For a pinned unattended run, verify the clean revision before launch and
 provide its full Git SHA in `GRIDLAB_TESTNET_SOURCE_REVISION`.
 
+The explicitly authorized `ethusdt-fill-observation-6h` profile uses
+`GRIDLAB_TESTNET_FILL_CANDIDATE` with a reviewed candidate name and the
+same setting at preview, START, restart and STOP. The reviewed `five-250`
+variant uses five geometric rungs, ±2.5% normal width, ±3.0%
+high-volatility and maximum width, and zero upward shift. The runtime
+checks the exact selected BUYs and their paired SELL economics. The
+profile supports at most 60 admitted placement intents and reserves
+future placement capacity for uncovered BUY chains before admitting
+another BUY. Use the approved 15 USDT principal, 150 USDT allocation
+and zero initial ETH. See the [candidate comparison](../../analysis-reports/testnet/ticket-164-fill-observation-profile.md).
+
 The Testnet strategy's configured one-minute Kline stream permits up to
 15.000 seconds of local monotonic queue residence, inclusive. The allowance
 follows the validated stream, symbol and Kline identity through ordinary

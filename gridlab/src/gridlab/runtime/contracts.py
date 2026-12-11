@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
-from gridlab.canonical._identity import content_identity
+from gridlab.canonical._identity import content_identity, identity_payload
 from gridlab.canonical.adaptation import AdaptationObservation
 from gridlab.canonical.epoch_transition import EpochTransitionFacts, LateFillPosting, OldEpochOrder
 from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
@@ -711,6 +711,16 @@ def validate_testnet_active_duration_seconds(purpose: str, duration_seconds: obj
     return duration_seconds
 
 
+TESTNET_FILL_OBSERVATION_PROFILE = "ethusdt-fill-observation-6h"
+TESTNET_FILL_OBSERVATION_CANDIDATES = {
+    "five-150": (5, "0.015", "0.020"),
+    "five-100": (5, "0.010", "0.015"),
+    "five-250": (5, "0.025", "0.030"),
+    "three-100": (3, "0.010", "0.015"),
+}
+TESTNET_FILL_OBSERVATION_MAX_INTENTS = 60
+
+
 @dataclass(frozen=True, slots=True)
 class TestnetRunLimitsV1:
     __test__ = False
@@ -725,6 +735,16 @@ class TestnetRunLimitsV1:
     fee_headroom_quote_equivalent: ExactDecimal
     readiness_deadline_seconds: int
     active_duration_seconds: int
+    fill_observation_candidate: str | None = None
+
+    def identity_payload(self) -> dict[str, object]:
+        # Preserve identities of journals and previews created without the
+        # named profile before the optional discriminator was introduced.
+        return {
+            entry.name: identity_payload(getattr(self, entry.name))
+            for entry in fields(self)
+            if entry.name != "fill_observation_candidate" or self.fill_observation_candidate is not None
+        }
 
     @property
     def extended_strategy_duration(self) -> bool:
@@ -746,6 +766,11 @@ class TestnetRunLimitsV1:
         ):
             raise ValueError("Testnet readiness deadline must be from 1 to 300 seconds")
         validate_testnet_active_duration_seconds(self.purpose, self.active_duration_seconds)
+        if self.fill_observation_candidate is not None and (
+            self.fill_observation_candidate not in TESTNET_FILL_OBSERVATION_CANDIDATES
+            or self.purpose != "strategy_run" or self.active_duration_seconds != 21_600
+        ):
+            raise ValueError("the fill-observation candidate requires the named six-hour strategy profile")
         for name in (
             "max_order_quote_notional",
             "max_managed_capital_quote_equivalent",
@@ -778,8 +803,9 @@ class TestnetRunLimitsV1:
             if self.max_managed_capital_quote_equivalent.decimal > 55:
                 raise ValueError("smoke managed-capital limit cannot exceed 55 quote units")
         else:
-            if self.max_open_managed_orders > 4 or self.max_new_placement_intents > 8:
-                raise ValueError("strategy limits cannot exceed four open orders or eight intents")
+            intent_ceiling = TESTNET_FILL_OBSERVATION_MAX_INTENTS if self.fill_observation_candidate else 8
+            if self.max_open_managed_orders > 4 or self.max_new_placement_intents > intent_ceiling:
+                raise ValueError(f"strategy limits cannot exceed four open orders or {intent_ceiling} intents")
             if self.max_cumulative_quote_notional is not None:
                 raise ValueError("strategy-run cumulative quote limit must remain unspecified")
             if (
@@ -828,6 +854,8 @@ class TestnetRuntimeContextV1:
             raise ValueError("Ticket 164 Testnet runtime requires uppercase base and USDT quote assets")
         if type(self.limits) is not TestnetRunLimitsV1:
             raise TypeError("Testnet runtime context requires typed run limits")
+        if self.limits.fill_observation_candidate is not None and self.base_asset != "ETH":
+            raise ValueError("the named fill-observation strategy requires ETHUSDT")
         from gridlab.runtime.testnet import TestnetAccountMarker, TestnetGeneration
 
         if type(self.testnet_generation) is not TestnetGeneration:

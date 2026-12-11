@@ -2438,25 +2438,29 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
         private_frame_pump=_Resource(),
     )
     if active_seconds == 21600:
-        class RecordedCheckpointObserver:
+        class RecordedCheckpointObserver(testnet_application._ExtendedTestnetObservation):
             monitor_error = None
             critical_reason = None
             startup_verified = True
-
-            def __init__(self, _session, monitor, *, clock):
-                self.monitor = monitor
-                self.clock = clock
 
             def advance(self):
                 session.rest_overlap_evidence = SimpleNamespace(
                     account_state=SimpleNamespace(received_time=self.clock()),
                 )
 
-            def capture(self, **_kwargs):
-                return True
+            def _facts(self):
+                return (), {
+                    "unknown_gates": [], "evidence_hold_seconds": 21_600,
+                    "quote_age_seconds": 0.125,
+                }
 
             def first_hour_checkpoint(self):
                 assert elapsed[0] == 3600
+                startup = self.monitor.path.with_name(f"{self.monitor.path.stem}.startup.json")
+                report = json.loads(startup.read_text())
+                assert report["numeric_samples"] == {}
+                interval = json.loads(self.monitor._interval_path(1).read_text())
+                assert interval["numeric_samples"]["quote_age_seconds"]["p50"] == 0.125
                 return {"failed_checks": ["readiness_evidence_incomplete"] if checkpoint_failure else []}
 
         monkeypatch.setattr(testnet_application, "_ExtendedTestnetObservation", RecordedCheckpointObserver)
@@ -2486,8 +2490,8 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
 
     def sleep(_seconds: float) -> None:
         active_clock[0] += timedelta(seconds=1)
-        if active_seconds == 21600 and not elapsed[0]:
-            elapsed[0] = 3600
+        if active_seconds == 21600 and elapsed[0] < 3600:
+            elapsed[0] = elapsed[0] + 1 if elapsed[0] < 6 else 3600
         else:
             elapsed[0] = active_seconds
 

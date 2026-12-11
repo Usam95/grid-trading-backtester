@@ -599,6 +599,101 @@ def _venue_rules_gate(
     return ActivationGate("venue_rule_contract", outcome, reason)
 
 
+def evaluate_adjacent_maker_cycle(
+    *,
+    left: QuantizedRung,
+    right: QuantizedRung,
+    buy_quantity: Decimal,
+    principal: Decimal,
+    maker_fee: ExactDecimal,
+    venue_rules: VenueRuleEvidence,
+    intended_buy_price: Decimal | None = None,
+    intended_sell_price: Decimal | None = None,
+) -> AdjacentCycleEconomicDiagnostic:
+    """Apply the canonical rounded, conservative fee model to a specific pair."""
+    if right.sell_price is None:
+        raise ValueError("the paired rung has no directional SELL price")
+    buy_quantity_before_rounding = principal / left.price.decimal
+    sell_quantity_before_rounding = (
+        buy_quantity * (Decimal("1") - maker_fee.decimal)
+    )
+    acquired = _round_to_increment(
+        sell_quantity_before_rounding,
+        venue_rules.step_size.decimal,
+        rounding=ROUND_FLOOR,
+    )
+    execution_allowance = venue_rules.tick_size.decimal * acquired * Decimal("2")
+    safety_margin = venue_rules.tick_size.decimal * acquired
+    gross_buy_cost = left.price.decimal * buy_quantity
+    buy_cost = gross_buy_cost * (Decimal("1") + maker_fee.decimal)
+    assumed_buy_fee_quote = buy_cost - gross_buy_cost
+    gross_sell_proceeds = right.sell_price.decimal * acquired
+    sell_proceeds = gross_sell_proceeds * (Decimal("1") - maker_fee.decimal)
+    assumed_sell_fee_quote = gross_sell_proceeds - sell_proceeds
+    net_margin = sell_proceeds - buy_cost - execution_allowance - safety_margin
+    positive = net_margin > 0
+    minimum_quantity_met = acquired >= venue_rules.minimum_quantity.decimal
+    if intended_buy_price is None:
+        intended_buy_price = left.price.decimal
+    if intended_sell_price is None:
+        intended_sell_price = right.sell_price.decimal
+    return AdjacentCycleEconomicDiagnostic(
+        buy_rung_index=left.index,
+        sell_rung_index=right.index,
+        intended_buy_price=_exact(intended_buy_price, "price"),
+        quantized_buy_price=left.buy_price or left.price,
+        intended_sell_price=_exact(intended_sell_price, "price"),
+        quantized_sell_price=right.sell_price,
+        buy_quantity_before_rounding=_exact(
+            buy_quantity_before_rounding, "base_quantity"
+        ),
+        buy_quantity=_exact(buy_quantity, "base_quantity"),
+        buy_quantity_rounding_residual=_exact(
+            buy_quantity_before_rounding - buy_quantity, "base_quantity"
+        ),
+        sell_quantity_before_rounding=_exact(
+            sell_quantity_before_rounding, "base_quantity"
+        ),
+        net_sell_quantity=_exact(acquired, "base_quantity"),
+        sell_quantity_rounding_residual=_exact(
+            sell_quantity_before_rounding - acquired, "base_quantity"
+        ),
+        minimum_quantity=venue_rules.minimum_quantity,
+        minimum_quantity_met=minimum_quantity_met,
+        gross_buy_cost=_exact(gross_buy_cost, "quote_quantity"),
+        assumed_buy_fee_quote=_exact(assumed_buy_fee_quote, "quote_quantity"),
+        buy_cost_after_assumed_fee=_exact(buy_cost, "quote_quantity"),
+        gross_sell_proceeds=_exact(gross_sell_proceeds, "quote_quantity"),
+        assumed_sell_fee_quote=_exact(assumed_sell_fee_quote, "quote_quantity"),
+        sell_proceeds_after_assumed_fee=_exact(sell_proceeds, "quote_quantity"),
+        buy_notional=_exact(gross_buy_cost, "quote_quantity"),
+        paired_sell_notional=_exact(gross_sell_proceeds, "quote_quantity"),
+        buy_minimum_notional_met=gross_buy_cost >= venue_rules.minimum_notional.decimal,
+        paired_sell_minimum_notional_met=(
+            gross_sell_proceeds >= venue_rules.minimum_notional.decimal
+        ),
+        maker_fee_rate=maker_fee,
+        tick_size=venue_rules.tick_size,
+        step_size=venue_rules.step_size,
+        minimum_notional=venue_rules.minimum_notional,
+        execution_rounding_allowance=_exact(
+            execution_allowance, "quote_quantity"
+        ),
+        required_safety_margin=_exact(safety_margin, "quote_quantity"),
+        net_cycle_margin=_exact(net_margin, "quote_quantity"),
+        required_minimum_margin=_exact(Decimal("0"), "quote_quantity"),
+        required_inequality="net_cycle_margin > 0",
+        shortfall=_exact(max(Decimal("0"), -net_margin), "quote_quantity"),
+        economic_status=(
+            "REJECTED_FILTER"
+            if not minimum_quantity_met
+            else "PASS"
+            if positive
+            else "REJECTED"
+        ),
+    )
+
+
 def _evaluate_principal(
     *,
     principal: Decimal,
@@ -805,93 +900,17 @@ def _evaluate_principal(
             continue
         assert right.sell_price is not None
         buy_quantity = quantities_by_rung[left.index]
-        buy_quantity_before_rounding = principal / left.price.decimal
-        sell_quantity_before_rounding = (
-            buy_quantity * (Decimal("1") - configuration.maker_fee.decimal)
+        cycle = evaluate_adjacent_maker_cycle(
+            left=left, right=right, buy_quantity=buy_quantity, principal=principal,
+            maker_fee=configuration.maker_fee, venue_rules=venue_rules,
+            intended_buy_price=intended_rung_prices[left.index] if intended_rung_prices is not None else None,
+            intended_sell_price=intended_rung_prices[right.index] if intended_rung_prices is not None else None,
         )
-        acquired = _round_to_increment(
-            sell_quantity_before_rounding,
-            venue_rules.step_size.decimal,
-            rounding=ROUND_FLOOR,
-        )
-        execution_allowance = venue_rules.tick_size.decimal * acquired * Decimal("2")
-        safety_margin = venue_rules.tick_size.decimal * acquired
-        gross_buy_cost = left.price.decimal * buy_quantity
-        buy_cost = gross_buy_cost * (Decimal("1") + configuration.maker_fee.decimal)
-        assumed_buy_fee_quote = buy_cost - gross_buy_cost
-        gross_sell_proceeds = right.sell_price.decimal * acquired
-        sell_proceeds = gross_sell_proceeds * (Decimal("1") - configuration.maker_fee.decimal)
-        assumed_sell_fee_quote = gross_sell_proceeds - sell_proceeds
-        net_margin = sell_proceeds - buy_cost - execution_allowance - safety_margin
+        cycle_diagnostics.append(cycle)
+        minimum_quantity_met = cycle.minimum_quantity_met
+        acquired = cycle.net_sell_quantity.decimal
+        net_margin = cycle.net_cycle_margin.decimal
         positive = net_margin > 0
-        minimum_quantity_met = acquired >= venue_rules.minimum_quantity.decimal
-        intended_buy_price = (
-            intended_rung_prices[left.index]
-            if intended_rung_prices is not None
-            else left.price.decimal
-        )
-        intended_sell_price = (
-            intended_rung_prices[right.index]
-            if intended_rung_prices is not None
-            else right.sell_price.decimal
-        )
-        cycle_diagnostics.append(
-            AdjacentCycleEconomicDiagnostic(
-                buy_rung_index=left.index,
-                sell_rung_index=right.index,
-                intended_buy_price=_exact(intended_buy_price, "price"),
-                quantized_buy_price=left.buy_price or left.price,
-                intended_sell_price=_exact(intended_sell_price, "price"),
-                quantized_sell_price=right.sell_price,
-                buy_quantity_before_rounding=_exact(
-                    buy_quantity_before_rounding, "base_quantity"
-                ),
-                buy_quantity=_exact(buy_quantity, "base_quantity"),
-                buy_quantity_rounding_residual=_exact(
-                    buy_quantity_before_rounding - buy_quantity, "base_quantity"
-                ),
-                sell_quantity_before_rounding=_exact(
-                    sell_quantity_before_rounding, "base_quantity"
-                ),
-                net_sell_quantity=_exact(acquired, "base_quantity"),
-                sell_quantity_rounding_residual=_exact(
-                    sell_quantity_before_rounding - acquired, "base_quantity"
-                ),
-                minimum_quantity=venue_rules.minimum_quantity,
-                minimum_quantity_met=minimum_quantity_met,
-                gross_buy_cost=_exact(gross_buy_cost, "quote_quantity"),
-                assumed_buy_fee_quote=_exact(assumed_buy_fee_quote, "quote_quantity"),
-                buy_cost_after_assumed_fee=_exact(buy_cost, "quote_quantity"),
-                gross_sell_proceeds=_exact(gross_sell_proceeds, "quote_quantity"),
-                assumed_sell_fee_quote=_exact(assumed_sell_fee_quote, "quote_quantity"),
-                sell_proceeds_after_assumed_fee=_exact(sell_proceeds, "quote_quantity"),
-                buy_notional=_exact(gross_buy_cost, "quote_quantity"),
-                paired_sell_notional=_exact(gross_sell_proceeds, "quote_quantity"),
-                buy_minimum_notional_met=gross_buy_cost >= venue_rules.minimum_notional.decimal,
-                paired_sell_minimum_notional_met=(
-                    gross_sell_proceeds >= venue_rules.minimum_notional.decimal
-                ),
-                maker_fee_rate=configuration.maker_fee,
-                tick_size=venue_rules.tick_size,
-                step_size=venue_rules.step_size,
-                minimum_notional=venue_rules.minimum_notional,
-                execution_rounding_allowance=_exact(
-                    execution_allowance, "quote_quantity"
-                ),
-                required_safety_margin=_exact(safety_margin, "quote_quantity"),
-                net_cycle_margin=_exact(net_margin, "quote_quantity"),
-                required_minimum_margin=_exact(Decimal("0"), "quote_quantity"),
-                required_inequality="net_cycle_margin > 0",
-                shortfall=_exact(max(Decimal("0"), -net_margin), "quote_quantity"),
-                economic_status=(
-                    "REJECTED_FILTER"
-                    if not minimum_quantity_met
-                    else "PASS"
-                    if positive
-                    else "REJECTED"
-                ),
-            )
-        )
         if not minimum_quantity_met:
             reasons.append("adjacent_cycle_quantity_below_minimum_quantity")
             continue
