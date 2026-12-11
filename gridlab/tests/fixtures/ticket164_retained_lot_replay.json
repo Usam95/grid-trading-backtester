@@ -1,0 +1,1007 @@
+{
+  "allocation_id": "ticket164-single-grid-base",
+  "authenticated_fill": {
+    "commission_asset": "ETH",
+    "commission_quantity": {
+      "kind": "native_asset_quantity",
+      "value": "0.00000000"
+    },
+    "exchange_transaction_time": "2026-12-11T08:47:46.333000Z",
+    "last_base_quantity": {
+      "kind": "native_asset_quantity",
+      "value": "0.01030000"
+    },
+    "last_price": {
+      "kind": "price",
+      "value": "1447.06000000"
+    },
+    "last_quote_quantity": {
+      "kind": "native_asset_quantity",
+      "value": "14.90471800"
+    },
+    "trade_id": 156359,
+    "venue_order_id": "2103654"
+  },
+  "classification": "redacted_recorded_testnet_single_grid_BASE",
+  "initial": {
+    "base_eth": "0",
+    "quote_usdt": "150"
+  },
+  "orders": [
+    {
+      "client_order_id": "glddd74715ebd4c517defa3183c312ca93",
+      "exchange_last_update_utc": "2026-12-11T08:47:46.333000Z",
+      "filled_base": "0.01030000",
+      "filled_quote": "14.90471800",
+      "limit_price": "1447.06000000",
+      "native_order_id": "2103654",
+      "original_quantity": "0.01030000",
+      "side": "BUY",
+      "status": "FILLED"
+    },
+    {
+      "client_order_id": "glbe6ec824e0444ec56b678b3a27731055",
+      "exchange_last_update_utc": "2026-12-11T09:22:03.012000Z",
+      "filled_base": "0",
+      "filled_quote": "0",
+      "limit_price": "1411.33000000",
+      "native_order_id": "2103657",
+      "original_quantity": "0.01060000",
+      "side": "BUY",
+      "status": "CANCELED"
+    },
+    {
+      "client_order_id": "gl516771392f97cf7ccd0e19b82ddb6724",
+      "exchange_last_update_utc": "2026-12-11T09:22:03.622000Z",
+      "filled_base": "0",
+      "filled_quote": "0",
+      "limit_price": "1465.28000000",
+      "native_order_id": "2103748",
+      "original_quantity": "0.01030000",
+      "side": "SELL",
+      "status": "CANCELED"
+    }
+  ],
+  "posting_batches": [
+    {
+      "allocation_id": "ticket164-single-grid-base",
+      "event_time": "2026-12-11T06:32:50.413000Z",
+      "fill_evidence": null,
+      "managed_order_evidence": null,
+      "paired_order_binding_evidence": null,
+      "postings": [
+        {
+          "account": "EXTERNAL",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-150"
+          },
+          "cause": "ALLOCATION_FUNDING",
+          "cycle_id": null,
+          "event_time": "2026-12-11T06:32:50.413000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": null,
+          "order_id": null,
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 1,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:6782b4f187dc458bc60f16b091d0ce40b8d476928a7a6c52216138fcaab5788d",
+          "transition_id": null
+        },
+        {
+          "account": "AVAILABLE",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "150"
+          },
+          "cause": "ALLOCATION_FUNDING",
+          "cycle_id": null,
+          "event_time": "2026-12-11T06:32:50.413000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": null,
+          "order_id": null,
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 1,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:6782b4f187dc458bc60f16b091d0ce40b8d476928a7a6c52216138fcaab5788d",
+          "transition_id": null
+        }
+      ],
+      "processing_position": 1,
+      "replacement_order_binding_evidence": null,
+      "replacement_suppression_evidence": null,
+      "run_id": "ticket164-recorded-stopped-run",
+      "schema_version": "posting-batch/v1",
+      "source_bar_index": null,
+      "source_event_id": "sha256:6782b4f187dc458bc60f16b091d0ce40b8d476928a7a6c52216138fcaab5788d"
+    },
+    {
+      "allocation_id": "ticket164-single-grid-base",
+      "event_time": "2026-12-11T08:47:23.398500Z",
+      "fill_evidence": null,
+      "managed_order_evidence": {
+        "base_asset": "ETH",
+        "fixed_quote_principal": {
+          "kind": "native_asset_quantity",
+          "value": "15"
+        },
+        "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+        "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+        "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+        "paired_obligation_id": null,
+        "paired_price": {
+          "kind": "native_asset_quantity",
+          "value": "1465.28000000"
+        },
+        "paired_rung_id": "rung:3",
+        "quote_asset": "USDT",
+        "requested_base_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.01030000"
+        },
+        "rung_id": "rung:2",
+        "side": "BUY",
+        "state": "ACTIVE",
+        "venue_minimum_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.00010000"
+        },
+        "venue_quantity_step": {
+          "kind": "native_asset_quantity",
+          "value": "0.00010000"
+        }
+      },
+      "paired_order_binding_evidence": null,
+      "postings": [
+        {
+          "account": "MEMO_OFFSET",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0"
+          },
+          "cause": "MANAGED_ORDER_STATE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:23.398500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 2,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:20aef693f9a1686b99f27aa2bbf483f5bca6395413cac29a38b65fb63b3cd28f",
+          "transition_id": null
+        },
+        {
+          "account": "AVAILABLE",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-14.9047180000000000"
+          },
+          "cause": "RESERVATION",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:23.398500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": "sha256:71f5d897c365121e6ed00afe760ad748829f6a857894a58fe4df5281cf907da2",
+          "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 2,
+          "reservation_state": "ACTIVE",
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:20aef693f9a1686b99f27aa2bbf483f5bca6395413cac29a38b65fb63b3cd28f",
+          "transition_id": null
+        },
+        {
+          "account": "RESERVED",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "14.9047180000000000"
+          },
+          "cause": "RESERVATION",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:23.398500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": "sha256:71f5d897c365121e6ed00afe760ad748829f6a857894a58fe4df5281cf907da2",
+          "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 2,
+          "reservation_state": "ACTIVE",
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:20aef693f9a1686b99f27aa2bbf483f5bca6395413cac29a38b65fb63b3cd28f",
+          "transition_id": null
+        }
+      ],
+      "processing_position": 2,
+      "replacement_order_binding_evidence": null,
+      "replacement_suppression_evidence": null,
+      "run_id": "ticket164-recorded-stopped-run",
+      "schema_version": "posting-batch/v1",
+      "source_bar_index": null,
+      "source_event_id": "sha256:20aef693f9a1686b99f27aa2bbf483f5bca6395413cac29a38b65fb63b3cd28f"
+    },
+    {
+      "allocation_id": "ticket164-single-grid-base",
+      "event_time": "2026-12-11T08:47:26.335500Z",
+      "fill_evidence": null,
+      "managed_order_evidence": {
+        "base_asset": "ETH",
+        "fixed_quote_principal": {
+          "kind": "native_asset_quantity",
+          "value": "15"
+        },
+        "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+        "lot_id": "sha256:8dcaf7c1bebb870dd405f200a0c54d4fa2e4272f99a7e966400f0652db24e141",
+        "order_id": "sha256:be6ec824e0444ec56b678b3a27731055c7ea1a0ba0f8af0fe59ac307fdfba843",
+        "paired_obligation_id": null,
+        "paired_price": {
+          "kind": "native_asset_quantity",
+          "value": "1429.09000000"
+        },
+        "paired_rung_id": "rung:1",
+        "quote_asset": "USDT",
+        "requested_base_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.01060000"
+        },
+        "rung_id": "rung:0",
+        "side": "BUY",
+        "state": "ACTIVE",
+        "venue_minimum_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.00010000"
+        },
+        "venue_quantity_step": {
+          "kind": "native_asset_quantity",
+          "value": "0.00010000"
+        }
+      },
+      "paired_order_binding_evidence": null,
+      "postings": [
+        {
+          "account": "MEMO_OFFSET",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0"
+          },
+          "cause": "MANAGED_ORDER_STATE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:26.335500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": "sha256:be6ec824e0444ec56b678b3a27731055c7ea1a0ba0f8af0fe59ac307fdfba843",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 3,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:c49e65f691402418252c326c791958a9f8352a834ec465718984b532fc0d614f",
+          "transition_id": null
+        },
+        {
+          "account": "AVAILABLE",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-14.9600980000000000"
+          },
+          "cause": "RESERVATION",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:26.335500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": "sha256:a5ab27ced794f79bcb90a57fe547f8ea0426b6043f3ad5c12ab523600b74c138",
+          "order_id": "sha256:be6ec824e0444ec56b678b3a27731055c7ea1a0ba0f8af0fe59ac307fdfba843",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 3,
+          "reservation_state": "ACTIVE",
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:c49e65f691402418252c326c791958a9f8352a834ec465718984b532fc0d614f",
+          "transition_id": null
+        },
+        {
+          "account": "RESERVED",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "14.9600980000000000"
+          },
+          "cause": "RESERVATION",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:26.335500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": "sha256:a5ab27ced794f79bcb90a57fe547f8ea0426b6043f3ad5c12ab523600b74c138",
+          "order_id": "sha256:be6ec824e0444ec56b678b3a27731055c7ea1a0ba0f8af0fe59ac307fdfba843",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 3,
+          "reservation_state": "ACTIVE",
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:c49e65f691402418252c326c791958a9f8352a834ec465718984b532fc0d614f",
+          "transition_id": null
+        }
+      ],
+      "processing_position": 3,
+      "replacement_order_binding_evidence": null,
+      "replacement_suppression_evidence": null,
+      "run_id": "ticket164-recorded-stopped-run",
+      "schema_version": "posting-batch/v1",
+      "source_bar_index": null,
+      "source_event_id": "sha256:c49e65f691402418252c326c791958a9f8352a834ec465718984b532fc0d614f"
+    },
+    {
+      "allocation_id": "ticket164-single-grid-base",
+      "event_time": "2026-12-11T08:47:46.333000Z",
+      "fill_evidence": {
+        "base_asset": "ETH",
+        "base_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.01030000"
+        },
+        "fee_asset": "ETH",
+        "fee_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.00000000"
+        },
+        "fill_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+        "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+        "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+        "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+        "order_state": "FILLED",
+        "origin_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+        "paired_obligation_id": null,
+        "quote_asset": "USDT",
+        "quote_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "14.90471800"
+        },
+        "side": "BUY"
+      },
+      "managed_order_evidence": null,
+      "paired_order_binding_evidence": null,
+      "postings": [
+        {
+          "account": "RESERVED",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-14.9047180000000000"
+          },
+          "cause": "RESERVATION_RELEASE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:46.333000Z",
+          "fill_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": "sha256:71f5d897c365121e6ed00afe760ad748829f6a857894a58fe4df5281cf907da2",
+          "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 4,
+          "reservation_state": "RECONCILED_TERMINAL",
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "transition_id": null
+        },
+        {
+          "account": "EXTERNAL",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "14.90471800"
+          },
+          "cause": "FILL_PRINCIPAL",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:46.333000Z",
+          "fill_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": null,
+          "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 4,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "transition_id": null
+        },
+        {
+          "account": "EXTERNAL",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-0.01030000"
+          },
+          "cause": "FILL_RECEIPT",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:46.333000Z",
+          "fill_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 4,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "transition_id": null
+        },
+        {
+          "account": "INVENTORY",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0.01030000"
+          },
+          "cause": "FILL_RECEIPT",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:46.333000Z",
+          "fill_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+          "origin_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "paired_lot_id": null,
+          "processing_position": 4,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "transition_id": null
+        },
+        {
+          "account": "INVENTORY",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0.00000000"
+          },
+          "cause": "FEE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:46.333000Z",
+          "fill_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+          "origin_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "paired_lot_id": null,
+          "processing_position": 4,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "transition_id": null
+        },
+        {
+          "account": "FEE_EXPENSE",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0.00000000"
+          },
+          "cause": "FEE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:46.333000Z",
+          "fill_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": "sha256:ddd74715ebd4c517defa3183c312ca93ce54fd88312f280b5ec958740ed79a42",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 4,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf",
+          "transition_id": null
+        }
+      ],
+      "processing_position": 4,
+      "replacement_order_binding_evidence": null,
+      "replacement_suppression_evidence": null,
+      "run_id": "ticket164-recorded-stopped-run",
+      "schema_version": "posting-batch/v1",
+      "source_bar_index": null,
+      "source_event_id": "sha256:5934bdeb99ba614a240db230611e8f2e76c5e3795ae25718d3f28ce3c40b15cf"
+    },
+    {
+      "allocation_id": "ticket164-single-grid-base",
+      "event_time": "2026-12-11T08:47:49.554500Z",
+      "fill_evidence": null,
+      "managed_order_evidence": null,
+      "paired_order_binding_evidence": null,
+      "postings": [
+        {
+          "account": "INVENTORY",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-0.01030000"
+          },
+          "cause": "RESERVATION",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:49.554500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+          "native_asset": "ETH",
+          "obligation_id": "sha256:8da6251729b618d6f7fb0c16b9516d8e00bd0c71c3daafcc46a88bec656532f1",
+          "order_id": "sha256:516771392f97cf7ccd0e19b82ddb67241ad20c8575b0b994c65608596c39e8f9",
+          "origin_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "paired_lot_id": null,
+          "processing_position": 5,
+          "reservation_state": "ACTIVE",
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:441c5a768904ab28c2e25371cab80a0c6514ebaf7a5a4fc6427ef91bd8898d6b",
+          "transition_id": null
+        },
+        {
+          "account": "RESERVED",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0.01030000"
+          },
+          "cause": "RESERVATION",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:49.554500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+          "native_asset": "ETH",
+          "obligation_id": "sha256:8da6251729b618d6f7fb0c16b9516d8e00bd0c71c3daafcc46a88bec656532f1",
+          "order_id": "sha256:516771392f97cf7ccd0e19b82ddb67241ad20c8575b0b994c65608596c39e8f9",
+          "origin_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "paired_lot_id": null,
+          "processing_position": 5,
+          "reservation_state": "ACTIVE",
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:441c5a768904ab28c2e25371cab80a0c6514ebaf7a5a4fc6427ef91bd8898d6b",
+          "transition_id": null
+        },
+        {
+          "account": "BOOTSTRAP_REQUIREMENT",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0.01030000"
+          },
+          "cause": "BOOTSTRAP_REQUIREMENT",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:49.554500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": null,
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 5,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:441c5a768904ab28c2e25371cab80a0c6514ebaf7a5a4fc6427ef91bd8898d6b",
+          "transition_id": null
+        },
+        {
+          "account": "MEMO_OFFSET",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-0.01030000"
+          },
+          "cause": "BOOTSTRAP_REQUIREMENT",
+          "cycle_id": null,
+          "event_time": "2026-12-11T08:47:49.554500Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": null,
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 5,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:441c5a768904ab28c2e25371cab80a0c6514ebaf7a5a4fc6427ef91bd8898d6b",
+          "transition_id": null
+        }
+      ],
+      "processing_position": 5,
+      "replacement_order_binding_evidence": null,
+      "replacement_suppression_evidence": null,
+      "run_id": "ticket164-recorded-stopped-run",
+      "schema_version": "posting-batch/v1",
+      "source_bar_index": null,
+      "source_event_id": "sha256:441c5a768904ab28c2e25371cab80a0c6514ebaf7a5a4fc6427ef91bd8898d6b"
+    },
+    {
+      "allocation_id": "ticket164-single-grid-base",
+      "event_time": "2026-12-11T09:22:03.012000Z",
+      "fill_evidence": null,
+      "managed_order_evidence": {
+        "base_asset": "ETH",
+        "fixed_quote_principal": {
+          "kind": "native_asset_quantity",
+          "value": "15"
+        },
+        "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+        "lot_id": "sha256:8dcaf7c1bebb870dd405f200a0c54d4fa2e4272f99a7e966400f0652db24e141",
+        "order_id": "sha256:be6ec824e0444ec56b678b3a27731055c7ea1a0ba0f8af0fe59ac307fdfba843",
+        "paired_obligation_id": null,
+        "paired_price": {
+          "kind": "native_asset_quantity",
+          "value": "1429.09000000"
+        },
+        "paired_rung_id": "rung:1",
+        "quote_asset": "USDT",
+        "requested_base_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.01060000"
+        },
+        "rung_id": "rung:0",
+        "side": "BUY",
+        "state": "CANCELLED",
+        "venue_minimum_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.00010000"
+        },
+        "venue_quantity_step": {
+          "kind": "native_asset_quantity",
+          "value": "0.00010000"
+        }
+      },
+      "paired_order_binding_evidence": null,
+      "postings": [
+        {
+          "account": "MEMO_OFFSET",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0"
+          },
+          "cause": "MANAGED_ORDER_STATE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T09:22:03.012000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": "sha256:be6ec824e0444ec56b678b3a27731055c7ea1a0ba0f8af0fe59ac307fdfba843",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 6,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:70756351291ed0cc1115d5ab22d888ce8eb39fcb2c555509c42c4b60bfaeaa5a",
+          "transition_id": null
+        },
+        {
+          "account": "RESERVED",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-14.9600980000000000"
+          },
+          "cause": "RESERVATION_RELEASE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T09:22:03.012000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": "sha256:a5ab27ced794f79bcb90a57fe547f8ea0426b6043f3ad5c12ab523600b74c138",
+          "order_id": "sha256:be6ec824e0444ec56b678b3a27731055c7ea1a0ba0f8af0fe59ac307fdfba843",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 6,
+          "reservation_state": "RECONCILED_TERMINAL",
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:70756351291ed0cc1115d5ab22d888ce8eb39fcb2c555509c42c4b60bfaeaa5a",
+          "transition_id": null
+        },
+        {
+          "account": "AVAILABLE",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "14.9600980000000000"
+          },
+          "cause": "RESERVATION_RELEASE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T09:22:03.012000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "USDT",
+          "obligation_id": "sha256:a5ab27ced794f79bcb90a57fe547f8ea0426b6043f3ad5c12ab523600b74c138",
+          "order_id": "sha256:be6ec824e0444ec56b678b3a27731055c7ea1a0ba0f8af0fe59ac307fdfba843",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 6,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:70756351291ed0cc1115d5ab22d888ce8eb39fcb2c555509c42c4b60bfaeaa5a",
+          "transition_id": null
+        }
+      ],
+      "processing_position": 6,
+      "replacement_order_binding_evidence": null,
+      "replacement_suppression_evidence": null,
+      "run_id": "ticket164-recorded-stopped-run",
+      "schema_version": "posting-batch/v1",
+      "source_bar_index": null,
+      "source_event_id": "sha256:70756351291ed0cc1115d5ab22d888ce8eb39fcb2c555509c42c4b60bfaeaa5a"
+    },
+    {
+      "allocation_id": "ticket164-single-grid-base",
+      "event_time": "2026-12-11T09:22:03.622000Z",
+      "fill_evidence": null,
+      "managed_order_evidence": {
+        "base_asset": "ETH",
+        "fixed_quote_principal": {
+          "kind": "native_asset_quantity",
+          "value": "15"
+        },
+        "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+        "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+        "order_id": "sha256:516771392f97cf7ccd0e19b82ddb67241ad20c8575b0b994c65608596c39e8f9",
+        "paired_obligation_id": "sha256:4090d0d9bba93f932dfeced82444f90d3c8bfd025527f0251933618a9487edaf",
+        "paired_price": {
+          "kind": "native_asset_quantity",
+          "value": "1465.28000000"
+        },
+        "paired_rung_id": "rung:2",
+        "quote_asset": "USDT",
+        "requested_base_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.01030000"
+        },
+        "rung_id": "rung:3",
+        "side": "SELL",
+        "state": "CANCELLED",
+        "venue_minimum_quantity": {
+          "kind": "native_asset_quantity",
+          "value": "0.00010000"
+        },
+        "venue_quantity_step": {
+          "kind": "native_asset_quantity",
+          "value": "0.00010000"
+        }
+      },
+      "paired_order_binding_evidence": null,
+      "postings": [
+        {
+          "account": "MEMO_OFFSET",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0"
+          },
+          "cause": "MANAGED_ORDER_STATE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T09:22:03.622000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": null,
+          "order_id": "sha256:516771392f97cf7ccd0e19b82ddb67241ad20c8575b0b994c65608596c39e8f9",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 7,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:20c24005fdad586b18f47fcd585d6b2f18bab3ddb5f9ebde62844ff5f5cbbf2b",
+          "transition_id": null
+        },
+        {
+          "account": "RESERVED",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-0.01030000"
+          },
+          "cause": "RESERVATION_RELEASE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T09:22:03.622000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+          "native_asset": "ETH",
+          "obligation_id": "sha256:8da6251729b618d6f7fb0c16b9516d8e00bd0c71c3daafcc46a88bec656532f1",
+          "order_id": "sha256:516771392f97cf7ccd0e19b82ddb67241ad20c8575b0b994c65608596c39e8f9",
+          "origin_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "paired_lot_id": null,
+          "processing_position": 7,
+          "reservation_state": "RECONCILED_TERMINAL",
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:20c24005fdad586b18f47fcd585d6b2f18bab3ddb5f9ebde62844ff5f5cbbf2b",
+          "transition_id": null
+        },
+        {
+          "account": "INVENTORY",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0.01030000"
+          },
+          "cause": "RESERVATION_RELEASE",
+          "cycle_id": null,
+          "event_time": "2026-12-11T09:22:03.622000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+          "native_asset": "ETH",
+          "obligation_id": "sha256:8da6251729b618d6f7fb0c16b9516d8e00bd0c71c3daafcc46a88bec656532f1",
+          "order_id": "sha256:516771392f97cf7ccd0e19b82ddb67241ad20c8575b0b994c65608596c39e8f9",
+          "origin_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "paired_lot_id": null,
+          "processing_position": 7,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:20c24005fdad586b18f47fcd585d6b2f18bab3ddb5f9ebde62844ff5f5cbbf2b",
+          "transition_id": null
+        },
+        {
+          "account": "BOOTSTRAP_REQUIREMENT",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "-0.01030000"
+          },
+          "cause": "BOOTSTRAP_REQUIREMENT",
+          "cycle_id": null,
+          "event_time": "2026-12-11T09:22:03.622000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": "sha256:8da6251729b618d6f7fb0c16b9516d8e00bd0c71c3daafcc46a88bec656532f1",
+          "order_id": "sha256:516771392f97cf7ccd0e19b82ddb67241ad20c8575b0b994c65608596c39e8f9",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 7,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:20c24005fdad586b18f47fcd585d6b2f18bab3ddb5f9ebde62844ff5f5cbbf2b",
+          "transition_id": null
+        },
+        {
+          "account": "MEMO_OFFSET",
+          "allocation_id": "ticket164-single-grid-base",
+          "amount": {
+            "kind": "native_asset_quantity",
+            "value": "0.01030000"
+          },
+          "cause": "BOOTSTRAP_REQUIREMENT",
+          "cycle_id": null,
+          "event_time": "2026-12-11T09:22:03.622000Z",
+          "fill_id": null,
+          "grid_plan_epoch_id": "sha256:cb14234d9cce2cdc6fcad38ece87f3bed38219d444c663a84a5afdea44278d55",
+          "lot_id": null,
+          "native_asset": "ETH",
+          "obligation_id": "sha256:8da6251729b618d6f7fb0c16b9516d8e00bd0c71c3daafcc46a88bec656532f1",
+          "order_id": "sha256:516771392f97cf7ccd0e19b82ddb67241ad20c8575b0b994c65608596c39e8f9",
+          "origin_epoch_id": null,
+          "paired_lot_id": null,
+          "processing_position": 7,
+          "reservation_state": null,
+          "run_id": "ticket164-recorded-stopped-run",
+          "schema_version": "asset-posting/v1",
+          "source_event_id": "sha256:20c24005fdad586b18f47fcd585d6b2f18bab3ddb5f9ebde62844ff5f5cbbf2b",
+          "transition_id": null
+        }
+      ],
+      "processing_position": 7,
+      "replacement_order_binding_evidence": null,
+      "replacement_suppression_evidence": null,
+      "run_id": "ticket164-recorded-stopped-run",
+      "schema_version": "posting-batch/v1",
+      "source_bar_index": null,
+      "source_event_id": "sha256:20c24005fdad586b18f47fcd585d6b2f18bab3ddb5f9ebde62844ff5f5cbbf2b"
+    }
+  ],
+  "run_id": "ticket164-recorded-stopped-run",
+  "schema_version": "ticket-164-retained-lot-replay/v1",
+  "source_revision": "48f7d3d8cc689499b5f2c189372ac46ed9617c4e",
+  "source_sqlite_sha256": "c1cc9185fdd6251a1f2e1a1f4e4b00b08a99ba96fc2c32aa919fcff8144a0ee5",
+  "source_terminal_monitor_sha256": "90c1d90306de988a125c11f5a22686b9449de7d3c8ad3d7311f664b3b045ec46",
+  "symbol": "ETHUSDT",
+  "terminal": {
+    "allocation_invariants_pass": true,
+    "available_quote_usdt": "135.095282",
+    "base_inventory_eth": "0.0103",
+    "closing_equity_usdt": null,
+    "completed_cycles": 0,
+    "cost_basis_usdt": "14.904718",
+    "lot_id": "sha256:411e333e9162f4dc1faa285d4f89723ff9d0f3979aaf3415029abc156b265a1a",
+    "open_orders": 0,
+    "paired_obligation_id": "sha256:4090d0d9bba93f932dfeced82444f90d3c8bfd025527f0251933618a9487edaf",
+    "realized_cycle_result_usdt": "0",
+    "reserved": "0",
+    "unknown_outcomes": 0,
+    "valuation": {
+      "last_journal_quote": {
+        "ask": "1445.58000000",
+        "bid": "1445.57000000",
+        "observed_at_utc": "2026-12-11T09:17:33.479500Z",
+        "received_at_utc": "2026-12-11T09:17:33.479500Z"
+      },
+      "policy": "fresh executable best bid at terminal decision",
+      "status": "incomplete"
+    }
+  }
+}

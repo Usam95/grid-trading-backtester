@@ -63,6 +63,13 @@ def test_fill_profile_is_explicit_and_binds_the_run_identity():
         profile(active_duration_seconds=3600)
 
 
+def test_fill_profile_requires_an_explicit_new_quote_allocation_and_zero_base():
+    with pytest.raises(ValueError, match="15/150 zero-base six-hour profile"):
+        profile(initial_quote_allocation_usdt=Decimal("135.095282"))
+    with pytest.raises(ValueError, match="15/150 zero-base six-hour profile"):
+        profile(initial_base_allocation=Decimal("0.0103"))
+
+
 def test_fill_profile_candidate_and_cap_round_trip_in_persisted_context():
     marker = _origin_marker()
     generation = _testnet_generation(marker)

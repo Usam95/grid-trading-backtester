@@ -4958,6 +4958,9 @@ class _ExtendedTestnetObservation:
         self.last_transport_state: tuple[bool, bool] | None = None
         self.last_capture_ms: float | None = None
         self.processing_ms: float | None = None
+        self.clock_refresh_ms: float | None = None
+        self.account_and_kline_refresh_ms: float | None = None
+        self.previous_dispatch_ms: float | None = None
         self.refresh_timing: dict[str, dict[str, object]] = {}
         self.critical_reason: str | None = None
         self.startup_verified: bool | None = None
@@ -5037,6 +5040,7 @@ class _ExtendedTestnetObservation:
             return False
         self.last_transport_state = state
         capture_started = time.monotonic()
+        evidence_observed_monotonic = self.monitor.evidence_observation_time()
         try:
             reasons, details = self._facts()
             unknown = tuple(details["unknown_gates"])
@@ -5053,7 +5057,8 @@ class _ExtendedTestnetObservation:
         try:
             self.monitor.observe(
                 reasons, details, final=final, unknown_reasons=unknown,
-                valid_for_seconds=lifetime, transition=force or transition,
+                valid_for_seconds=lifetime, evidence_observed_monotonic=evidence_observed_monotonic,
+                transition=force or transition,
             )
         except Exception as error:
             # A snapshot assembly or write failure must reach the runner's
@@ -5078,7 +5083,7 @@ class _ExtendedTestnetObservation:
         now = self.clock()
         reasons = []
         unknown = []
-        lifetime = [1.25]
+        evidence_lifetime = {"monitor_cadence": 1.25}
         generation = session.active_market_generation
         latest = session.current_best_bid_event
         quote_age = _testnet_quote_age(latest, now).total_seconds() if latest is not None else None
@@ -5091,7 +5096,7 @@ class _ExtendedTestnetObservation:
         elif not quote_ready:
             reasons.append("current_bbo_unavailable")
         else:
-            lifetime.append(_MAX_TESTNET_BBO_AGE_SECONDS - quote_age)
+            evidence_lifetime["quote"] = _MAX_TESTNET_BBO_AGE_SECONDS - quote_age
         if session.market_gap_open:
             reasons.append("public_market_gap")
         if session.private_gap_open.is_set():
@@ -5114,10 +5119,8 @@ class _ExtendedTestnetObservation:
         elif not kline_ready:
             reasons.append("closed_kline_evidence_stale")
         else:
-            lifetime.extend((
-                _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS - bar_age,
-                testnet_ingress_capacity_policy().max_freshness.total_seconds() - close_age,
-            ))
+            evidence_lifetime["kline_observation"] = _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS - bar_age
+            evidence_lifetime["kline_close"] = testnet_ingress_capacity_policy().max_freshness.total_seconds() - close_age
         if kline_ready and bar.source_sequence != self.last_evaluated_bar:
             self.last_evaluated_bar = bar.source_sequence
             try:
@@ -5133,7 +5136,7 @@ class _ExtendedTestnetObservation:
         elif not account.ready:
             reasons.append(account.reason or "account_evidence_unavailable")
         else:
-            lifetime.append(_MAX_TESTNET_BBO_AGE_SECONDS - account_age)
+            evidence_lifetime["account"] = _MAX_TESTNET_BBO_AGE_SECONDS - account_age
         clock_report = session.clock_discipline.report() if session.clock_discipline is not None else {}
         if not clock_report.get("calibration_evidence_id") or not clock_report.get("validation_evidence_id"):
             unknown.append(str(clock_report.get("reason") or "clock_evidence_unavailable"))
@@ -5141,7 +5144,8 @@ class _ExtendedTestnetObservation:
             reasons.append(str(clock_report.get("reason") or "clock_evidence_unavailable"))
         else:
             max_age = float(clock_report["maximum_sample_age_seconds"])
-            lifetime.extend(max_age - float(clock_report[field]) for field in ("sample_age_seconds", "validation_age_seconds"))
+            evidence_lifetime["clock_calibration"] = max_age - float(clock_report["sample_age_seconds"])
+            evidence_lifetime["clock_validation"] = max_age - float(clock_report["validation_age_seconds"])
 
         elapsed = self.monitor.elapsed_seconds
         if session.active_trace is not None and elapsed >= self.next_network_report:
@@ -5231,7 +5235,8 @@ class _ExtendedTestnetObservation:
             "sqlite_path": str(session.config.database_path),
             "decision_at_utc": now.value.isoformat(),
             "unknown_gates": unknown,
-            "evidence_hold_seconds": max(0.0, min(lifetime)) if not reasons else 1.25,
+            "evidence_hold_seconds": max(0.0, min(evidence_lifetime.values())) if not reasons else 1.25,
+            "source_evidence_hold_seconds": evidence_lifetime,
             "active_market_generation": generation.source_identity if generation is not None else None,
             "active_depth_snapshot_count": session.active_depth_snapshot_count,
             "latest_active_depth_snapshot": session.latest_active_depth_snapshot,
@@ -5244,13 +5249,23 @@ class _ExtendedTestnetObservation:
             "working_orders": working,
             "closed_kline_identity": bar.source_event_key if bar is not None else None,
             "closed_kline_generation": bar.generation_identity if bar is not None else None,
+            "closed_kline_received_at_utc": bar.received_time.value.isoformat() if bar is not None else None,
             "account_evidence_identity": account.snapshot_identity,
+            "account_received_at_utc": account.observed_at.value.isoformat() if account.observed_at else None,
             "account_age_seconds": account_age,
             "public_transport_gap": session.market_gap_open,
             "private_transport_gap": session.private_gap_open.is_set(),
             "refresh_monotonic": {name: dict(timing) for name, timing in self.refresh_timing.items()},
             "previous_monitor_capture_ms": self.last_capture_ms,
             "runtime_processing_ms": self.processing_ms,
+            "clock_refresh_ms": self.clock_refresh_ms,
+            "account_and_kline_refresh_ms": self.account_and_kline_refresh_ms,
+            "previous_dispatch_ms": self.previous_dispatch_ms,
+            "allocation_processing_position": allocation.processing_position,
+            "clock_evidence_ids": {
+                field: clock_report.get(field)
+                for field in ("calibration_evidence_id", "validation_evidence_id")
+            },
             "quote_age_seconds": quote_age,
             "latest_closed_kline_age_seconds": close_age,
             "strategy_input_age_seconds": bar_age,
@@ -5527,11 +5542,15 @@ def run_testnet_active_session(
                         clock=wall_clock,
                     ) or did_work
                 _process_testnet_runtime_until_idle(session.runtime, clock=wall_clock)
+                clock_refresh_started = monotonic()
                 if observer is not None:
-                    observer.processing_ms = (monotonic() - processing_started) * 1000
+                    observer.processing_ms = (clock_refresh_started - processing_started) * 1000
                 _refresh_testnet_clock_if_due(session, clock=wall_clock)
                 if observer is not None:
+                    refresh_started = monotonic()
+                    observer.clock_refresh_ms = (refresh_started - clock_refresh_started) * 1000
                     observer.advance()
+                    observer.account_and_kline_refresh_ms = (monotonic() - refresh_started) * 1000
                     checkpoint_due = (
                         require_endurance_checkpoint and first_hour_checkpoint is None
                         and observer.monitor.elapsed_seconds >= 3600
@@ -5557,7 +5576,10 @@ def run_testnet_active_session(
                     timedelta(0) <= wall_clock().value - session.rest_overlap_evidence.account_state.received_time.value
                     <= timedelta(seconds=5)
                 ):
+                    dispatch_started = monotonic()
                     _dispatch_testnet_outbox_until_idle(session, adapter, clock=wall_clock)
+                    if observer is not None:
+                        observer.previous_dispatch_ms = (monotonic() - dispatch_started) * 1000
                 if stop_requested():
                     stop_reason = "operator_interrupt"
                     break

@@ -4207,7 +4207,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             self.balances = {
                 "BTC": {
                     "free": Decimal(
-                        "0" if scenario == "rest_depth_fallback_m3_lifecycle" else "0.001"
+                        "0.0103" if scenario == "rest_depth_fallback_m3_lifecycle" else "0.001"
                     ),
                     "locked": Decimal("0"),
                 },
@@ -4739,6 +4739,11 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         ):
             assert timedelta(0) <= final_at - observed_at.value <= timedelta(seconds=5)
     elif scenario == "rest_depth_fallback_m3_lifecycle":
+        # Free account base holdings are not implicitly assigned to a new run.
+        allocation = startup_session.runtime.allocation_projection()
+        assert api.balances["BTC"]["free"] == Decimal("0.0103")
+        assert allocation.balance("BTC", Account.INVENTORY) == 0
+        assert allocation.balance("USDT", Account.AVAILABLE) == 150
         selected = startup_session.current_best_bid_event
         assert selected is not None
         assert selected.stream_name == "depth-rest-bbo"
@@ -6538,8 +6543,10 @@ def test_testnet_private_interruption_recovery_requires_explicit_restart(
     import gridlab.runtime.testnet_user_stream as testnet_user_stream
     from gridlab.runtime.testnet_application import (
         TestnetApplicationStartupSession,
+        _ExtendedTestnetObservation,
         _attach_testnet_private_supervisor,
     )
+    from gridlab.runtime.testnet_active_monitor import TestnetActiveRunMonitor
 
     config = TestnetApplicationConfig(database_path=tmp_path / "private-recovery.sqlite3")
     market_config = config.market_data_config()
@@ -6596,10 +6603,32 @@ def test_testnet_private_interruption_recovery_requires_explicit_restart(
     )
 
     _attach_testnet_private_supervisor(session)
+    elapsed = [1811.313]
+    monitor_path = tmp_path / "standby-rehearsal.json"
+    monitor = TestnetActiveRunMonitor(
+        monitor_path, 21600, lambda: elapsed[0],
+        elapsed_before_monitor=elapsed[0], resource_reader=lambda: {},
+    )
+    observer = _ExtendedTestnetObservation(session, monitor, clock=lambda: _NOW)
+
+    def recorded_facts():
+        reasons = ("private_stream_gap", "public_market_gap") if session.private_gap_open.is_set() else ()
+        return reasons, {"unknown_gates": [], "evidence_hold_seconds": 1.25}
+
+    monkeypatch.setattr(observer, "_facts", recorded_facts)
+    observer.capture()
+    elapsed[0] = 2079.125
     on_gap = session.private_supervisor.callbacks["on_gap"]
     reconcile = session.private_supervisor.callbacks["reconcile_overlap"]
     on_gap(_NOW)
     completed = reconcile(_NOW)
+    observer.capture(final=True)
+    report = json.loads(monitor_path.read_text(encoding="utf-8"))
+    assert report["readiness"]["current_reasons"] == ["private_stream_gap", "public_market_gap"]
+    assert report["readiness"]["intervals"][-1] == {
+        "start_seconds": 1812.563, "end_seconds": 2079.125,
+        "failed": [], "unknown": ["monitor_coverage_expired"],
+    }
 
     assert session.private_gap_open.is_set()
     assert session.market_gap_open is True

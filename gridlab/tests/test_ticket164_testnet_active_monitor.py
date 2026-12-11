@@ -6,9 +6,12 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from gridlab.runtime.testnet_active_monitor import TestnetActiveRunMonitor
+from gridlab.runtime.testnet_application import _ExtendedTestnetObservation
 
 
 class FakeMonotonic:
@@ -23,6 +26,41 @@ class FakeMonotonic:
 
 
 class ActiveRunMonitorTests(unittest.TestCase):
+    def test_active_observer_does_not_extend_evidence_while_computing_facts(self) -> None:
+        clock = FakeMonotonic()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.json"
+            monitor = TestnetActiveRunMonitor(path, 300, clock, resource_reader=lambda: {})
+            session = SimpleNamespace(
+                market_gap_open=False, private_gap_open=SimpleNamespace(is_set=lambda: False),
+            )
+            observer = _ExtendedTestnetObservation(session, monitor, clock=lambda: None)
+            monitor.observe((), {}, valid_for_seconds=1.25)
+            clock.value = 1.0
+            facts = {
+                "unknown_gates": [], "evidence_hold_seconds": 0.125,
+                "source_evidence_hold_seconds": {"quote": 0.125},
+            }
+
+            def slow_facts():
+                clock.advance(0.25)
+                return (), facts
+
+            with patch.object(observer, "_facts", side_effect=slow_facts):
+                observer.capture()
+            clock.value = 1.5
+            monitor.observe((), {}, final=True)
+            score = monitor.qualification_at(1)
+            report = json.loads(path.read_text())
+            self.assertEqual(score["ready_seconds"], 1.0)
+            self.assertEqual(report["readiness"]["ready_seconds"], 1.25)
+            self.assertEqual(report["readiness"]["unknown_seconds"], 298.75)
+            gap = report["coverage_gap_diagnostics"]["recent"][-1]
+            self.assertEqual(gap["elapsed_from_seconds"], 1.25)
+            self.assertEqual(gap["elapsed_to_seconds"], 1.5)
+            self.assertEqual(gap["previous_sample"]["fact_age_at_record_ms"], 250)
+            self.assertEqual(gap["previous_sample"]["source_evidence_hold_seconds"], {"quote": 0.125})
+
     def test_six_hour_startup_writes_before_first_downsampled_numeric_value(self) -> None:
         clock = FakeMonotonic()
         with tempfile.TemporaryDirectory() as directory:
@@ -71,6 +109,81 @@ class ActiveRunMonitorTests(unittest.TestCase):
                 self.assertEqual(result["passes_99_percent"], passed)
                 self.assertEqual(result["ready_percent"] is None, missing_clock)
                 self.assertEqual(monitor.qualification_at(3600)["passes_99_percent"], passed)
+
+    def test_quiet_recorded_observer_partitions_a_gap_across_a_summary_boundary(self) -> None:
+        clock = FakeMonotonic()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.json"
+            monitor = TestnetActiveRunMonitor(path, 600, clock, resource_reader=lambda: {})
+            session = SimpleNamespace(
+                market_gap_open=False, private_gap_open=SimpleNamespace(is_set=lambda: False),
+            )
+            observer = _ExtendedTestnetObservation(session, monitor, clock=lambda: None)
+            facts = {"unknown_gates": [], "evidence_hold_seconds": 1.25}
+            with patch.object(observer, "_facts", return_value=((), facts)) as supplied:
+                # Quiet market fixture with independently renewed monitoring evidence.
+                for second in range(299):
+                    clock.value = float(second)
+                    observer.capture()
+                clock.value = 298.5
+                observer.capture(force=True)
+                clock.value = 301.25
+                session.market_gap_open = True
+                supplied.return_value = (
+                    ("private_stream_gap", "public_market_gap"),
+                    {**facts, "unknown_gates": ["account_evidence_missing"]},
+                )
+                observer.capture()
+                clock.value = 302.25
+                session.market_gap_open = False
+                supplied.return_value = (), facts
+                observer.capture()
+                self.assertFalse(path.exists())
+                missing_final = monitor.qualification_at(600)
+                self.assertIsNone(missing_final["passes_99_percent"])
+                self.assertEqual(missing_final["unknown_seconds"], 299.25)
+                clock.value = 305.0
+                observer.capture(final=True)
+            at_300 = monitor.qualification_at(300)
+            self.assertEqual(at_300["ready_seconds"], 299.75)
+            self.assertEqual(at_300["unknown_seconds"], 0.25)
+            saved = json.loads(path.with_name("run.interval-0001.json").read_text())
+            self.assertEqual(saved["readiness_at_interval_boundary"], at_300)
+            self.assertEqual(monitor.qualification_at(300), at_300)
+            final = json.loads(path.read_text())
+            readiness = final["readiness"]
+            self.assertEqual(readiness["ready_seconds"], 301)
+            self.assertEqual(readiness["known_unavailable_seconds"], 1.0)
+            self.assertEqual(readiness["unknown_seconds"], 298)
+            self.assertEqual(readiness["unobserved_after_cutoff_seconds"], 295.0)
+            refused = next(item for item in readiness["intervals"] if item["failed"])
+            self.assertEqual(refused["failed"], ["private_stream_gap", "public_market_gap"])
+            self.assertEqual(refused["unknown"], ["account_evidence_missing"])
+
+    def test_slow_snapshot_write_is_visible_without_backfilling_the_gap(self) -> None:
+        clock = FakeMonotonic()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "slow.json"
+            monitor = TestnetActiveRunMonitor(path, 300, clock, resource_reader=lambda: {})
+            real_write = monitor._atomic_write
+
+            def slow_write(destination, payload):
+                real_write(destination, payload)
+                if destination.name == "slow.startup.json":
+                    clock.advance(1.5)
+
+            monitor._atomic_write = slow_write
+            monitor.observe((), {})
+            monitor.observe((), {}, final=True)
+            report = json.loads(path.read_text())
+            self.assertEqual(report["readiness"]["ready_seconds"], 1.25)
+            self.assertEqual(report["readiness"]["unobserved_after_cutoff_seconds"], 298.5)
+            self.assertEqual(report["readiness"]["unknown_seconds"], 298.75)
+            gap = report["coverage_gap_diagnostics"]["recent"][-1]
+            self.assertEqual(gap["elapsed_from_seconds"], 1.25)
+            self.assertEqual(gap["elapsed_to_seconds"], 1.5)
+            self.assertEqual(gap["last_snapshot_write_ms"], 1500)
+            self.assertEqual(gap["next_sample"]["callback_lateness_ms"], 500)
 
     def test_clock_coverage_expires_and_restart_preserves_original_window(self) -> None:
         clock = FakeMonotonic()
