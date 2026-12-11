@@ -356,3 +356,14 @@ against a 1,447.65 USDT ask. No START applied. Authenticated STOP confirmed
 150 USDT available and zero orders, reservations or unresolved outcomes.
 External active snapshot coverage and endurance qualification remain pending.
 [Six-hour report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#continuation-after-fc283ce-on-december-11-2026)
+
+## Answer — Live campaign with a BUY fill — 2026-12-11
+
+Preview and START passed. The active monitor recorded 2,079.125 seconds
+before the host's Modern Standby network interruption and the ensuing
+private-stream STOP. Authenticated reconciliation closed all order
+outcomes and reservations. The BUY fill and inventory-backed paired
+SELL admission are verified. The paired SELL was canceled unfilled.
+The allocation retained 135.095282 USDT and 0.0103 ETH.
+The first-hour checkpoint and six-hour qualification remain pending.
+[Live campaign evidence](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#live-campaign-with-an-authenticated-buy-fill-on-december-11-2026)

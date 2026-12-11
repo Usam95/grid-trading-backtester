@@ -229,3 +229,112 @@ ended at the preview gate.
 | `.config.json` | `84d496fe99baa1879bbf8e52abdb282f2cd0242181c85f1c9cbe214d3230ae2f` |
 | `.preview.json` | `cfb5f8642bbb0d1dd0438a0411f49cfd7b786022f87a62fb24874e7224788ba5` |
 | `.stop-recovery.json` | `1477c6011102c9b629c6b876f96159c4dfccd7f170a34f989cb02e77033286fc` |
+
+## Live campaign with an authenticated BUY fill on December 11, 2026
+
+The public Testnet quote at 09:46:38.540 CET was 1,447.71 bid and
+1,447.72 ask against a 1,447.52 last completed close. This public sample
+timed the normal application preview. It did not supply the canonical
+gate's execution evidence. The approved `five-250` profile and limits
+from the previous campaign were used. The pinned source was
+`48f7d3d8cc689499b5f2c189372ac46ed9617c4e`, configuration
+`sha256:fcbada870df9579f0b348a7c1cc6d684974543494799d61ba3ad10e0f1a03dc7`,
+preview digest
+`sha256:7e2ee0652a4005461a04a20524e776960398e29bb02f0862a53d37181ce1dccb`,
+and run ID
+`sha256:b6e37a9e2306dc1e1dea344d78e2b322ff9a6321be8a78faed93f90e8aade38c`.
+
+START applied at 09:47:23.038500 CET. The original first-hour checkpoint
+was due at 10:47:23.038500 CET and the six-hour deadline at
+15:47:23.038500 CET. The terminal monitor recorded **2,079.125 seconds**
+elapsed with 1,352 samples, six five-minute reports, and no monitor
+exception. Its ready, known unavailable, and unknown observed durations
+were 1,536.6175, 25.845, and 516.6625 seconds respectively. The longest
+observed uninterrupted ready interval was 15.062 seconds. The remaining
+19,520.875 seconds of the configured window were unobserved, so no
+readiness percentage or 99% decision was produced. The first-hour
+checkpoint was never reached.
+
+The monitor already measured 249.1785 seconds of unknown coverage at
+the 30-minute boundary, before the host network interruption. Across
+the observed portion all unknown intervals carried
+`monitor_coverage_expired`. This indicates that a subsequent sample
+arrived after the preceding sample's defensible evidence lifetime.
+The observer caps that lifetime at 1.25 seconds and can shorten it to
+the remaining quote, account, Kline or clock freshness. Known
+unavailability comprised 24.282 seconds of unavailable executable
+quote, 1.25 seconds of stale account snapshot, and 0.313 seconds awaiting
+initial monitored dispatch. Through the last five-minute network
+report, book ticker interarrival p95 was 16.313 seconds, raw queue
+residence max was 31 ms, handoff residence p95 was 2.750 seconds, and
+REST fallback recorded 430 accepted and 57 superseded or expired
+observations. These counters and interval labels locate the coverage
+problem without identifying the cause of each individual sample gap.
+
+### Interruption and STOP
+
+Windows Kernel-Power recorded Modern Standby network disconnection at
+10:17:40.9451515 CET and exit from Modern Standby at
+10:22:00.4933586 CET. The disconnect-to-exit interval was 259.5482071
+seconds. The monitor recorded a 266.562-second gap between elapsed
+1,812.563 and 2,079.125 seconds. Both public and private continuity
+were lost. Clock calibration reached 308.375 seconds of age against
+its 90-second limit. The durable stop reason was
+`testnet_private_stream_gap_requires_reconciliation:testnet_private_stream_interrupted`.
+The runner raised `active Testnet account snapshot does not reconcile
+with the allocation journal` while applying the active account refresh.
+The power events and simultaneous evidence gap identify the host
+interruption. The exception itself does not identify which account
+assertion failed. Subsequent authenticated recovery reconciled the
+account and found zero unmanaged balance changes.
+
+The first durable STOP applied at 10:22:02.370500 CET. The venue
+canceled the outstanding BUY and paired SELL by 10:22:03.622 CET.
+Authenticated REST overlap completed at 10:22:25.021 CET, with zero
+open managed orders, unresolved commands, unresolved order bindings,
+and locked ETH or USDT. The active loop recorded zero accepted snapshot
+markers, so this run supplies no external evidence of that specific
+record route. The previous 3.312-second run remains separately
+unscored.
+
+### Authenticated fills and terminal allocation
+
+| Native order | Client order ID | Exact terms | Result |
+|---|---|---|---|
+| `2103654` | `glddd74715ebd4c517defa3183c312ca93` | BUY 0.0103 ETH at 1,447.06 USDT | Filled once, trade `156359` |
+| `2103657` | `glbe6ec824e0444ec56b678b3a27731055` | BUY 0.0106 ETH at 1,411.33 USDT | Canceled unfilled |
+| `2103748` | `gl516771392f97cf7ccd0e19b82ddb6724` | Paired SELL 0.0103 ETH at 1,465.28 USDT | Canceled unfilled |
+
+The filled BUY had venue NEW time 09:47:23.656 CET and venue fill time
+09:47:46.333 CET, 22.677 seconds apart. The private WebSocket reported
+the fill at 09:47:46.538500 CET, and the journal admitted the inventory-backed
+paired SELL consequence at 09:47:49.163500 CET. Binance reported
+commission of 0.00000000 ETH on the trade. There were three placement
+intents with one placement dispatch each, two cancellation dispatches,
+44.9572 USDT submitted notional and 57 unused placement slots. There
+were zero partial fills, SELL fills or completed cycles.
+
+Independent journal integrity and allocation checks passed. Terminal
+managed balances were 135.095282 USDT available and 0.0103 ETH in
+inventory with 14.904718 USDT cost basis, zero reservations, and zero
+realized cycle result. The inventory and unfilled SELL obligation
+remain attributable to the original lot. No liquidation was attempted.
+The last stored bid of 1,445.57 USDT preceded standby and cannot serve
+as a fresh terminal mark. Authenticated account reconciliation verified
+both relevant native balances had zero locked quantity.
+
+The artifact stem is `ethusdt-fill-observation-6h-20261211-completion-01`
+under the canonical checkout's local `.studio/testnet`. It includes
+configuration, public timing probe, preview, monitor startup/intervals/
+terminal, redacted host continuity evidence, authenticated STOP and
+the isolated SQLite journal. The authorized campaign ended at terminal
+STOP. External BUY and paired SELL admission have evidence. External
+SELL execution, completed cycle coverage and six-hour qualification
+remain pending.
+
+| Suffix | SHA-256 |
+|---|---|
+| `.preview.json` | `4d0698e9a7ce70f9a372320126e399c594655aab1a5cd88fa89cf0d36b8b74bd` |
+| `.monitor.json` | `90c1d90306de988a125c11f5a22686b9449de7d3c8ad3d7311f664b3b045ec46` |
+| `.host-continuity.json` | `8bc3255698fe161be6bb52c2d1347f75fb45c98ba133a95ac5fc37cae169fb66` |
+| `.stop-recovery.json` | `a8723447caca844ed9b1e30896dd05e917f20989a8dfd7511fc6efefc32cdcb9` |
