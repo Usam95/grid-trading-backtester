@@ -2514,6 +2514,29 @@ class TestnetKlineBootstrap:
         return window
 
 
+class TestnetKlineOverlapConflict(ValueError):
+    """Two admitted-source representations of the same closed candle disagree."""
+
+    def __init__(self, previous, prior, replacement: BinancePublicMarketEvent) -> None:
+        super().__init__("overlapping Testnet Kline source values conflict across generations")
+        observed = replacement.closed_kline
+        assert observed is not None
+        self.prior_event = previous if isinstance(previous, BinancePublicMarketEvent) else None
+        self.details = {
+            "symbol": replacement.symbol,
+            "open_time_ms": prior.open_time_ms,
+            "prior_source": self.prior_event.stream_name if self.prior_event else "durable_kline",
+            "prior_received_at": prior.received_time.identity_payload(),
+            "replacement_source": replacement.stream_name,
+            "replacement_received_at": replacement.received_time.identity_payload(),
+            "differing_fields": {
+                name: {"prior": getattr(prior, name), "replacement": getattr(observed, name)}
+                for name in ("open", "high", "low", "close", "volume")
+                if getattr(prior, name) != getattr(observed, name)
+            },
+        }
+
+
 def reconcile_testnet_kline_overlap(
     *,
     previous_closed_klines: tuple[object, ...],
@@ -2575,7 +2598,7 @@ def reconcile_testnet_kline_overlap(
         or observed.close != prior.close
         or observed.volume != prior.volume
     ):
-        raise ValueError("overlapping Testnet Kline source values conflict across generations")
+        raise TestnetKlineOverlapConflict(previous, prior, overlap)
     for left, right in zip(replacement_closed_klines, replacement_closed_klines[1:]):
         assert left.closed_kline is not None and right.closed_kline is not None
         if right.closed_kline.open_time_ms != left.closed_kline.open_time_ms + 60_000:
@@ -3843,6 +3866,10 @@ class _InitialConnectionTestnetStreamClient:
         if connection is not None:
             connection.close()
 
+    @property
+    def closing(self) -> bool:
+        return self._stopped.is_set()
+
 
 class _PrivateTestnetFramePump:
     """Read supervised authenticated frames without blocking public ingestion."""
@@ -3910,6 +3937,8 @@ def _attach_testnet_private_supervisor(session: TestnetApplicationStartupSession
     )
 
     def on_gap(last_received_at: DomainTime | None) -> None:
+        if session.order_disabled and client.closing:
+            return
         observed_at = last_received_at or _utc_now()
         session.private_gap_open.set()
         if not session.order_disabled:
@@ -4981,9 +5010,17 @@ class _ExtendedTestnetObservation:
         self.account_and_kline_refresh_ms: float | None = None
         self.previous_dispatch_ms: float | None = None
         self.account_overlap_unreconciled = False
+        self.kline_overlap_conflict: TestnetKlineOverlapConflict | None = None
         self.refresh_timing: dict[str, dict[str, object]] = {}
         self.critical_reason: str | None = None
         self.startup_verified: bool | None = None
+
+    def _record_kline_overlap_conflict(self, error: TestnetKlineOverlapConflict) -> None:
+        self.kline_overlap_conflict = error
+        incident = self.session.observation_incidents.setdefault("kline_overlap", {"count": 0})
+        incident["count"] = int(incident["count"]) + 1
+        incident["last_at"] = self.clock().identity_payload()
+        incident["details"] = error.details
 
     def _background_read(self, name: str, scheduled: float, read: Callable[[], object]) -> Future:
         timing = {"scheduled_monotonic": scheduled}
@@ -5035,6 +5072,10 @@ class _ExtendedTestnetObservation:
             self.refresh_timing["kline"]["consumed_monotonic"] = now
             try:
                 generation, events = pending.result()
+            except TestnetKlineOverlapConflict as error:
+                if not session.order_disabled or error.prior_event is None:
+                    raise
+                self._record_kline_overlap_conflict(error)
             except read_errors:
                 self.read_failures += 1
             else:
@@ -5043,11 +5084,25 @@ class _ExtendedTestnetObservation:
                     generation == session.active_market_generation.source_identity
                     and events[-1].source_sequence >= latest.source_sequence
                 ):
+                    if self.kline_overlap_conflict is not None:
+                        try:
+                            reconcile_testnet_kline_overlap(
+                                previous_closed_klines=session.latest_closed_klines,
+                                replacement_closed_klines=events,
+                            )
+                        except TestnetKlineOverlapConflict as error:
+                            self._record_kline_overlap_conflict(error)
+                            return
                     _admit_refreshed_testnet_klines(session, events, clock=self.clock)
+                    self.kline_overlap_conflict = None
         if self.klines is None and now >= self.next_klines_at and not session.market_gap_open:
             self.next_klines_at = now + 10.0
             generation = session.active_market_generation
             prior = session.latest_closed_klines
+            if self.kline_overlap_conflict is not None:
+                anchor = self.kline_overlap_conflict.prior_event
+                assert anchor is not None
+                prior = (anchor,)
 
             def read_klines():
                 return generation.source_identity, _reobserve_testnet_kline_window(
@@ -5135,13 +5190,15 @@ class _ExtendedTestnetObservation:
             if bar is not None and bar.canonical_event is not None else None
         )
         kline_ready = (
-            generation is not None and bar is not None
+            self.kline_overlap_conflict is None and generation is not None and bar is not None
             and bar.generation_identity == generation.source_identity
             and bar_age is not None and 0 <= bar_age <= _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS
             and close_age is not None
             and 0 <= close_age <= testnet_ingress_capacity_policy().max_freshness.total_seconds()
         )
-        if bar is None or bar.canonical_event is None or generation is None:
+        if self.kline_overlap_conflict is not None:
+            reasons.append("closed_kline_overlap_conflict")
+        elif bar is None or bar.canonical_event is None or generation is None:
             unknown.append("closed_kline_missing")
         elif not kline_ready:
             reasons.append("closed_kline_evidence_stale")

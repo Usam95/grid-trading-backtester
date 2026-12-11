@@ -591,6 +591,64 @@ def test_testnet_kline_overlap_requires_an_exact_continuous_rest_bridge() -> Non
         )
 
 
+def test_order_disabled_overlap_refuses_strategy_and_retains_the_conflict(monkeypatch, tmp_path):
+    from concurrent.futures import Future
+
+    start = _FIRST_OPEN_MS
+    config = TestnetApplicationConfig(database_path=tmp_path / "observer.sqlite3")
+    generation = "sha256:" + "1" * 64
+
+    def candles(volume):
+        rows = [_kline(start + index * 60_000) for index in range(3)]
+        rows[-1][5] = volume
+        return TestnetKlineBootstrap(
+            config=config, transport=_RecordedKlineTransport(rows),
+        ).fetch_closed_klines(
+            3, generation_identity=generation, received_at=_NOW,
+            venue_server_time_ms=start + 4 * 60_000,
+        )
+
+    previous = candles("1.0")
+    disagreeing = candles("2.0")
+    with pytest.raises(testnet_application.TestnetKlineOverlapConflict) as failure:
+        reconcile_testnet_kline_overlap(
+            previous_closed_klines=previous, replacement_closed_klines=disagreeing,
+        )
+    session = SimpleNamespace(
+        order_disabled=True, observation_incidents={}, latest_closed_klines=previous,
+        active_market_generation=SimpleNamespace(source_identity=generation),
+    )
+    observer = testnet_application._ExtendedTestnetObservation(session, None, clock=lambda: _NOW)
+    observer.next_overlap_at = observer.next_klines_at = float("inf")
+    observer.refresh_timing["kline"] = {}
+    observer.klines = Future()
+    observer.klines.set_exception(failure.value)
+    observer.advance()
+    assert observer.kline_overlap_conflict is failure.value
+    assert session.latest_closed_klines == previous
+    assert session.observation_incidents["kline_overlap"]["details"]["differing_fields"] == {
+        "volume": {"prior": "1.0", "replacement": "2.0"},
+    }
+
+    admitted = []
+    monkeypatch.setattr(
+        testnet_application, "_admit_refreshed_testnet_klines",
+        lambda _session, events, **_kwargs: admitted.append(events),
+    )
+    observer.klines = Future()
+    observer.klines.set_result((generation, previous))
+    observer.advance()
+    assert admitted == [previous]
+    assert observer.kline_overlap_conflict is None
+    assert session.observation_incidents["kline_overlap"]["count"] == 1
+
+    session.order_disabled = False
+    observer.klines = Future()
+    observer.klines.set_exception(failure.value)
+    with pytest.raises(testnet_application.TestnetKlineOverlapConflict):
+        observer.advance()
+
+
 def test_testnet_reconnect_admits_only_the_fresh_tail_of_its_rest_kline_bridge() -> None:
     rows = [_kline(_FIRST_OPEN_MS + index * 60_000) for index in range(120)]
     rows.append(_kline(_FIRST_OPEN_MS + 120 * 60_000))
@@ -6639,6 +6697,11 @@ def test_testnet_private_interruption_recovery_requires_explicit_restart(
     assert completed is False
     assert session.runtime is reopened
     assert reopened.continuation_calls == []
+    session.order_disabled = True
+    session.private_stream_client._active_connection = SimpleNamespace(close=lambda: None)
+    session.private_stream_client.close()
+    on_gap(_NOW)
+    assert runtime.gaps == [("testnet_private_stream_interrupted", _NOW)]
 
 
 def _final_readiness_session(monkeypatch, *, strategy_age, account_age, clock_age, bbo_age):
