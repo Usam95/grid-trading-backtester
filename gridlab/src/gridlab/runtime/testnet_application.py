@@ -9,10 +9,13 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import queue
+import re
+import shutil
 import threading
 import time
 from types import SimpleNamespace
@@ -62,6 +65,7 @@ _REST_TIMEOUT_SECONDS = 10.0
 _MAX_KLINE_RESPONSE_BYTES = 1024 * 1024
 _MAX_TESTNET_BBO_AGE_SECONDS = 5
 _TESTNET_MARKET_SOURCE = "binance-testnet-public"
+_TESTNET_APPLICATION_SOURCE_SHA256 = sha256(Path(__file__).read_bytes()).hexdigest()
 
 
 def _testnet_quote_age(event: BinancePublicMarketEvent, at: DomainTime) -> timedelta:
@@ -4913,6 +4917,25 @@ class _ExtendedTestnetObservation:
         self.eligible = 0
         self.refused = 0
         self.last_evaluated_bar: int | None = None
+        self.last_transport_state: tuple[bool, bool] | None = None
+        self.last_capture_ms: float | None = None
+        self.processing_ms: float | None = None
+        self.refresh_timing: dict[str, dict[str, object]] = {}
+        self.critical_reason: str | None = None
+        self.startup_verified: bool | None = None
+
+    def _background_read(self, name: str, scheduled: float, read: Callable[[], object]) -> Future:
+        timing = {"scheduled_monotonic": scheduled}
+        self.refresh_timing[name] = timing
+
+        def observe():
+            timing["started_monotonic"] = time.monotonic()
+            try:
+                return read()
+            finally:
+                timing["completed_monotonic"] = time.monotonic()
+
+        return _start_testnet_read_task(observe)
 
     def advance(self) -> None:
         """Only collect read-only REST facts off the single durable writer."""
@@ -4924,6 +4947,7 @@ class _ExtendedTestnetObservation:
         read_errors = (OSError, TestnetApiError, TestnetTransportError)
         if self.overlap is not None and self.overlap.done():
             pending, self.overlap = self.overlap, None
+            self.refresh_timing["account"]["consumed_monotonic"] = now
             try:
                 overlap = pending.result()
             except read_errors:
@@ -4937,11 +4961,10 @@ class _ExtendedTestnetObservation:
                     )
         if self.overlap is None and now >= self.next_overlap_at:
             self.next_overlap_at = now + 3.0
-            self.overlap = _start_testnet_read_task(
-                lambda: _read_testnet_active_account_overlap(session)
-            )
+            self.overlap = self._background_read("account", now, lambda: _read_testnet_active_account_overlap(session))
         if self.klines is not None and self.klines.done():
             pending, self.klines = self.klines, None
+            self.refresh_timing["kline"]["consumed_monotonic"] = now
             try:
                 generation, events = pending.result()
             except read_errors:
@@ -4966,28 +4989,53 @@ class _ExtendedTestnetObservation:
                 )
 
             if generation is not None and prior:
-                self.klines = _start_testnet_read_task(read_klines)
+                self.klines = self._background_read("kline", now, read_klines)
 
-    def capture(self, *, final: bool = False) -> None:
+    def capture(self, *, final: bool = False, force: bool = False) -> bool:
         """Measurement failures never change trading or STOP decisions."""
-        if not (final or self.monitor.due):
-            return
+        state = (self.session.market_gap_open, self.session.private_gap_open.is_set())
+        transition = self.last_transport_state is not None and state != self.last_transport_state
+        if not (final or force or transition or self.monitor.due):
+            return False
+        self.last_transport_state = state
+        capture_started = time.monotonic()
         try:
             reasons, details = self._facts()
+            unknown = tuple(details["unknown_gates"])
+            lifetime = float(details["evidence_hold_seconds"])
         except Exception as error:
             self.monitor.monitor_error = type(error).__name__
-            reasons = ("monitor_sample_failed",)
+            reasons = tuple(
+                name for open_gap, name in zip(state, ("public_market_gap", "private_stream_gap"), strict=True)
+                if open_gap
+            )
+            unknown = ("monitor_sample_failed",)
+            lifetime = 1.25
             details = {"sqlite_path": str(self.session.config.database_path)}
-        self.monitor.observe(reasons, details, final=final)
+        self.monitor.observe(
+            reasons, details, final=final, unknown_reasons=unknown,
+            valid_for_seconds=lifetime, transition=force or transition,
+        )
+        self.last_capture_ms = (time.monotonic() - capture_started) * 1000
+        if self.startup_verified is None:
+            self.startup_verified = not unknown and self.monitor.monitor_error is None
+        self.critical_reason = (
+            "unresolved_financial_facts" if details.get("unresolved_financial_facts")
+            else "allocation_accounting_inconsistent" if "allocation_accounting_inconsistent" in reasons
+            else details.get("durable_stop_reason")
+        )
+        return True
 
     def _facts(self) -> tuple[tuple[str, ...], dict[str, object]]:
         from gridlab.accounting.allocation import Account
-        from gridlab.runtime.testnet import TestnetStartRefusal
+        from gridlab.runtime.testnet import TestnetStartRefusal, managed_client_order_id
 
         session = self.session
         runtime = session.runtime
         now = self.clock()
         reasons = []
+        unknown = []
+        lifetime = [1.25]
         generation = session.active_market_generation
         latest = session.current_best_bid_event
         quote_age = _testnet_quote_age(latest, now).total_seconds() if latest is not None else None
@@ -4995,8 +5043,12 @@ class _ExtendedTestnetObservation:
             quote_age is not None and 0 <= quote_age <= _MAX_TESTNET_BBO_AGE_SECONDS
             and generation is not None and latest.generation_identity == generation.source_identity
         )
-        if not quote_ready:
+        if latest is None or generation is None:
+            unknown.append("current_bbo_missing")
+        elif not quote_ready:
             reasons.append("current_bbo_unavailable")
+        else:
+            lifetime.append(_MAX_TESTNET_BBO_AGE_SECONDS - quote_age)
         if session.market_gap_open:
             reasons.append("public_market_gap")
         if session.private_gap_open.is_set():
@@ -5014,8 +5066,15 @@ class _ExtendedTestnetObservation:
             and close_age is not None
             and 0 <= close_age <= testnet_ingress_capacity_policy().max_freshness.total_seconds()
         )
-        if not kline_ready:
+        if bar is None or bar.canonical_event is None or generation is None:
+            unknown.append("closed_kline_missing")
+        elif not kline_ready:
             reasons.append("closed_kline_evidence_stale")
+        else:
+            lifetime.extend((
+                _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS - bar_age,
+                testnet_ingress_capacity_policy().max_freshness.total_seconds() - close_age,
+            ))
         if kline_ready and bar.source_sequence != self.last_evaluated_bar:
             self.last_evaluated_bar = bar.source_sequence
             try:
@@ -5025,11 +5084,21 @@ class _ExtendedTestnetObservation:
             else:
                 self.eligible += 1
         account = runtime.testnet_account_reconciliation_status(at=now)
-        if not account.ready:
+        account_age = (now.value - account.observed_at.value).total_seconds() if account.observed_at else None
+        if account.snapshot_identity is None or account_age is None:
+            unknown.append(account.reason or "account_evidence_missing")
+        elif not account.ready:
             reasons.append(account.reason or "account_evidence_unavailable")
+        else:
+            lifetime.append(_MAX_TESTNET_BBO_AGE_SECONDS - account_age)
         clock_report = session.clock_discipline.report() if session.clock_discipline is not None else {}
-        if clock_report.get("placement_ready") is not True:
+        if not clock_report.get("calibration_evidence_id") or not clock_report.get("validation_evidence_id"):
+            unknown.append(str(clock_report.get("reason") or "clock_evidence_unavailable"))
+        elif clock_report.get("placement_ready") is not True:
             reasons.append(str(clock_report.get("reason") or "clock_evidence_unavailable"))
+        else:
+            max_age = float(clock_report["maximum_sample_age_seconds"])
+            lifetime.extend(max_age - float(clock_report[field]) for field in ("sample_age_seconds", "validation_age_seconds"))
 
         elapsed = self.monitor.elapsed_seconds
         if session.active_trace is not None and elapsed >= self.next_network_report:
@@ -5039,7 +5108,7 @@ class _ExtendedTestnetObservation:
                 "market": {
                     name: trace["market"][name] for name in (
                         "continuity_events", "frames_by_stream", "interarrival_by_stream",
-                        "queue_peaks", "rest_bbo_results", "selected_bbo_observations_by_source",
+                        "queue_peaks", "rest_bbo_results", "selected_bbo_observations_by_source", "residence",
                     )
                 },
             }
@@ -5048,6 +5117,8 @@ class _ExtendedTestnetObservation:
         allocation = runtime.allocation_projection()
         context = runtime.testnet_context
         budget = _testnet_stop_budget_snapshot(runtime)
+        if budget.stop_reason:
+            reasons.append("durable_runtime_stop")
         allocated_quote = allocation.balance(context.quote_asset, Account.AVAILABLE)
         reserved_quote = allocation.balance(context.quote_asset, Account.RESERVED)
         held_base = sum(
@@ -5066,6 +5137,18 @@ class _ExtendedTestnetObservation:
             state for state in runtime.command_states()
             if state.intent.command_kind.value != "CANCEL_MANAGED_ORDER"
         )
+        unresolved_financial_facts = len(runtime.testnet_unresolved_financial_facts())
+        duplicate_fills = len(allocation.fills) - len({fill.fill_id for fill in allocation.fills})
+        pending_bindings = sum(
+            runtime.testnet_order_reconciliation_required(managed_client_order_id(state.intent))
+            for state in placements if state.venue_order_id is not None
+        )
+        if unresolved_financial_facts:
+            reasons.append("unresolved_financial_facts")
+        if pending_bindings:
+            reasons.append("managed_order_reconciliation_pending")
+        if duplicate_fills or not allocation.last_invariants.passed:
+            reasons.append("allocation_accounting_inconsistent")
         executions = {}
         for side in ("BUY", "SELL"):
             fills = tuple(fill for fill in allocation.fills if fill.side == side)
@@ -5076,12 +5159,52 @@ class _ExtendedTestnetObservation:
                     state.intent.side == side and state.dispatch_attempts > 0 for state in placements
                 ),
                 "trade_count": len(fills),
+                "partial_trade_count": sum(fill.order_state.value == "PARTIALLY_FILLED" for fill in fills),
                 "base_quantity": format(base_quantity, "f"),
                 "quote_quantity": format(quote_quantity, "f"),
                 "average_execution_price": format(quote_quantity / base_quantity, "f") if base_quantity else None,
             }
+        bbo = latest.best_bid_offer if quote_ready else None
+        quote_bid = Decimal(bbo.bid_price) if bbo else None
+        quote_ask = Decimal(bbo.ask_price) if bbo else None
+        working = []
+        order_status = {order.order_id: order.state.value for order in allocation.managed_orders}
+        for state in placements:
+            status = order_status.get(state.intent.managed_order_id)
+            if status not in {"ACTIVE", "PARTIALLY_FILLED", "CANCELLATION_PENDING"} or state.venue_order_id is None:
+                continue
+            limit = state.intent.price
+            reference = quote_bid if state.intent.side == "BUY" else quote_ask
+            working.append({
+                "venue_order_id": state.venue_order_id,
+                "status": status, "side": state.intent.side,
+                "limit_price": str(limit.decimal) if limit else None,
+                "distance_from_same_side_bbo_bps": (
+                    float((reference - limit.decimal) * 10000 / limit.decimal)
+                    if reference is not None and limit is not None else None
+                ),
+            })
         details = {
             "sqlite_path": str(session.config.database_path),
+            "decision_at_utc": now.value.isoformat(),
+            "unknown_gates": unknown,
+            "evidence_hold_seconds": max(0.0, min(lifetime)) if not reasons else 1.25,
+            "active_market_generation": generation.source_identity if generation is not None else None,
+            "quote_identity": _testnet_quote_identity(latest) if latest is not None else None,
+            "quote_source": latest.stream_name if latest is not None else None,
+            "quote_received_at_utc": latest.received_time.value.isoformat() if latest is not None else None,
+            "current_bid": str(quote_bid) if quote_bid is not None else None,
+            "current_ask": str(quote_ask) if quote_ask is not None else None,
+            "working_orders": working,
+            "closed_kline_identity": bar.source_event_key if bar is not None else None,
+            "closed_kline_generation": bar.generation_identity if bar is not None else None,
+            "account_evidence_identity": account.snapshot_identity,
+            "account_age_seconds": account_age,
+            "public_transport_gap": session.market_gap_open,
+            "private_transport_gap": session.private_gap_open.is_set(),
+            "refresh_monotonic": {name: dict(timing) for name, timing in self.refresh_timing.items()},
+            "previous_monitor_capture_ms": self.last_capture_ms,
+            "runtime_processing_ms": self.processing_ms,
             "quote_age_seconds": quote_age,
             "latest_closed_kline_age_seconds": close_age,
             "strategy_input_age_seconds": bar_age,
@@ -5097,6 +5220,9 @@ class _ExtendedTestnetObservation:
             },
             "placement_intents": budget.placement_intents,
             "open_managed_orders": budget.open_managed_orders,
+            "unresolved_financial_facts": unresolved_financial_facts,
+            "pending_bindings": pending_bindings,
+            "duplicate_fill_count": duplicate_fills,
             "executions_by_side": executions,
             "durable_stop_reason": budget.stop_reason,
             "allocation": {
@@ -5113,6 +5239,46 @@ class _ExtendedTestnetObservation:
             "marked_equity_quote": float(marked) if not held_base or quote_ready else None,
         }
         return tuple(reasons), details
+
+    def first_hour_checkpoint(self) -> dict[str, object]:
+        score = self.monitor.qualification_at(3600)
+        failed, facts = self._facts()
+        issues = []
+        if score["unknown_seconds"]:
+            issues.append("readiness_evidence_incomplete")
+        elif score["passes_99_percent"] is not True:
+            issues.append("technical_readiness_below_99_percent")
+        if failed or facts["unknown_gates"]:
+            issues.append("current_safety_evidence_not_ready")
+        if not facts["allocation"]["accounting_invariants_pass"]:
+            issues.append("accounting_invariant_failed")
+        if self.monitor.monitor_error:
+            issues.append("monitor_error")
+        database = self.session.config.database_path
+        storage = {}
+        try:
+            active_bytes = database.stat().st_size
+            wal = database.with_name(f"{database.name}-wal")
+            if wal.exists():
+                active_bytes += wal.stat().st_size
+            # Budget the measured first-hour database footprint for each
+            # remaining hour in addition to the existing disk safety margin.
+            required_free = 5 * active_bytes + testnet_ingress_capacity_policy().min_disk_headroom_bytes
+            free_bytes = shutil.disk_usage(database.parent).free
+            storage = {"active_bytes": active_bytes, "estimated_required_free_bytes": required_free,
+                       "actual_free_bytes": free_bytes}
+            if free_bytes < required_free:
+                issues.append("insufficient_estimated_endurance_disk_headroom")
+        except OSError:
+            issues.append("resource_evidence_unavailable")
+        report = {
+            "readiness": score, "current_failed_gates": list(failed),
+            "current_unknown_gates": facts["unknown_gates"],
+            "failed_checks": issues, "storage": storage,
+        }
+        if not self.monitor.write_first_hour_checkpoint(report):
+            issues.append("checkpoint_evidence_write_failed")
+        return report
 
 
 def run_testnet_active_session(
@@ -5229,10 +5395,14 @@ def run_testnet_active_session(
 
     stop_reason = "operator_stop" if action == "stop" else "active_window_expired"
     observer: _ExtendedTestnetObservation | None = None
+    first_hour_checkpoint: dict[str, object] | None = None
     try:
         if action != "stop":
             assert budget.active_since is not None
             active_seconds = budget.effective_limits.active_duration_seconds
+            require_endurance_checkpoint = active_seconds == 21600
+            if require_endurance_checkpoint and monitor_evidence_file is None:
+                raise RuntimeError("six-hour Testnet strategy requires active monitor evidence")
             active_deadline = budget.active_since.value + timedelta(
                 seconds=active_seconds
             )
@@ -5246,11 +5416,24 @@ def run_testnet_active_session(
                 )
 
             if monitor_evidence_file is not None:
+                source_revision = os.environ.get("GRIDLAB_TESTNET_SOURCE_REVISION", "")
                 observer = _ExtendedTestnetObservation(
                     session,
                     TestnetActiveRunMonitor(
                         monitor_evidence_file, active_seconds, monotonic,
                         elapsed_before_monitor=max(0.0, active_seconds - initial_remaining),
+                        initial_failed_reasons=(
+                            ("awaiting_initial_monitored_dispatch",)
+                            if require_endurance_checkpoint and action == "start" else ()
+                        ),
+                        provenance={
+                            "session_identity": getattr(session.seed, "run_id", None),
+                            "active_since_utc": budget.active_since.value.isoformat(),
+                            "declared_source_revision": source_revision if re.fullmatch(r"[a-f0-9]{40}", source_revision) else None,
+                            "application_source_sha256": _TESTNET_APPLICATION_SOURCE_SHA256,
+                            "configuration": _public_configuration_report(session.config),
+                            "clock_policy": TESTNET_CLOCK_POLICY.report(),
+                        },
                     ),
                     clock=wall_clock,
                 )
@@ -5259,6 +5442,7 @@ def run_testnet_active_session(
                     stop_reason = "operator_interrupt"
                     break
                 did_work = False
+                processing_started = monotonic()
                 public_record = (
                     session.market_pump.poll(timeout_seconds=0)
                     if session.market_pump is not None
@@ -5274,10 +5458,30 @@ def run_testnet_active_session(
                         clock=wall_clock,
                     ) or did_work
                 _process_testnet_runtime_until_idle(session.runtime, clock=wall_clock)
+                if observer is not None:
+                    observer.processing_ms = (monotonic() - processing_started) * 1000
                 _refresh_testnet_clock_if_due(session, clock=wall_clock)
                 if observer is not None:
                     observer.advance()
-                    observer.capture()
+                    checkpoint_due = (
+                        require_endurance_checkpoint and first_hour_checkpoint is None
+                        and observer.monitor.elapsed_seconds >= 3600
+                    )
+                    sampled = observer.capture(force=checkpoint_due)
+                    if require_endurance_checkpoint and observer.monitor.monitor_error is not None:
+                        stop_reason = "critical_monitor_failure"
+                        break
+                    if require_endurance_checkpoint and observer.startup_verified is False:
+                        stop_reason = "monitor_startup_evidence_incomplete"
+                        break
+                    if checkpoint_due:
+                        first_hour_checkpoint = observer.first_hour_checkpoint()
+                        if first_hour_checkpoint["failed_checks"]:
+                            stop_reason = "first_hour_qualification_failed"
+                            break
+                    if require_endurance_checkpoint and sampled and observer.critical_reason is not None:
+                        stop_reason = observer.critical_reason
+                        break
                 if remaining_window() <= 0:
                     break
                 if observer is None or (
@@ -5445,6 +5649,8 @@ def run_testnet_active_session(
             "elapsed_seconds": observer.monitor.elapsed_seconds,
             "error": observer.monitor.monitor_error,
         }
+    if first_hour_checkpoint is not None:
+        report["first_hour_checkpoint"] = first_hour_checkpoint
     if action == "restart":
         report["restart_recovered"] = True
     if session.clock_discipline is not None:

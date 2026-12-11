@@ -60,12 +60,21 @@ explicitly configured with `GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION`.
 | Strategy | 300 s | Default 300 s after confirmed START. Explicit extended profiles are 3,600, 21,600, 86,400 and 259,200 s. | 4 | 8 | 25 USDT | Up to 160 USDT managed capital including 5 USDT fee headroom. The default is 100 USDT. |
 
 Operator authorization is required for an external extended session. The
-Ticket 164 continuation authorizes one 3,600-second session. The longer
-profiles are for offline verification in this phase. Set
-`GRIDLAB_TESTNET_ACTIVE_SECONDS=3600` for both preview and START. Extended
+3,600-second Ticket 164 session has completed. A separately authorized
+21,600-second session is conditional on offline verification and implements
+an automatic 3,600-second qualification checkpoint. At the checkpoint,
+missing evidence, less than 99% readiness, a current safety or accounting
+problem, or inadequate disk headroom triggers standard STOP. The
+86,400- and 259,200-second profiles are for offline verification. Set the
+same `GRIDLAB_TESTNET_ACTIVE_SECONDS` for preview and START. Extended
 START and restart write five-minute snapshots and a terminal observation
 beside the run database. Use `--monitor-evidence-file` to select another fresh
 path and `--evidence-file` for the separate authenticated STOP results.
+The active monitor writes startup and heartbeat evidence, five-minute
+summaries, a first-hour decision for the six-hour profile, and the final
+cutoff. Risk and quote limits apply independently of the monitor.
+For a pinned unattended run, verify the clean revision before launch and
+provide its full Git SHA in `GRIDLAB_TESTNET_SOURCE_REVISION`.
 
 Counters and limits are bound to the durable Testnet run and remain in force
 after restart. A restart does not reset submitted-notional, placement-intent,

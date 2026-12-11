@@ -23,6 +23,76 @@ class FakeMonotonic:
 
 
 class ActiveRunMonitorTests(unittest.TestCase):
+    def test_exact_hour_union_unknown_and_threshold(self) -> None:
+        scenarios = ((True, 0, 3559, 36, 5, None), (False, 0, 3564, 36, 0, True),
+                     (False, 0.001, 3563.999, 36.001, 0, False))
+        for missing_clock, extra, ready, unavailable, unknown, passed in scenarios:
+            with self.subTest(missing_clock=missing_clock, extra=extra), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "run.json"
+                clock = FakeMonotonic()
+                monitor = TestnetActiveRunMonitor(path, 3600, clock, resource_reader=lambda: {})
+                events = [
+                    (0, (), ()), (100, ("quote",), ()), (108, ("quote", "account"), ()),
+                    (112, ("account",), ()), (116, (), ()),
+                    (200, (), ("clock",) if missing_clock else ()), (205, (), ()),
+                    (500, ("transport",), ()), (520 + extra, (), ()),
+                ]
+                for at, failed, missing in events:
+                    clock.value = at
+                    monitor.observe(
+                        failed, {}, unknown_reasons=missing, valid_for_seconds=3600, transition=True,
+                    )
+                clock.value = 3600
+                monitor.observe((), {}, final=True)
+                result = json.loads(path.read_text())["readiness"]
+                self.assertEqual(result["ready_seconds"], ready)
+                self.assertEqual(result["known_unavailable_seconds"], unavailable)
+                self.assertEqual(result["unknown_seconds"], unknown)
+                self.assertEqual(result["passes_99_percent"], passed)
+                self.assertEqual(result["ready_percent"] is None, missing_clock)
+                self.assertEqual(monitor.qualification_at(3600)["passes_99_percent"], passed)
+
+    def test_clock_coverage_expires_and_restart_preserves_original_window(self) -> None:
+        clock = FakeMonotonic()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "restart.json"
+            monitor = TestnetActiveRunMonitor(
+                path, 3600, clock, resource_reader=lambda: {}, elapsed_before_monitor=100,
+            )
+            monitor.observe((), {}, valid_for_seconds=0.25)
+            clock.advance(2)
+            monitor.observe(("transport",), {}, unknown_reasons=("clock",), final=True)
+            data = json.loads(path.read_text())["readiness"]
+            self.assertEqual(data["ready_seconds"], 0.25)
+            self.assertEqual(data["unknown_seconds"], 3599.75)
+            self.assertEqual(data["unobserved_after_cutoff_seconds"], 3498)
+            self.assertIsNone(data["passes_99_percent"])
+
+    def test_snapshot_write_failure_retries_without_losing_interval_ledger(self) -> None:
+        clock = FakeMonotonic()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.json"
+            monitor = TestnetActiveRunMonitor(path, 300, clock, resource_reader=lambda: {})
+            write = monitor._atomic_write
+
+            def unavailable(destination, payload):
+                if ".interval-" in destination.name:
+                    raise PermissionError("controlled snapshot failure")
+                write(destination, payload)
+
+            monitor._atomic_write = unavailable
+            monitor.observe((), {}, valid_for_seconds=300)
+            clock.advance(300)
+            self.assertEqual(monitor.observe((), {}), ())
+            self.assertEqual(monitor.monitor_error, "PermissionError")
+            monitor._atomic_write = write
+            paths = monitor.observe((), {}, final=True)
+            self.assertEqual(len(paths), 2)
+            interval, terminal = [json.loads(p.read_text()) for p in paths]
+            self.assertEqual(interval["write_failures"], 1)
+            self.assertEqual(terminal["readiness"]["ready_seconds"], 300)
+            self.assertTrue(terminal["readiness"]["passes_99_percent"])
+
     def test_due_sampling_and_readiness_accounting(self) -> None:
         clock = FakeMonotonic()
         with tempfile.TemporaryDirectory() as directory:
@@ -33,14 +103,14 @@ class ActiveRunMonitorTests(unittest.TestCase):
                 resource_reader=lambda: {"cpu_seconds": clock.value / 10, "rss_bytes": 100, "thread_count": 2},
             )
             self.assertTrue(monitor.due)
-            self.assertEqual(monitor.observe((), {"strategy": "ACTIVE"}), ())
+            self.assertEqual(monitor.observe((), {"strategy": "ACTIVE"}, valid_for_seconds=4), ())
             self.assertFalse(monitor.due)
             self.assertEqual(monitor.observe(("market_gap",), {"bbo_age_ms": 2}), ())
             clock.advance(4)
             self.assertTrue(monitor.due)
-            monitor.observe(("market_gap",), {"bbo_age_ms": 6})
+            monitor.observe(("market_gap",), {"bbo_age_ms": 6}, valid_for_seconds=5)
             clock.advance(5)
-            monitor.observe((), {"bbo_age_ms": 3})
+            monitor.observe((), {"bbo_age_ms": 3}, valid_for_seconds=2)
             clock.advance(2)
             emitted = monitor.observe((), {"bbo_age_ms": 4}, final=True)
             self.assertEqual(emitted, (path,))

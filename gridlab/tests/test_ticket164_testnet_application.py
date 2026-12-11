@@ -2243,13 +2243,18 @@ def test_failed_start_confirmation_never_admits_or_dispatches_initial_orders(
     assert adapter_calls == []
 
 
-@pytest.mark.parametrize(("interrupt", "active_seconds"), [(False, 1), (True, 1), (False, 3600)])
+@pytest.mark.parametrize(
+    ("interrupt", "active_seconds", "checkpoint_failure"),
+    [(False, 1, False), (True, 1, False), (False, 3600, False),
+     (False, 21600, False), (False, 21600, True)],
+)
 def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     interrupt: bool,
     active_seconds: int,
+    checkpoint_failure: bool,
 ) -> None:
     from dataclasses import replace
 
@@ -2432,6 +2437,29 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
         private_stream_client=_Resource(),
         private_frame_pump=_Resource(),
     )
+    if active_seconds == 21600:
+        class RecordedCheckpointObserver:
+            monitor_error = None
+            critical_reason = None
+            startup_verified = True
+
+            def __init__(self, _session, monitor, *, clock):
+                self.monitor = monitor
+                self.clock = clock
+
+            def advance(self):
+                session.rest_overlap_evidence = SimpleNamespace(
+                    account_state=SimpleNamespace(received_time=self.clock()),
+                )
+
+            def capture(self, **_kwargs):
+                return True
+
+            def first_hour_checkpoint(self):
+                assert elapsed[0] == 3600
+                return {"failed_checks": ["readiness_evidence_incomplete"] if checkpoint_failure else []}
+
+        monkeypatch.setattr(testnet_application, "_ExtendedTestnetObservation", RecordedCheckpointObserver)
     adapter = _Adapter()
     monkeypatch.setattr(
         testnet_application,
@@ -2458,7 +2486,10 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
 
     def sleep(_seconds: float) -> None:
         active_clock[0] += timedelta(seconds=1)
-        elapsed[0] += active_seconds
+        if active_seconds == 21600 and not elapsed[0]:
+            elapsed[0] = 3600
+        else:
+            elapsed[0] = active_seconds
 
     interrupt_checks = 0
 
@@ -2471,6 +2502,10 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
         return False
 
     def run_session(supplied_session, supplied_adapter, **kwargs):
+        if active_seconds == 3600:
+            # The strict deadline test uses a stub without the observer's
+            # typed feeds. The recorded lifecycle exercises those feeds.
+            kwargs.pop("monitor_evidence_file", None)
         return run_testnet_active_session(
             supplied_session,
             supplied_adapter,
@@ -2512,9 +2547,13 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
     if active_seconds == 3600:
         assert elapsed[0] == 3600
         assert adapter.commands[1][1] == DomainTime(_NOW.value + timedelta(seconds=1))
+    if active_seconds == 21600:
+        assert elapsed[0] == (3600 if checkpoint_failure else 21600)
+        assert bool(report["first_hour_checkpoint"]["failed_checks"]) == checkpoint_failure
     assert all(call[0] is adapter for call in runtime.dispatch_calls)
     assert report["stop_reason"] == (
-        "operator_interrupt" if interrupt else "active_window_expired"
+        "first_hour_qualification_failed" if checkpoint_failure
+        else "operator_interrupt" if interrupt else "active_window_expired"
     )
     assert report["stop_reconciliation"]["complete"] is True
 
@@ -5025,7 +5064,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             error_path = tmp_path / "recorded-active-monitor.interval-0002.json"
             error_report = json.loads(error_path.read_text(encoding="utf-8"))
             assert error_report["monitor_error"] == "ValueError"
-            assert error_report["readiness"]["current_reasons"] == ["monitor_sample_failed"]
+            assert error_report["readiness"]["current_unknown_reasons"] == ["monitor_sample_failed"]
         initial_states = tuple(
             state
             for state in runtime.projection().command_states
