@@ -356,3 +356,39 @@ against a 1,447.65 USDT ask. No START applied. Authenticated STOP confirmed
 150 USDT available and zero orders, reservations or unresolved outcomes.
 External active snapshot coverage and endurance qualification remain pending.
 [Six-hour report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#continuation-after-fc283ce-on-december-11-2026)
+
+## Answer — Live campaign with a BUY fill — 2026-12-11
+
+Preview and START passed. The active monitor recorded 2,079.125 seconds
+before the host's Modern Standby network interruption and the ensuing
+private-stream STOP. Authenticated reconciliation closed all order
+outcomes and reservations. The BUY fill and inventory-backed paired
+SELL admission are verified. The paired SELL was canceled unfilled.
+The allocation retained 135.095282 USDT and 0.0103 ETH.
+The first-hour checkpoint and six-hour qualification remain pending.
+[Live campaign evidence](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#live-campaign-with-an-authenticated-buy-fill-on-december-11-2026)
+
+## Answer — Readiness evidence and retained lot — 2026-12-11
+
+The disjoint interval reconstruction verified 249.178500 seconds of
+unknown first-30-minute coverage. An independently reproduced monitor
+defect extended evidence lifetime by computation time. The corrective
+change and bounded diagnostics passed focused verification. A separate
+35-minute order-disabled AC rehearsal completed with zero monitor
+gaps and released its scoped Windows power request. The stopped
+allocation and its original journal remain preserved. A redacted
+BASE fixture replays the original fill, paired SELL reservation and
+cancellations. Endurance qualification remains pending.
+[Diagnosis and handoff](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#readiness-evidence-and-retained-lot-diagnosis)
+
+## Answer — Real-feed order-disabled endurance — 2026-12-11
+
+The authenticated observation at `ce1736f` ended after 1,101.156
+seconds on a conflicting closed-Kline overlap. The observed prefix
+had 96.4925% monitoring coverage and remains unscored. Synchronous
+clock refresh overlapped 22.657 seconds of missing evidence. The
+terminal check found zero open orders and unchanged balances.
+`375b220` passed controlled diagnostic quarantine and exact-overlap
+recovery verification. The stopped allocation remains preserved.
+The six-hour order-enabled decision is NO-GO.
+[Real-feed observation report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#real-feed-order-disabled-observation-on-december-11-2026)

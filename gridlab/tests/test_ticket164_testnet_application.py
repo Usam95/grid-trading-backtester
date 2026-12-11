@@ -591,6 +591,72 @@ def test_testnet_kline_overlap_requires_an_exact_continuous_rest_bridge() -> Non
         )
 
 
+def test_order_disabled_overlap_refuses_strategy_and_retains_the_conflict(monkeypatch, tmp_path):
+    from concurrent.futures import Future
+
+    start = _FIRST_OPEN_MS
+    config = TestnetApplicationConfig(database_path=tmp_path / "observer.sqlite3")
+    generation = "sha256:" + "1" * 64
+
+    def candles(volume):
+        rows = [_kline(start + index * 60_000) for index in range(3)]
+        rows[-1][5] = volume
+        return TestnetKlineBootstrap(
+            config=config, transport=_RecordedKlineTransport(rows),
+        ).fetch_closed_klines(
+            3, generation_identity=generation, received_at=_NOW,
+            venue_server_time_ms=start + 4 * 60_000,
+        )
+
+    previous = candles("1.0")
+    disagreeing = candles("2.0")
+    with pytest.raises(testnet_application.TestnetKlineOverlapConflict) as failure:
+        reconcile_testnet_kline_overlap(
+            previous_closed_klines=previous, replacement_closed_klines=disagreeing,
+        )
+    session = SimpleNamespace(
+        order_disabled=True, observation_incidents={}, latest_closed_klines=previous,
+        active_market_generation=SimpleNamespace(source_identity=generation),
+    )
+    monitor_file = tmp_path / "observer.json"
+    monitor = testnet_application.TestnetActiveRunMonitor(monitor_file, 3600)
+    observer = testnet_application._ExtendedTestnetObservation(session, monitor, clock=lambda: _NOW)
+    observer.next_overlap_at = observer.next_klines_at = float("inf")
+    observer.refresh_timing["kline"] = {}
+    observer.klines = Future()
+    observer.klines.set_exception(failure.value)
+    observer.advance()
+    assert observer.kline_overlap_conflict is failure.value
+    assert session.latest_closed_klines == previous
+    assert session.observation_incidents["kline_overlap"]["details"]["differing_fields"] == {
+        "volume": {"prior": "1.0", "replacement": "2.0"},
+    }
+    recorded = json.loads(monitor_file.with_name("observer.kline-conflict-0001.json").read_text())
+    assert recorded["details"]["prior_public_row"]["row"]["volume"] == "1.0"
+    assert recorded["details"]["replacement_public_row"]["row"]["volume"] == "2.0"
+    assert recorded["details"]["replacement_public_row"]["source_payload_sha256"] == (
+        disagreeing[-1].source_payload_sha256
+    )
+
+    admitted = []
+    monkeypatch.setattr(
+        testnet_application, "_admit_refreshed_testnet_klines",
+        lambda _session, events, **_kwargs: admitted.append(events),
+    )
+    observer.klines = Future()
+    observer.klines.set_result((generation, previous))
+    observer.advance()
+    assert admitted == [previous]
+    assert observer.kline_overlap_conflict is None
+    assert session.observation_incidents["kline_overlap"]["count"] == 1
+
+    session.order_disabled = False
+    observer.klines = Future()
+    observer.klines.set_exception(failure.value)
+    with pytest.raises(testnet_application.TestnetKlineOverlapConflict):
+        observer.advance()
+
+
 def test_testnet_reconnect_admits_only_the_fresh_tail_of_its_rest_kline_bridge() -> None:
     rows = [_kline(_FIRST_OPEN_MS + index * 60_000) for index in range(120)]
     rows.append(_kline(_FIRST_OPEN_MS + 120 * 60_000))
@@ -4208,7 +4274,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             self.balances = {
                 "BTC": {
                     "free": Decimal(
-                        "0" if scenario == "rest_depth_fallback_m3_lifecycle" else "0.001"
+                        "0.0103" if scenario == "rest_depth_fallback_m3_lifecycle" else "0.001"
                     ),
                     "locked": Decimal("0"),
                 },
@@ -4740,6 +4806,11 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
         ):
             assert timedelta(0) <= final_at - observed_at.value <= timedelta(seconds=5)
     elif scenario == "rest_depth_fallback_m3_lifecycle":
+        # Free account base holdings are not implicitly assigned to a new run.
+        allocation = startup_session.runtime.allocation_projection()
+        assert api.balances["BTC"]["free"] == Decimal("0.0103")
+        assert allocation.balance("BTC", Account.INVENTORY) == 0
+        assert allocation.balance("USDT", Account.AVAILABLE) == 150
         selected = startup_session.current_best_bid_event
         assert selected is not None
         assert selected.stream_name == "depth-rest-bbo"
@@ -6539,8 +6610,10 @@ def test_testnet_private_interruption_recovery_requires_explicit_restart(
     import gridlab.runtime.testnet_user_stream as testnet_user_stream
     from gridlab.runtime.testnet_application import (
         TestnetApplicationStartupSession,
+        _ExtendedTestnetObservation,
         _attach_testnet_private_supervisor,
     )
+    from gridlab.runtime.testnet_active_monitor import TestnetActiveRunMonitor
 
     config = TestnetApplicationConfig(database_path=tmp_path / "private-recovery.sqlite3")
     market_config = config.market_data_config()
@@ -6597,10 +6670,32 @@ def test_testnet_private_interruption_recovery_requires_explicit_restart(
     )
 
     _attach_testnet_private_supervisor(session)
+    elapsed = [1811.313]
+    monitor_path = tmp_path / "standby-rehearsal.json"
+    monitor = TestnetActiveRunMonitor(
+        monitor_path, 21600, lambda: elapsed[0],
+        elapsed_before_monitor=elapsed[0], resource_reader=lambda: {},
+    )
+    observer = _ExtendedTestnetObservation(session, monitor, clock=lambda: _NOW)
+
+    def recorded_facts():
+        reasons = ("private_stream_gap", "public_market_gap") if session.private_gap_open.is_set() else ()
+        return reasons, {"unknown_gates": [], "evidence_hold_seconds": 1.25}
+
+    monkeypatch.setattr(observer, "_facts", recorded_facts)
+    observer.capture()
+    elapsed[0] = 2079.125
     on_gap = session.private_supervisor.callbacks["on_gap"]
     reconcile = session.private_supervisor.callbacks["reconcile_overlap"]
     on_gap(_NOW)
     completed = reconcile(_NOW)
+    observer.capture(final=True)
+    report = json.loads(monitor_path.read_text(encoding="utf-8"))
+    assert report["readiness"]["current_reasons"] == ["private_stream_gap", "public_market_gap"]
+    assert report["readiness"]["intervals"][-1] == {
+        "start_seconds": 1812.563, "end_seconds": 2079.125,
+        "failed": [], "unknown": ["monitor_coverage_expired"],
+    }
 
     assert session.private_gap_open.is_set()
     assert session.market_gap_open is True
@@ -6611,6 +6706,11 @@ def test_testnet_private_interruption_recovery_requires_explicit_restart(
     assert completed is False
     assert session.runtime is reopened
     assert reopened.continuation_calls == []
+    session.order_disabled = True
+    session.private_stream_client._active_connection = SimpleNamespace(close=lambda: None)
+    session.private_stream_client.close()
+    on_gap(_NOW)
+    assert runtime.gaps == [("testnet_private_stream_interrupted", _NOW)]
 
 
 def _final_readiness_session(monkeypatch, *, strategy_age, account_age, clock_age, bbo_age):

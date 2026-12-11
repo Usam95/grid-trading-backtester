@@ -1222,3 +1222,28 @@ zero ETH, zero reservations and no open or unresolved orders. The
 active snapshot fix is locally verified. External validation of that
 path, six-hour endurance, and authenticated fill/cycle coverage remain
 pending. [Campaign evidence](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#continuation-after-fc283ce-on-december-11-2026)
+
+The following live campaign used source `48f7d3d`. It reached START and
+ran 2,079.125 seconds before STOP. Windows logged a Modern Standby
+network disconnect during the last coverage gap, and the runtime
+latched the private-stream interruption. The first-hour checkpoint
+was not reached. Prior to standby, the monitor had already measured
+249.1785 seconds of unknown readiness coverage at 30 minutes.
+
+Authenticated BUY `2103654` acquired 0.0103 ETH for 14.904718 USDT
+with zero ETH commission. The resulting paired SELL and the other
+BUY were canceled unfilled. STOP reconciled 135.095282 USDT available,
+0.0103 ETH inventory, zero reservations, and zero open or unresolved
+orders. The isolated journal and the original 3.312-second run are
+preserved. [Live campaign evidence](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#live-campaign-with-an-authenticated-buy-fill-on-december-11-2026)
+
+The follow-up diagnosis confirmed 249.178500 unique seconds of unknown
+coverage in the first 30 minutes. Commit `70d938c` corrects a reproduced
+observer lifetime defect and records per-gap timing. The 2,100-second
+order-disabled AC rehearsal completed with continuous synthetic
+monitor coverage and released its scoped power request. The retained
+lot and 135.095282 USDT remain assigned to the stopped allocation. A
+redacted seven-batch BASE fixture replays that closing state.
+Representative order-disabled timing and explicit independent funding
+remain prerequisites for another qualification run.
+[Diagnosis and handoff](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#readiness-evidence-and-retained-lot-diagnosis)

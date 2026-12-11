@@ -76,6 +76,25 @@ cutoff. Risk and quote limits apply independently of the monitor.
 For a pinned unattended run, verify the clean revision before launch and
 provide its full Git SHA in `GRIDLAB_TESTNET_SOURCE_REVISION`.
 
+### Order-disabled real-feed endurance
+
+`endurance-observation` runs the strategy startup and normal active
+observation loop for a 3,600-second monotonic window under a fresh
+diagnostic identity. Use a fresh database and supply both
+`--monitor-evidence-file` and `--evidence-file`. The diagnostic's
+local shadow allocation is an input to accounting and strategy
+evaluation. It confers no ownership or funding authority.
+
+The observer creates no START, STOP or outbox dispatch commands.
+The REST transport allows only the configured Testnet GET routes and
+rejects redirects. The private WebSocket allows authenticated user-data
+subscription only. Qualification failures are retained in the monitor
+and do not control the observation deadline. A disputed closed Kline
+blocks the diagnostic's strategy input until an exact REST overlap
+proves the conflict boundary and the current window. Independent
+market, clock and account evidence can continue during that refusal.
+The order-enabled runner retains its original refusal and STOP behavior.
+
 The explicitly authorized `ethusdt-fill-observation-6h` profile uses
 `GRIDLAB_TESTNET_FILL_CANDIDATE` with a reviewed candidate name and the
 same setting at preview, START, restart and STOP. The reviewed `five-250`
