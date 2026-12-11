@@ -175,6 +175,11 @@ v1 fingerprint mismatch when run with
 expectation is outside this Testnet change. A separate run of
 `test_ticket164_testnet_order_reconciliation.py` passed all seven tests
 including the normalized-only metadata cases and authoritative cleanup.
+The supporting identity-recovery, admission, readiness and public-market
+selection passed 20 tests. Its identity-recovery fixture initially ran a
+live-mark valuation when asserting a latched STOP. Switching those
+assertions to the existing STOP snapshot removed the wall-clock dependency.
+The focused identity-recovery rerun passed.
 
 GL-02, GL-03, GL-05, GL-06 and GL-08 remain research/historical-engine work.
 Affected historical output families include drawdown-dependent rankings.

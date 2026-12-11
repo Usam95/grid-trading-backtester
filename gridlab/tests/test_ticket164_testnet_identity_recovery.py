@@ -98,7 +98,7 @@ def _legacy_stopped_order(tmp_path):
     )
     assert confirmed.admitted, confirmed.refusal_reason
     assert runtime.projection().dispatch_interlock_active
-    assert runtime.testnet_budget_snapshot().stop_reason == "operator_stop"
+    assert runtime.testnet_stop_budget_snapshot().stop_reason == "operator_stop"
     return runtime, seed, context, intent, stopped_at
 
 
@@ -207,7 +207,7 @@ def test_ticket164_terminal_identity_recovery_is_audited_conflict_safe_and_idemp
     assert runtime.testnet_recovery_status(at=observed_at).open_managed_orders == 0
     assert runtime.testnet_recovery_status(at=observed_at).ready is True
     assert runtime.projection().dispatch_interlock_active
-    assert runtime.testnet_budget_snapshot().stop_reason == "operator_stop"
+    assert runtime.testnet_stop_budget_snapshot().stop_reason == "operator_stop"
 
     repeated = runtime.recover_testnet_terminal_identity(**recovery_args)
     assert repeated["applied"] is False
