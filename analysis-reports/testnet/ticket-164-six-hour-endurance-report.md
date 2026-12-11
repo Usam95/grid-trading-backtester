@@ -338,3 +338,242 @@ remain pending.
 | `.monitor.json` | `90c1d90306de988a125c11f5a22686b9449de7d3c8ad3d7311f664b3b045ec46` |
 | `.host-continuity.json` | `8bc3255698fe161be6bb52c2d1347f75fb45c98ba133a95ac5fc37cae169fb66` |
 | `.stop-recovery.json` | `a8723447caca844ed9b1e30896dd05e917f20989a8dfd7511fc6efefc32cdcb9` |
+
+## Readiness evidence and retained-lot diagnosis
+
+The continuation worktree was clean at `00b3814`. Local `main` was
+`24ba809674620dcd036a10a0d047f49fc56c54d1`. Its merge contains the
+launched revision `48f7d3d8cc689499b5f2c189372ac46ed9617c4e`. The
+execution report at `00b3814` is a descendant on the feature branch.
+The merge carries separate import and test-stub cleanup. The effective
+run was `ethusdt-fill-observation-6h` / `five-250` with 150 USDT quote,
+zero initial ETH, 15 USDT principal, 5 USDT fee headroom, a 160 USDT
+managed-capital limit, 25 USDT per order, four open orders and 60
+placement intents. Local process inspection found no competing Testnet
+application writer. The diagnostic work used the feature worktree and
+the original database in query-only mode.
+
+### Accounting and the next allocation
+
+The original fill at posting position 4 debited 14.904718 USDT from
+reserved quote and credited 0.0103 ETH to inventory, giving an exact
+price of 1,447.06 USDT per ETH. Its authenticated commission was
+0.00000000 ETH. Posting position 5 reserved that lot for its paired
+SELL. Positions 6 and 7 released the second BUY's 14.960098 USDT
+reservation and the SELL's 0.0103 ETH reservation after the venue
+canceled both orders. The BUY fill is trade `156359` against order
+`2103654`. The two canceled orders were `2103657` and `2103748`.
+The original run, client and native order identities, timestamps and
+the STOP sequence remain in the journal and the preceding report.
+
+The redacted BASE reference at
+`gridlab/tests/fixtures/ticket164_retained_lot_replay.json` reproduces all
+seven posting batches in an isolated allocation journal. A second
+copy replays them from an empty journal and verifies the same
+projection. It preserves 135.095282 USDT available, the original
+0.0103 ETH lot with 14.904718 USDT acquisition basis, zero reservations,
+zero sold quantity, no completed cycles and zero realized cycle result.
+Authenticated STOP independently establishes zero open orders or
+unknown outcomes. The last durable bid of 1,445.57 USDT at
+09:17:33.479500 UTC was stale at terminal STOP. Closing equity is
+incomplete under the executable best-bid valuation policy.
+
+The normal fresh preview checks configured allocations against whole
+account free balances and requires complete account overlap with no open
+orders. The recorded preview test exercises nonzero account base
+holdings with an explicit zero-base allocation and verifies that the
+new run receives zero base inventory. Exclusive ownership of quote
+assets across independent journals requires separate evidence. The
+named profile refuses both a 135.095282 USDT quote envelope and a
+nonzero opening base allocation. The proposed disposition for review
+is to keep **135.095282 USDT and the 0.0103 ETH lot** in the stopped
+allocation with its original cost and paired obligation. A new named
+run would require **150 USDT of separately identified, unencumbered
+quote and zero ETH** under a distinct allocation. The retained lot
+must remain excluded from its funding evidence. This proposal assigns
+no inventory or funds and authorizes no new run.
+
+### Disjoint scoring ledger
+
+The authoritative coordinate is elapsed monotonic time from durable
+START at **08:47:23.038500 UTC**. The first-hour and six-hour boundaries
+were 09:47:23.038500 and 14:47:23.038500 UTC. Startup before START was
+outside the score. The initial 0.313 seconds inside the window carried
+both `awaiting_initial_monitored_dispatch` and missing initial monitor
+evidence. The scoring precedence counts that interval once as known
+refused and preserves both labels. The runner requested a sample every
+1.000 second. The evidence hold was capped at 1.250 seconds and could
+end earlier at the executable quote, account, strategy input, Kline close
+or clock deadline. Those source limits were five seconds for quote and
+account, 15 seconds for strategy input receipt, 75 seconds for Kline
+close and 90 seconds for clock sample age. Clock quality separately
+applied the 800 ms effective rule and measured residual and RTT checks.
+
+| Elapsed phase | Known ready (s) | Known refused (s) | Unknown (s) | Total (s) |
+|---|---:|---:|---:|---:|
+| 0–1,800 | 1,524.976500 | 25.845000 | 249.178500 | 1,800.000000 |
+| 1,800–1,812.563 | 11.641000 | 0.000000 | 0.922000 | 12.563000 |
+| 1,812.563–2,079.125 | 0.000000 | 0.000000 | 266.562000 | 266.562000 |
+| **Observed total** | **1,536.617500** | **25.845000** | **516.662500** | **2,079.125000** |
+
+The derived `ticket-164-completion-01-forensics.readiness-intervals.json`
+contains 1,211 consecutive intervals and references to original journal
+commit times, source receipts and sequence positions. It retains the six
+original cumulative snapshots and cross-checks each prefix at its cutoff.
+Only the disjoint terminal intervals contribute to the total. The
+19,520.875 seconds after terminal cutoff are outside the observed
+partition and remain unobserved against the original six-hour budget.
+The stated 249.178500 seconds are unique unknown duration in the first
+1,800 seconds. Reading each original cumulative summary twice produced
+a byte-identical disjoint ledger.
+
+The first 30 minutes had **86.15675% evidence coverage**. If all later
+time had been covered, the first-hour and six-hour coverage ceilings
+would still have been 93.078375% and 98.846396%. The corresponding 99%
+readiness budgets are 36 and 216 seconds. These ceilings express the
+maximum possible coverage with no further losses. The contract returns null if the window
+contains any unknown duration. The attempt remains unscored.
+
+| Source in the first 1,800 s | Durable observations | Union within receipt-age limits (s) |
+|---|---:|---:|
+| Executable quote via WebSocket | 461 | 718.874000 |
+| Executable quote via REST | 428 | 1,507.742500 |
+| Executable quote via either route | 889 | 1,775.152500 |
+| Full account snapshot receipts | 573 | 1,798.167500 |
+| Durably admitted closed Klines | 30 | 449.727000 |
+| Authenticated private execution or order events | 4 | Not identifiable from receipt frequency |
+| Calibrated clock and validation | Sparse monitor snapshots | No continuous historical series |
+
+These are source-specific journal receipt-age windows, starting at
+durable processing time. They establish neither that the monitor
+selected the receipt nor that the full safety contract was healthy.
+Unchanged Kline windows could be re-observed through validated REST
+overlap without a new durable closed-bar entry. A quiet private socket
+can also be healthy without producing an order or execution event.
+The interval file retains the source details that were available and
+marks the rest as unreconstructible. Journal and host joins use a
+nominal START UTC anchor. The terminal monitor's recorded wall time is
+355.417 ms earlier than that projection, so subsecond receipt joins
+are approximate. The classification and duration arithmetic uses
+original elapsed microseconds independently of the UTC mapping.
+
+### Failure attribution and correction
+
+All unknown intervals in the observed partition carry
+`monitor_coverage_expired`. No intervals were discarded and no write
+failures were reported. The expiry label records a sample arriving
+after the previous sample's support ended. It cannot alone identify
+an absent source receipt, a slow sample, or elapsed time while the
+runner was busy. The first 30-minute report contains 1,343 samples,
+about 0.746 per second. At the full 1.250-second hold, those samples
+could cover at most 1,678.750 seconds, plus the 0.313-second known
+startup refusal. Thus at least 120.937 seconds of coverage loss in
+that prefix follow from the observed sample count and hold limit,
+even before considering earlier individual source expiry. On the
+nominal UTC join, 236.980 seconds of unknown intervals overlapped
+both durable quote and account receipt-age windows. The saved
+network summaries show handoff pressure and sparse book ticker
+updates. Per-gap runner wait, clock refresh, database operation and
+document write timings are unavailable in the saved summaries.
+
+The final gap is distinguishable. Windows logged idle-timeout entry
+into Modern Standby at 09:13:32.5169253 UTC. The 25-minute cutoff had
+already accumulated 198.220000 seconds of unknown coverage before
+that entry. The durable journal stopped at 09:17:34.979500 UTC and
+Windows recorded Modern Standby network disconnection at
+09:17:40.9451515 UTC, followed by standby exit at
+09:22:00.4933586 UTC. The runtime observed private continuity loss
+and latched STOP when processing resumed. The private-gap closure
+uses the last received private event as its recorded generation end.
+Windows records the subsequent system interruption independently.
+The exception raised during account overlap gives no finer
+subcondition. The later authenticated overlap passed and reconciled
+both canceled orders and the retained lot.
+
+The controlled observer exposed a distinct timing defect. Evidence
+with 125 ms of remaining life at observation could be credited for
+another 125 ms after the observer spent 250 ms computing facts. The
+test reproduced 1.375 seconds ready against the independently expected
+1.250. Commit `70d938c` consumes elapsed observation time from the
+remaining lifetime before crediting it. It also retains bounded gap
+diagnostics with sample timing, source deadlines and receipt provenance,
+allocation processing position, runner/clock/refresh/dispatch durations
+and snapshot write time. Coverage fills only through observed support.
+The historical attempt remains unscored. The causal mix of the
+earlier gaps requires new observations with this instrumentation.
+
+The focused selection passed **36 tests and three subtests**. It covers
+startup before the first downsampled bucket, a quiet recorded observer,
+overlapping refusal and missing evidence, the five-minute boundary and
+cumulative cutoff reuse, delayed callbacks and slow snapshot writes,
+missing terminal coverage, exactly 36 seconds versus 36.001 seconds,
+private continuity loss followed by the normal STOP interlock, late
+execution reconciliation and the retained-lot replay. The controlled
+private-stream callback reproduces the 266.562-second gap without
+external orders. The controlled cases exercise local behavior with
+recorded I/O and clocks. External endurance qualification remains pending.
+
+### Windows power scope
+
+The host supports disconnected Modern Standby (S0) and hibernation.
+The balanced plan reports an AC automatic sleep timeout of 0 seconds
+and a battery timeout of 600 seconds. No plan settings were changed.
+Kernel-Power event 105 confirmed AC connection at 09:37:14.3981796 UTC.
+Windows accepted a process-scoped `PowerRequestSystemRequired` for the
+rehearsal at 09:38:58.556019 UTC. The wrapper sampled AC status once per
+second and used the actual active observer and monitor with recorded
+healthy facts. It had no exchange connection or order transport.
+
+`powercfg /requests` and `powercfg /sleepstudy` returned a Windows
+permissions error. The API result, the Windows System event log and
+the wall-clock monitor provide separate evidence. Microsoft documents
+that a system-required request protects against inactivity and that
+user-initiated sleep can end it. For an unattended local run, use AC
+power and leave the lid open, hold the request only for the run, and
+keep the continuity STOP interlock enabled.
+[Windows power requests](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest)
+[Windows power diagnostics](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options)
+
+The rehearsal completed at 10:13:58.571088 UTC after **2,100.015
+monotonic seconds** and 2,100.015069 UTC seconds. AC stayed online.
+The monitor wrote seven five-minute reports plus the terminal report
+with 2,092 samples, zero unknown seconds and no write failures.
+The longest host loop delay was 0.125 seconds, and the request cleared
+and its handle closed successfully. Windows logged idle-timeout
+Modern Standby entry at 09:48:11.8743943 UTC. The monitor continued
+through that event and through the prior failure point. The System
+event extract shows no network-disconnect event in the rehearsal
+window. This wall-clock test covers the host and observer with
+recorded healthy facts. The final refinement to cumulative snapshot
+write timing was verified by the controlled slow-write test. Live
+feed and durable-writer timing remain outside the wall rehearsal.
+
+The ledger in the canonical checkout's local `.studio/testnet` has
+SHA-256 `b277f5678ff4fbf075b831cfd8e75b72a14dbcdde8f1474816bd0e2879238a4f`.
+The machine-readable host rehearsal uses stem
+`ticket-164-host-rehearsal-20261211T093851` in the same directory.
+
+| Suffix | SHA-256 |
+|---|---|
+| `.host.json` | `d89c966fc96c58ab7ef0dded58557170d491170258f6cc1a9b2796b3bb95a417` |
+| `.monitor.json` | `0c7d9d19d2de9d5fa993ab4c3fc96d0bf7d9fc4f320140623da2934c42ff8651` |
+| `.windows-power-events.json` | `b3ab880457dade07d0c2bd8bcfad46368803064e4ef4d39a0202b0b0deabfd55` |
+
+### Handoff decision
+
+A new order-enabled qualification is premature. The AC result
+addresses the observed host interruption risk. The historical
+pre-standby coverage loss still exceeds the six-hour readiness budget.
+A bounded, order-disabled observation with representative market,
+account and runner timing should establish which evidence lifetimes,
+consumer waits or snapshot writes drive the remaining gaps, and verify
+complete coverage and 99% at the unchanged first-hour boundary. An
+eventual six-hour campaign would need its own fresh window, explicit
+allocation evidence that preserves the stopped lot, and the same STOP
+and reconciliation rules. A completed authenticated paired SELL cycle
+also remains unobserved.
+
+The integration owner can take `00b3814` for the original run record,
+`70d938c` for the monitor and replay changes, and this report/brief
+update. The feature delta is separate from the local main merge and
+the multi-symbol work.

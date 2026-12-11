@@ -367,3 +367,16 @@ SELL admission are verified. The paired SELL was canceled unfilled.
 The allocation retained 135.095282 USDT and 0.0103 ETH.
 The first-hour checkpoint and six-hour qualification remain pending.
 [Live campaign evidence](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#live-campaign-with-an-authenticated-buy-fill-on-december-11-2026)
+
+## Answer — Readiness evidence and retained lot — 2026-12-11
+
+The disjoint interval reconstruction verified 249.178500 seconds of
+unknown first-30-minute coverage. An independently reproduced monitor
+defect extended evidence lifetime by computation time. The corrective
+change and bounded diagnostics passed focused verification. A separate
+35-minute order-disabled AC rehearsal completed with zero monitor
+gaps and released its scoped Windows power request. The stopped
+allocation and its original journal remain preserved. A redacted
+BASE fixture replays the original fill, paired SELL reservation and
+cancellations. Endurance qualification remains pending.
+[Diagnosis and handoff](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#readiness-evidence-and-retained-lot-diagnosis)

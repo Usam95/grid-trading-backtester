@@ -1236,3 +1236,14 @@ BUY were canceled unfilled. STOP reconciled 135.095282 USDT available,
 0.0103 ETH inventory, zero reservations, and zero open or unresolved
 orders. The isolated journal and the original 3.312-second run are
 preserved. [Live campaign evidence](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#live-campaign-with-an-authenticated-buy-fill-on-december-11-2026)
+
+The follow-up diagnosis confirmed 249.178500 unique seconds of unknown
+coverage in the first 30 minutes. Commit `70d938c` corrects a reproduced
+observer lifetime defect and records per-gap timing. The 2,100-second
+order-disabled AC rehearsal completed with continuous synthetic
+monitor coverage and released its scoped power request. The retained
+lot and 135.095282 USDT remain assigned to the stopped allocation. A
+redacted seven-batch BASE fixture replays that closing state.
+Representative order-disabled timing and explicit independent funding
+remain prerequisites for another qualification run.
+[Diagnosis and handoff](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#readiness-evidence-and-retained-lot-diagnosis)
