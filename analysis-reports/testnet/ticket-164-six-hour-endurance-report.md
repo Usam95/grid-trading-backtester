@@ -577,3 +577,228 @@ The integration owner can take `00b3814` for the original run record,
 `70d938c` for the monitor and replay changes, and this report/brief
 update. The feature delta is separate from the local main merge and
 the multi-symbol work.
+
+## Real-feed order-disabled observation on December 11, 2026
+
+The authorized 60-minute window ran from `ce1736f42e60244578287d839367a3ebda4c836a`
+with run identity
+`sha256:0141019fe69ebfeacfe4c13d220c98f484e40e2ff621e6902b5a070efa50e2a2`
+and configuration
+`sha256:c4b6637e1f5d5aa0d851603acea816ff4a0b4477024da031dead1de480f5680e`.
+The first shell wrapper stopped at its output filter before producing
+an observation journal or monitor. The corrected wrapper opened the
+sole real-feed window at **13:34:41.069 UTC** with an original deadline
+of **14:34:41.069 UTC**. The production observer used authenticated REST,
+the subscribed private WebSocket, public book ticker, depth and Kline
+streams, the Testnet clock discipline, canonical strategy evaluation
+and SQLite accounting/persistence. A fresh diagnostic identity held
+a 150 USDT shadow projection with zero ETH. The shadow has no funding
+authority. The REST transport denied mutations and redirects. The
+private WebSocket permitted subscription only, and the runner had no
+order adapter or operator command path.
+
+### Duration, coverage and first-hour result
+
+The application stopped on an unexpected Kline overlap exception
+after **1,101.156 seconds**, with 966 monitor samples and three
+five-minute reports. The terminal monitor's host wall stamp was
+13:53:01.277709 UTC. All interval arithmetic uses elapsed monotonic
+microseconds. Nominal UTC joins differ from that wall stamp by
+947.291 ms at terminal. The observation continued even after the
+qualification budget was exhausted. The Kline consistency exception
+ended the original process, and the remaining **2,498.844 seconds**
+were unobserved. The authorized window was used once.
+
+| Cutoff (s) | Known ready (s) | Known refused (s) | Unknown within observed time (s) | Classified coverage |
+|---:|---:|---:|---:|---:|
+| 300 | 288.7625 | 2.1720 | 9.0655 | 96.9782% |
+| 600 | 578.6260 | 2.1720 | 19.2020 | 96.7997% |
+| 900 | 865.1250 | 7.5300 | 27.3450 | 96.9617% |
+| 1,101.156 terminal | 1,051.6605 | 10.8730 | 38.6225 | **96.4925%** |
+
+Coverage against the full requested 3,600 seconds was **29.5148%**.
+The formal technical-readiness percentage is **unscored** because
+the evidence contains unknown intervals and the window ended early.
+Known-ready time was 95.5051% of observed elapsed time. The longest
+observed ready stretch was 55.516 seconds. The 49.4955 refused or
+unknown seconds had already exceeded the 36-second first-hour
+budget. The ledger cross-checks each cumulative prefix against the
+disjoint terminal intervals and retains all 102 unique measured gap
+records. There were zero discarded intervals and no monitor or
+snapshot write errors.
+
+### Interruptions and source timing
+
+| Elapsed from–to (s) | Duration (s) | Known refusal |
+|---|---:|---|
+| 242.547–244.719 | 2.172 | Executable quote unavailable |
+| 782.875–783.906 | 1.031 | Executable quote unavailable |
+| 844.125–845.187 | 1.062 | Executable quote unavailable |
+| 893.094–896.359 | 3.265 | Executable quote unavailable |
+| 907.859–908.906 | 1.047 | Clock validation RTT exceeded |
+| 908.906–910.031 | 1.125 | Full account snapshot stale |
+| 1,028.469–1,029.640 | 1.171 | Executable quote unavailable |
+
+The sampled maximum quote age was 8.187 seconds against a five-second
+limit. Quote age p50/p95 was 1.563/3.359 seconds. The account snapshot
+age reached 5.2865 seconds against five, with p50/p95 1.640/3.015 seconds.
+Kline observation age p50/p95/max was 5.110/10.125/12.7085 seconds
+against 15. Closed-bar age stayed below 61.121 seconds against 75.
+Clock validation RTT p50/p95/max was 406/468/2,657 ms against the
+independent 1,000 ms RTT limit. Corrected residual p50/p95/max was
+−2.5/43.5/1,110.5 ms, and validation uncertainty was 410/440/1,547 ms.
+These are sample-weighted figures that can repeat a calibration or
+validation result. The known clock refusal was recorded as
+`clock_round_trip_exceeded`. The placement threshold and clock
+policy used the unchanged 800 ms effective rule and independent
+500 ms measured-residual check.
+
+Unknown time included 0.094 seconds before the first sample and
+38.5285 seconds after measured evidence expired. The largest unknown
+gap was 904.203–907.859 seconds. Of its 3.656 seconds, 3.594 overlapped
+the synchronous clock refresh and 0.062 overlapped fact collection,
+as reconstructed from adjacent monotonic timing boundaries. The
+subsequent known RTT and account failures are their own intervals.
+
+| Timed work overlapping expired-monitor gaps | Duration (s) |
+|---|---:|
+| Synchronous clock refresh | 22.6570 |
+| Account and Kline refresh consumption | 5.4080 |
+| Facts collection during the next sample | 4.2680 |
+| Public/private polling and runtime processing | 0.1720 |
+| Other time before the next sample | 6.0235 |
+| **Total after evidence expiry** | **38.5285** |
+
+Eighteen gaps overlapped a clock refresh that replaced an evidence
+identity. The elapsed work bound identifies synchronous renewal as
+the largest observed cause of late coverage. The previous observation
+expired at the monitor's 1.25-second hold in gaps totaling 29.754
+seconds. The executable quote and account held shorter expiry
+deadlines for 7.6815 and 1.0930 seconds respectively. These expiry
+labels describe the same gaps as the timed-work table and should
+not be added to it. In particular, quote expiry alone cannot
+establish that the exchange stopped publishing. The stage totals
+are nominal overlaps using adjacent timestamps. They leave the
+unmeasured part unresolved.
+
+Public WebSocket traffic reported 419 book ticker, 1,217 depth and
+144 Kline frames across startup and observation. There were no
+recorded public continuity events. Book ticker interarrival p95 was
+12.093 seconds, consistent with the importance of REST fallback.
+The bounded REST depth path accepted 208 quotes and discarded 40
+as superseded or expired. Raw queue residence max was 32 ms.
+Consumer handoff residence p50/p95/max was 93/610/7,905 ms with
+12 frames at peak. These measurements place the larger delay after
+the raw queue. They cannot establish exchange publication time
+for every unavailable quote.
+
+### Kline exception and recovery boundary
+
+The end artifact records
+`overlapping Testnet Kline source values conflict across generations`
+from the background REST closed-candle continuity check. The same
+check is used for ongoing refresh, so the wording does not imply
+a WebSocket reconnect. The most recent persisted closed candle was
+the 13:52:00 UTC ETHUSDT bar, WebSocket journal position 1009,
+received at 13:53:00.603 UTC. The monitor recorded its classification
+as `RANGE_NORMAL / qualified_sideways_range`. A later bounded REST
+read matched all 25 persisted Kline observations that overlapped its
+window. The failing REST payload was not persisted. Which OHLCV
+field differed and whether the venue transiently published a
+different value remain unresolved.
+
+Local follow-up `375b220` records both receipt times and the disputed
+fields. In order-disabled observation it quarantines the Kline
+input, keeps independent sources running and waits for exact REST
+agreement with both the disputed bar and the current window before
+clearing the refusal. Order-enabled failures continue to raise.
+The typed conflict and recovery, normal runner, STOP interlock and
+monitor boundary passed **26 focused tests and three subtests**.
+The correction has local verification. The original observation
+ran from `ce1736f` and remains incomplete. The journal's private-gap
+latch appeared after terminal capture during socket cleanup. The
+terminal monitor had no active private-gap flag. The follow-up
+distinguishes a deliberate diagnostic close from an interrupted
+private stream. The clean-start private subscription received
+zero authenticated event frames, which leaves fill delivery under
+real activity unexercised. No active depth snapshot marker arrived.
+
+### Performance and reconciliation
+
+- The observer used 242.422 CPU seconds, with a 22.015% mean process
+  CPU reading, peak RSS 172,810,240 bytes and 10–13 threads. The
+  terminal SQLite database was 120,725,504 bytes with 1,010 ingressed
+  and processed records. Storage growth was about 0.39 GB per hour
+  on a straight-line extrapolation from this partial run.
+- Runtime processing p95/max was 62/109 ms. Account and Kline refresh
+  consumption p95/max was 219/391 ms. Monitor capture p95/max was
+  125/203 ms. Synchronous clock refresh peaked at 3,891 ms. The
+  journal's admitted-to-processing timestamp p95 was 203 ms for
+  authenticated observations and 47 ms for book ticker. Transaction
+  and fsync times were not measured separately.
+- The signed reads included 363 account, 362 open-order and 361
+  trade-history attempts. There were 248 depth attempts and 191
+  server-time attempts. An account request and a server-time request
+  recovered on retry. The highest reported one-minute request weight
+  was 1,979. Hour-long rate headroom remains unverified.
+- Twenty monitored strategy evaluations passed eligibility. There
+  was no dispatch processing, placement acknowledgment, fill
+  projection or paired SELL lifecycle. The isolated journal passed
+  integrity and accounting checks with zero operator commands,
+  outbox entries, placement intents, managed orders, trades or
+  unresolved financial facts.
+- The post-observation authenticated GETs found zero ETHUSDT open
+  orders and identical free and locked quantities across 550 assets
+  relative to both opening and last recorded account snapshots.
+  The original stopped journal's SHA-256 stayed
+  `c1cc9185fdd6251a1f2e1a1f4e4b00b08a99ba96fc2c32aa919fcff8144a0ee5`.
+  The scoped Windows power request released and AC remained online.
+
+### Policy and decision
+
+| Condition | Order-enabled qualification | Order-disabled exploratory observation |
+|---|---|---|
+| Freshness, clock, account or strategy gate temporarily refuses | Block the affected admission immediately under existing safety rules. Use the existing recovery path. | Record the refusal and observe independent sources. |
+| Private continuity or managed-account integrity fails, outcome is uncertain, or an operator/deadline ends the run | Apply the appropriate durable interlock and reconcile. An operator/deadline STOP cancels only managed orders through the supported path. | Keep command authority absent. Preserve the incident and continue safe reads only while they are possible. |
+| Readiness below 99%, missing evidence, monitor error or failed checkpoint | Invalidate qualification and keep the existing six-hour checkpoint/STOP semantics. | Preserve the failure and continue the fixed diagnostic window while working measurements are possible. |
+| Unproven Kline agreement | Refuse that strategy evidence and keep the existing action failure. | Quarantine strategy input with exact evidence. Continue independent collection while retrying the original overlap. |
+
+**NO-GO for order-enabled six-hour qualification.** The next
+order-disabled window can use the separate observer to verify
+continued evidence gathering after disagreement. The timing data
+also justifies a narrow follow-up on clock renewal. Schedule and
+perform the network work off the consumer's synchronous path,
+retain valid prior clock evidence within its original expiry, and
+publish new validation atomically. Confirmed violations or expiry
+must still close placement readiness immediately. Verify this with
+controlled clock/latency tests and the independent source gates.
+Any future order-enabled exploratory policy would require a
+separately approved profile and explicit proof that the mandatory
+runtime controls and monitoring interlocks remain enforced. The
+existing qualification definition remains the acceptance rule.
+
+The [next campaign proposal](ticket-164-next-six-hour-configuration.json)
+keeps `five-250`, 15 USDT principal, 150 USDT initial quote, zero
+allocated ETH, 5 USDT fee headroom, 160 USDT managed capital,
+25 USDT per order, four concurrent orders and 60 durable placements.
+No proposed funding identity exists yet. The stopped allocation
+retains **135.095282 USDT and 0.0103 ETH** at a **14.904718 USDT**
+historical acquisition basis. Independently document an additional
+unencumbered 150 USDT for the distinct new allocation before any
+START. The real-feed observer's shadow projection and the stopped
+allocation are excluded from that funding proof.
+
+The original external test used `ce1736f` on the Ticket 164 feature
+branch. Local `main` was `24ba809674620dcd036a10a0d047f49fc56c54d1`.
+The branch includes the unintegrated observation and follow-up
+changes. No merge or push was part of this assignment.
+
+Evidence uses the `ticket-164-read-only-real-feed-20261211-02` stem
+in the canonical checkout's local `.studio/testnet`.
+
+| Artifact | SHA-256 |
+|---|---|
+| Terminal monitor | `2e87b66c9822366dfc19d365eb4b25e0b84d01982bc0ee5cf59d09f6e058c5cb` |
+| Interruption ledger | `8f7679b0e5c12e2eff2b40e00d9f95301deb29e32721ac79c709a2a3fc70cb47` |
+| Authenticated postcheck | `44600b61d378f4c9daf0d3eb1549cd175249bbace1a7411e6b923a6e16bee503` |
+| Scoped power request | `3961b58ef5f523f1c7c09b4d190137960b2b9438e867b1808d4426d78ed1693a` |

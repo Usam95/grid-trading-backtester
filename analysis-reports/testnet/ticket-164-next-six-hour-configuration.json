@@ -1,0 +1,67 @@
+{
+  "schema_version": "ticket-164-six-hour-campaign-proposal/v1",
+  "proposal_status": "NO_GO",
+  "execution_authorized": false,
+  "environment": "testnet",
+  "profile": "ethusdt-fill-observation-6h",
+  "settings": {
+    "GRIDLAB_TESTNET_MODE": "strategy",
+    "GRIDLAB_TESTNET_SYMBOL": "ETHUSDT",
+    "GRIDLAB_TESTNET_BASE_ASSET": "ETH",
+    "GRIDLAB_TESTNET_QUOTE_ASSET": "USDT",
+    "GRIDLAB_TESTNET_FILL_CANDIDATE": "five-250",
+    "GRIDLAB_TESTNET_READINESS_SECONDS": "300",
+    "GRIDLAB_TESTNET_ACTIVE_SECONDS": "21600",
+    "GRIDLAB_TESTNET_MAX_OPEN_ORDERS": "4",
+    "GRIDLAB_TESTNET_MAX_PLACEMENT_INTENTS": "60",
+    "GRIDLAB_TESTNET_MAX_ORDER_USDT": "25",
+    "GRIDLAB_TESTNET_MAX_MANAGED_CAPITAL_USDT": "160",
+    "GRIDLAB_TESTNET_FEE_HEADROOM_USDT": "5",
+    "GRIDLAB_TESTNET_GRID_PRINCIPAL_USDT": "15",
+    "GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT": "150",
+    "GRIDLAB_TESTNET_INITIAL_BASE_ALLOCATION": "0",
+    "GRIDLAB_TESTNET_FEE_RESERVES": ""
+  },
+  "expected_geometry": {
+    "spacing": "geometric",
+    "rungs": 5,
+    "normal_half_width": "0.025",
+    "high_volatility_half_width": "0.030",
+    "maximum_half_width": "0.030",
+    "maximum_upward_shift": "0"
+  },
+  "retained_stopped_allocation": {
+    "available_quote_usdt": "135.095282",
+    "inventory_eth": "0.0103",
+    "acquisition_cost_basis_usdt": "14.904718",
+    "origin_venue_order": "2103654",
+    "origin_trade": 156359,
+    "reserved": "0",
+    "open_orders": 0,
+    "unresolved_orders": 0
+  },
+  "fresh_allocation": {
+    "required_unencumbered_quote_usdt": "150",
+    "opening_eth": "0",
+    "funding_identity": null,
+    "allocation_identity": null,
+    "stopped_allocation_eligible_for_funding": false,
+    "diagnostic_shadow_eligible_for_funding": false
+  },
+  "qualification": {
+    "checkpoint_seconds": 3600,
+    "technical_readiness_percent": 99,
+    "maximum_unknown_seconds": 0,
+    "executable_quote_age_seconds": 5,
+    "strategy_kline_local_queue_age_seconds_inclusive": 15,
+    "effective_clock_limit_ms": 800,
+    "clock_measured_residual_limit_ms": 500,
+    "clock_validation_rtt_limit_ms": 1000
+  },
+  "blocking_prerequisites": [
+    "Representative order-disabled first hour with complete evidence and 99 percent readiness",
+    "External validation of the closed-Kline diagnostic quarantine and exact-overlap recovery",
+    "Fresh proof of independent quote ownership and fresh maker and account gates",
+    "Explicit order-enabled campaign authorization"
+  ]
+}

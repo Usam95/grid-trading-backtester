@@ -380,3 +380,15 @@ allocation and its original journal remain preserved. A redacted
 BASE fixture replays the original fill, paired SELL reservation and
 cancellations. Endurance qualification remains pending.
 [Diagnosis and handoff](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#readiness-evidence-and-retained-lot-diagnosis)
+
+## Answer — Real-feed order-disabled endurance — 2026-12-11
+
+The authenticated observation at `ce1736f` ended after 1,101.156
+seconds on a conflicting closed-Kline overlap. The observed prefix
+had 96.4925% monitoring coverage and remains unscored. Synchronous
+clock refresh overlapped 22.657 seconds of missing evidence. The
+terminal check found zero open orders and unchanged balances.
+`375b220` passed controlled diagnostic quarantine and exact-overlap
+recovery verification. The stopped allocation remains preserved.
+The six-hour order-enabled decision is NO-GO.
+[Real-feed observation report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#real-feed-order-disabled-observation-on-december-11-2026)
