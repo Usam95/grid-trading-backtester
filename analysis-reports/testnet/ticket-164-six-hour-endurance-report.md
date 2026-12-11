@@ -150,3 +150,82 @@ The preserved artifact stem is
 | `.config.json` | `3bf82e14a44e944b4ede952ad494d5ce317e91da49ee16403a984dcce9e0bf43` |
 | `.preview.json` | `69b840c02aca01efe0919828c84e43858fca73330e7dbaeac62403c386a964af` |
 | `.stop-recovery.json` | `5084b67ef171dfc11ff3b315befba28b8586040e1406330bee4815359a2f743a` |
+
+## Continuation after fc283ce on December 11, 2026
+
+The previous journal still binds native order `2083201` to client order
+`gl6814e774f61537c6f8e8f0d021d657a5`, canceled unfilled with reconciliation
+complete. Its second intent remains undispatched behind STOP. The
+read-only journal hash matched the previous report. The 3.312-second
+attempt remains unscored. No competing local Testnet application
+process was found. The new journal passed through the normal authenticated
+account and open-order preflight before reaching canonical maker validation.
+
+### Active market boundary
+
+The focused recorded test admits and acknowledges an initial order
+through the production Binance Testnet adapter and durable SQLite
+runtime. It then feeds an accepted depth snapshot, a subsequent normalized
+book ticker and an unsupported record to the actual active loop. The
+snapshot preserves bridge provenance without advancing the executable
+quote or altering the binding, counters, allocation or transport requests.
+The next book ticker reaches the validated quote and accounting path.
+The unsupported type raises an explicit error and the recorded STOP
+cancels the original order exactly once. A separate controlled
+connector test verifies emission of the accepted snapshot after a quiet
+depth bridge. The tests use recorded dependencies. They passed as part
+of 24 focused tests and three subtests.
+
+| Enabled Testnet record | Active handling |
+|---|---|
+| Generation started or closed | Bind a new generation through Kline overlap, or close and flag the market gap. A start for the same generation changes nothing. |
+| Accepted depth snapshot | The connector owns the bridge. The runner records the generation, symbol, bridge status, update ID, receipt and consumption times, and payload hash. |
+| Public market event | Validated BBO and closed Kline enter durable ingress. Depth diffs support connector continuity. The runner leaves executable freshness to the validated quote, including the bounded REST fallback. |
+| Connector incident | A fatal incident raises and invokes STOP. Nonfatal incidents do not grant trading authority. |
+
+The configured Testnet feed disables the aggregate and raw trade streams
+and does not install the optional aggregate reconciliation pipeline that
+emits the auxiliary aggregate-REST and depth-derived observation records.
+An unsupported object remains fatal. The monitor can now record its
+type and receipt at the consumer without retaining the object's contents.
+
+### Fresh preview and reconciliation
+
+- Source `e17a741d849bf69e2d650c689db2b650e74ea500`, profile
+  `ethusdt-fill-observation-6h` / `five-250`. Five geometric rungs,
+  ±2.5% normal and ±3.0% high-volatility/maximum half-width, zero upward
+  shift, 15 USDT principal per BUY, 150 USDT quote allocation, zero
+  initially allocated ETH, 5 USDT fee headroom, 160 USDT managed capital,
+  25 USDT per order, four open managed orders and 60 placements.
+- Configuration identity
+  `sha256:17567ee17102b1fa69eb0517ba73c08de095e84e0b7a0bfa2371bb59896858e1`.
+  Journal run ID
+  `sha256:c1c81a4b872ec9777ffe2cd6b3ce5670b680d6f16f9717312175aa78e1761124`.
+  No confirmed preview digest was issued.
+- At 08:30:12.867 CET the durable ETHUSDT bid and ask were 1,447.64 and
+  1,447.65 USDT. The selected 1,448.74 USDT maker BUY breached the
+  strictly-below-ask gate by 1.09 USDT. The preview emitted
+  `FILL_PROFILE_BUY_NOT_PASSIVE` with both exact prices and exited 4.
+  Clock evidence was placement-ready with −4 ms corrected residual,
+  422 ms validation RTT and 453 ms validation uncertainty.
+- START was never applied, so the active start and six-hour deadline
+  were never established. Active duration and sample count were zero.
+  No first-hour decision, endurance score, or external evidence of active
+  snapshot handling was produced.
+- STOP applied at 08:30:28.260 CET. Authenticated REST reconciliation
+  found zero open orders, unresolved commands or unresolved order
+  bindings. The read-only journal passed integrity and allocation
+  invariants and contained zero admitted intents, dispatch attempts,
+  native or client order bindings, partial or full fills, paired SELLs,
+  commissions or cycles. The allocation held 150 USDT available,
+  zero reserved and zero ETH inventory.
+
+The artifact stem is `ethusdt-fill-observation-6h-20261211-e17a741` in
+the canonical checkout's local `.studio/testnet`. The current campaign
+ended at the preview gate.
+
+| Suffix | SHA-256 |
+|---|---|
+| `.config.json` | `84d496fe99baa1879bbf8e52abdb282f2cd0242181c85f1c9cbe214d3230ae2f` |
+| `.preview.json` | `cfb5f8642bbb0d1dd0438a0411f49cfd7b786022f87a62fb24874e7224788ba5` |
+| `.stop-recovery.json` | `1477c6011102c9b629c6b876f96159c4dfccd7f170a34f989cb02e77033286fc` |

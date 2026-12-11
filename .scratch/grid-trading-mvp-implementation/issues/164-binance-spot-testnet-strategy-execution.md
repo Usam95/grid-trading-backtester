@@ -346,3 +346,13 @@ verification. Authenticated STOP left 150 USDT available, no open orders
 and no unresolved outcomes. The first-hour checkpoint was not reached,
 and six-hour endurance and external fill coverage remain pending.
 [Fill-observation report](../../../analysis-reports/testnet/ticket-164-fill-observation-profile.md#authorized-external-continuation-from-3efa757)
+
+## Answer — Six-hour campaign continuation after fc283ce — 2026-12-11
+
+The focused recorded test covered the accepted snapshot after order
+acknowledgment, the next validated quote, and STOP after an unsupported
+record. The authorized fresh preview refused a 1,448.74 USDT maker BUY
+against a 1,447.65 USDT ask. No START applied. Authenticated STOP confirmed
+150 USDT available and zero orders, reservations or unresolved outcomes.
+External active snapshot coverage and endurance qualification remain pending.
+[Six-hour report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#continuation-after-fc283ce-on-december-11-2026)

@@ -1206,3 +1206,19 @@ any difference explicitly explained.
 
 Keep documentation proportional. The goal is a reviewable implementation
 handoff, not a second documentation project.
+
+## Six-hour campaign continuation after fc283ce
+
+The active boundary regression at `e17a741` covers an acknowledged
+placement, the accepted depth snapshot and a subsequent validated quote,
+followed by fail-closed handling and STOP for an unsupported record.
+The previous 3.312-second attempt remains unscored with its journal and
+undispatched intent preserved.
+
+The authorized December 11 preview refused
+`FILL_PROFILE_BUY_NOT_PASSIVE` at a 1,448.74 USDT BUY and 1,447.65 USDT ask.
+START did not apply. Authenticated STOP reconciled 150 USDT available,
+zero ETH, zero reservations and no open or unresolved orders. The
+active snapshot fix is locally verified. External validation of that
+path, six-hour endurance, and authenticated fill/cycle coverage remain
+pending. [Campaign evidence](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#continuation-after-fc283ce-on-december-11-2026)
