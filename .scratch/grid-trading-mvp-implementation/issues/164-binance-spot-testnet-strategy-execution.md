@@ -305,3 +305,12 @@ correction is committed. A full-window reconstruction measured 97.9967%
 joint durable quote freshness and account receipt age. Overall technical
 readiness for the hour is unscored, and six-hour qualification remains
 pending. [Consolidated evidence](../../../analysis-reports/testnet/ticket-164-extended-strategy-execution-report.md#one-hour-external-outcome-on-2026-12-10-and-2026-12-11)
+
+## Answer — Six-hour preflight — 2026-12-11
+
+The pinned corrected build passed the scoped offline checks. The external
+preview refused a Kline frame with 4,875 ms in the delivery queue against
+the 2,000 ms limit. START remained unissued. Standard STOP reconciled with
+150 USDT available and zero orders, reservations or unresolved outcomes.
+The first-hour, six-hour and 24-hour qualification states remain pending.
+[Endurance report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md)
