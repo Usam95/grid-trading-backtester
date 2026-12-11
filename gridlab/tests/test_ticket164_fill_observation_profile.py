@@ -14,8 +14,24 @@ from gridlab.runtime.isolated import (
     _decode_testnet_context, _encode_testnet_context,
 )
 from gridlab.runtime.contracts import CommandIntentKind, TestnetRuntimeContextV1
+from gridlab.runtime.testnet import TestnetStartRefusal
 from gridlab.runtime.testnet_application import TestnetApplicationConfig
 from test_ticket164_testnet_runtime import _origin_marker, _testnet_generation
+
+
+@pytest.mark.parametrize(
+    ("reason", "details"),
+    [
+        ("FILL_PROFILE_BUY_NOT_PASSIVE", {"buy_price": "1443.52", "ask": "1442.35"}),
+        ("FILL_PROFILE_PAIRED_ECONOMICS_REFUSED", {"net_cycle_margin_usdt": "-0.01"}),
+    ],
+)
+def test_fill_profile_refusal_retains_exact_details_without_order_actions(reason, details):
+    report = TestnetStartRefusal(reason, "fill profile refused", details=details).report()
+    assert report["reason_code"] == reason
+    assert report["details"] == details
+    assert report["order_actions"] == "none"
+    assert report["credentials_included"] is False
 
 
 def profile(**overrides):

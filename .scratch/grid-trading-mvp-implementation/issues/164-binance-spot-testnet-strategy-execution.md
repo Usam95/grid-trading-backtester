@@ -326,3 +326,12 @@ and zero unresolved outcomes. One placement intent is retained behind the
 STOP interlock. The monitor correction passed offline verification, and
 the first-hour and endurance qualification remain pending.
 [Endurance report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#continuation-with-the-approved-15-second-kline-policy)
+
+## Answer — Six-hour fill-observation profile preflight — 2026-12-11
+
+The named five-rung profile passed the scoped recorded verification. The
+fresh maker gate refused START with a 1,443.52 USDT selected BUY against a
+1,442.35 USDT ask. Authenticated STOP reconciled with 150 USDT available
+and zero placements, fills, reservations or unresolved outcomes. External
+fill coverage and the first-hour and six-hour qualification remain pending.
+[Fill-observation report](../../../analysis-reports/testnet/ticket-164-fill-observation-profile.md#external-preflight-and-stop-on-2026-12-11)

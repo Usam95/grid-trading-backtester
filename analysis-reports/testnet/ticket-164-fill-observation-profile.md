@@ -84,3 +84,50 @@ The full comparison file is
 `ethusdt-fill-observation-6h-20261211.candidate-comparison-v2.json` in
 the canonical checkout's local `.studio/testnet`. SHA-256
 `376ec548653c7f62feadd04b1fc4175eb5c7d3375d2b60b99e0ae9815e4ab47e`.
+
+## External preflight and STOP on 2026-12-11
+
+The supervisor pinned implementation `403a8b08363a09cf151fbc19860d2b71b36a0497`.
+The 07:16:09.5535 CET preview passed with two maker BUYs at 1,407.88 and
+1,443.52 USDT. The saved executable ask was 1,443.69 USDT. Their paired
+SELLs modeled margins of 0.015064672 and 0.010898506 USDT. The clock
+reported placement ready, with −7 ms measured residual, 375 ms validation
+RTT and 538 ms validation uncertainty. The supervisor erroneously read
+the preview's selected-order count (two) as the configured ladder size
+(five), then reconciled STOP before issuing START. The preserved preview
+uses configuration `sha256:b48319ebf6df41b5b920ee950cf67ed97e749cf271ba194b4150d558104152b6`
+and digest `sha256:4338c4c3a30359917a8de3bbdd5e897b719b5a45653c03ae316e1c9cd2902d89`.
+
+The corrected supervisor used an unused journal and obtained a fresh
+Testnet quote of 1,442.34 bid and 1,442.35 ask at 07:17:00.995 CET,
+received at 07:17:01.417 CET. The unchanged canonical maker predicate
+refused the 1,443.52 USDT BUY, which was 1.17 USDT above the ask. This
+gate requires BUY price strictly below the executable ask. The live
+traceback reached the maker refusal line, where an omitted reason-code
+registration masked the refusal as `ValueError`. An offline replay of
+the saved market evidence and canonical seed reproduced the exact values
+and `FILL_PROFILE_BUY_NOT_PASSIVE` through the same planner. The replay
+used a copied journal, supplied a historical safety decision time and
+isolated account freshness from the later STOP overlap. It did not contact
+the venue. Both profile refusal codes are now registered and the regression
+asserts that the refusal payload retains its details and declares no order
+actions. The maker predicate is unchanged.
+
+Authenticated STOP and independent read-only SQLite checks verified both
+journals had zero admitted placements, zero submitted USDT, zero bindings,
+zero executions and zero open managed orders or unresolved commands. The
+second journal records an applied STOP at 07:17:12.080 CET. Its managed
+allocation ended with 150 USDT available, zero ETH, zero reservations, zero
+fees, zero realized result and no inventory to value. All 60 placement
+slots went unused. Order acknowledgment, fill timing, and working-order
+price distance therefore have no samples. There was no active scoring window
+or first-hour decision. Six-hour endurance and external fill/accounting
+coverage remain pending. The recorded BUY/SELL integration results are
+fixture-based and support no claim about strategy profitability.
+
+The local machine-readable preflight artifacts use the
+`ethusdt-fill-observation-6h-20261211-run` and
+`ethusdt-fill-observation-6h-20261211-session` stems in `.studio/testnet`.
+Both retain configuration, reconciled STOP evidence and isolated journals.
+The first also retains the preview JSON. The second STOP JSON SHA-256 is
+`6b47749b5f408ae5711d07310d92682aa90b600243bc9fb928465d6f598520b6`.

@@ -667,6 +667,8 @@ class TestnetStartRefusal(ValueError):
             "RUNTIME_NOT_STARTABLE",
             "CLASSIFICATION_UNCONFIRMED",
             "STRATEGY_ELIGIBILITY_CHANGED",
+            "FILL_PROFILE_PAIRED_ECONOMICS_REFUSED",
+            "FILL_PROFILE_BUY_NOT_PASSIVE",
             "START_PRECONDITION_FAILED",
         }
     )
