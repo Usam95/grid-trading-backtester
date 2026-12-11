@@ -1117,7 +1117,9 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
             or order.rung_id != obligation.paired_rung_id
             or order.fixed_quote_principal != obligation.fixed_quote_principal
             or order.paired_obligation_id != obligation.obligation_id
-            or not _venue_terms_valid(request, order.paired_price, fill.base_quantity, side="SELL")
+            or not _venue_terms_valid(
+                request, order.paired_price, order.requested_base_quantity, side="SELL",
+            )
         ):
             return _refuse(request, "sell_fill_order_terms_mismatch")
         if obligation.cumulative_sold_base_quantity != obligation.paired_base_quantity:

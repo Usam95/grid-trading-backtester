@@ -365,6 +365,58 @@ def test_buy_fill_then_sell_fill_emit_bound_paired_and_fixed_principal_replaceme
     assert intent.lot_id == "replacement-lot"
     assert intent.fee_asset == "USDT"
     assert intent.fee_quantity == ex("0.04", "native_asset_quantity")
+    eth_epoch = epoch()
+    eth_epoch = replace(
+        eth_epoch,
+        configuration=Configuration("ETH", "USDT", ex("15", "quote_quantity")),
+        plan=replace(eth_epoch.plan, rungs=(
+            replace(eth_epoch.plan.rungs[0], buy_price=ex("1500", "price")),
+            *eth_epoch.plan.rungs[1:],
+        )),
+        venue_rules=replace(
+            eth_epoch.venue_rules, step_size=ex("0.001", "quantity_increment"),
+            minimum_quantity=ex("0.001", "base_quantity"), minimum_notional=ex("10", "quote_quantity"),
+        ),
+    )
+    eth_terms = dict(
+        base_asset="ETH", fixed_quote_principal=Decimal("15"),
+        paired_price=Decimal("1530"), requested_base_quantity=Decimal("0.010"),
+    )
+    first_execution = replace(
+        sell_fill, fill_id="eth-first", base_asset="ETH", base_quantity=Decimal("0.009"),
+        net_base_quantity=Decimal("0.009"), quote_quantity=Decimal("13.770"),
+        fee_quantity=Decimal("0"), order_state=ManagedOrderState.PARTIALLY_FILLED,
+    )
+    terminal_execution = replace(
+        first_execution, fill_id="eth-terminal", base_quantity=Decimal("0.001"),
+        net_base_quantity=Decimal("0.001"), quote_quantity=Decimal("1.530"),
+        order_state=ManagedOrderState.FILLED,
+    )
+    eth_projection = replace(
+        after_sell,
+        managed_orders=(
+            replace(origin, **eth_terms), replace(paired, state=ManagedOrderState.FILLED, **eth_terms),
+            replace(replacement, **eth_terms),
+        ),
+        pair_obligations=(replace(
+            sold_obligation, base_asset="ETH", fixed_quote_principal=Decimal("15"),
+            paired_base_quantity=Decimal("0.010"), cumulative_sold_base_quantity=Decimal("0.010"),
+            cumulative_net_base_quantity=Decimal("0.010"), acquisition_quote_quantity=Decimal("15"),
+            proceeds_quote_quantity=Decimal("15.30"),
+        ),),
+        completed_cycles=(replace(
+            cycle, fixed_quote_principal=Decimal("15"), acquisition_quote_quantity=Decimal("15"),
+            proceeds_quote_quantity=Decimal("15.30"), realized_quote_result=Decimal("0.30"),
+            attributable_fees=(),
+        ),),
+        fills=(first_execution, terminal_execution),
+    )
+    eth_replacement = decide_fill_reaction(replace(
+        request(eth_projection, DecisionKind.FILL, "eth-terminal-event", "eth-terminal"),
+        epoch=eth_epoch,
+    ))
+    assert eth_replacement.refusal_reason is None
+    assert eth_replacement.intents[0].base_quantity.decimal == Decimal("0.010")
     denied_replacement = decide_fill_reaction(
         replace(
             request(after_sell, DecisionKind.FILL, "sell-event", "sell-fill"),

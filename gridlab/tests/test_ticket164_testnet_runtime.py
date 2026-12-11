@@ -193,6 +193,7 @@ def _seed(
     observation=None,
     rung_count: int = 3,
     maximum_quote_capital: str = "55",
+    minimum_notional: str | None = None,
 ):
     legacy = f.active_fixture()
     configuration = replace(
@@ -209,6 +210,10 @@ def _seed(
     if observation is None:
         observation = legacy.epoch.observation
     rules_at_epoch = replace(legacy.epoch.venue_rules, environment="testnet")
+    if minimum_notional is not None:
+        rules_at_epoch = replace(
+            rules_at_epoch, minimum_notional=exact(minimum_notional, "quote_quantity"),
+        )
     activation = derive_initial_epoch(
         configuration=configuration,
         observation=observation,
@@ -500,6 +505,7 @@ def _started_testnet_strategy_runtime(
     max_new_placement_intents: int = 8,
     confirmation_safety_advance_ms: int = 0,
     active_duration_seconds: int = 300,
+    minimum_notional: str | None = None,
 ):
     boundary = DomainTime(datetime.now(timezone.utc))
     policy, observation, klines = _short_testnet_adaptation_inputs(boundary)
@@ -509,6 +515,7 @@ def _started_testnet_strategy_runtime(
         observation=observation,
         rung_count=rung_count,
         maximum_quote_capital=maximum_quote_capital,
+        minimum_notional=minimum_notional,
     )
     previewed_at = DomainTime(boundary.value + timedelta(milliseconds=30))
     seed_safety = replace(
@@ -998,11 +1005,19 @@ def test_ticket164_rest_bootstrap_kline_is_admitted_to_testnet_runtime(tmp_path)
     assert processed is not None
 
 
-@pytest.mark.parametrize("max_new_placement_intents", [2, 8])
+@pytest.mark.parametrize(
+    ("max_new_placement_intents", "first_sell", "operator_stop"),
+    [(2, None, False), (8, None, True), (8, None, False),
+     (8, "0.04000", False), (8, "0.06414", False), (8, "0.05207", False)],
+)
 def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_orders(
     tmp_path,
     max_new_placement_intents: int,
+    first_sell: str | None,
+    operator_stop: bool,
 ) -> None:
+    from gridlab.runtime.testnet import decode_execution_report
+
     database_path = tmp_path / "ticket164-fill-reaction-paired-cycle.db"
     (
         runtime,
@@ -1017,6 +1032,7 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         tmp_path,
         case="paired-cycle",
         max_new_placement_intents=max_new_placement_intents,
+        minimum_notional="5",
     )
     assert placed.side == "BUY"
     assert placed.exact_order_intent is not None
@@ -1267,7 +1283,7 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
     assert pending_resolution.reason is not None
     assert "pending Testnet ingress" in pending_resolution.reason
     assert pending_resolution.retryable is True
-    assert runtime.testnet_budget_snapshot().placement_intents == 1
+    assert runtime.testnet_stop_budget_snapshot().placement_intents == 1
     runtime.process_next(
         committed_at=DomainTime(pending_snapshot_at.value + timedelta(milliseconds=2))
     )
@@ -1288,7 +1304,7 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
     assert len(deferred_candidates) == 1
     assert deferred_candidates[0].managed_order_id == order_id
     assert deferred_candidates[0].source_execution_identity == full_execution.execution_identity
-    assert runtime.testnet_budget_snapshot().placement_intents == 1
+    assert runtime.testnet_stop_budget_snapshot().placement_intents == 1
 
     admitted = runtime.resolve_testnet_fill_consequence(
         managed_order_id=order_id,
@@ -1343,7 +1359,7 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         runtime.testnet_plan_authorization,
         runtime.command_states(),
     )
-    budget_before_restart = runtime.testnet_budget_snapshot()
+    budget_before_restart = runtime.testnet_stop_budget_snapshot()
     restart_at = DomainTime(full_safety.decision_time.value + timedelta(seconds=1))
     rest_overlap = replace(
         full_execution,
@@ -1366,8 +1382,8 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         authenticated_observations=(rest_overlap, full_account_snapshot),
         recovered_at=restart_at,
     )
-    assert restarted.testnet_budget_snapshot().active_since == budget_before_restart.active_since
-    assert restarted.testnet_budget_snapshot().placement_intents == budget_before_restart.placement_intents
+    assert restarted.testnet_stop_budget_snapshot().active_since == budget_before_restart.active_since
+    assert restarted.testnet_stop_budget_snapshot().placement_intents == budget_before_restart.placement_intents
     assert restarted.testnet_fill_consequence_candidates() == ()
     assert restarted.resolve_testnet_fill_consequence(
         managed_order_id=order_id,
@@ -1391,6 +1407,25 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
     paired_binding = runtime.testnet_order_binding(paired_client_id)
     assert paired_binding.venue_order_id == "102"
 
+    def decode_sell_report(update, execution):
+        decoded_update, decoded_execution = decode_execution_report(
+            {
+                "e": "executionReport", "s": update.symbol, "i": 102, "c": paired_client_id,
+                "x": "TRADE", "X": update.order_status, "S": "SELL", "t": execution.trade_id,
+                "q": format(update.original_base_quantity.decimal, "f"),
+                "z": format(update.cumulative_base_quantity.decimal, "f"),
+                "Z": format(update.cumulative_quote_quantity.decimal, "f"),
+                "l": format(execution.last_base_quantity.decimal, "f"),
+                "Y": format(execution.last_quote_quantity.decimal, "f"),
+                "L": format(paired_sell.price.decimal, "f"),
+                "T": int(update.exchange_update_time.value.timestamp() * 1000), "n": "0", "N": None,
+            },
+            account_scope_id=context.account_scope_id, generation_id=context.generation_id,
+            received_at=execution.received_time, source_channel="user-data-stream",
+        )
+        assert decoded_execution is not None
+        return decoded_update, decoded_execution
+
     sell_quote = ExactDecimal.parse(
         format(paired_sell.quantity.decimal * paired_sell.price.decimal, "f"),
         kind="native_asset_quantity",
@@ -1399,6 +1434,37 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         format(paired_sell.quantity.decimal, "f"), kind="native_asset_quantity"
     )
     sell_time = DomainTime(paired_ack.event.received_time.value + timedelta(milliseconds=3))
+    assert paired_base.decimal == Decimal("0.10414")
+    assert paired_sell.price.decimal == Decimal("104")
+    terminal_base = paired_base
+    terminal_quote = sell_quote
+    if first_sell is not None:
+        partial_base = exact(first_sell)
+        partial_quote = exact(format(partial_base.decimal * paired_sell.price.decimal, "f"))
+        terminal_base = exact(format(paired_base.decimal - partial_base.decimal, "f"))
+        terminal_quote = exact(format(sell_quote.decimal - partial_quote.decimal, "f"))
+        partial_update = _new_update(
+            seed=seed, generation_id=context.generation_id, account_scope_id=context.account_scope_id,
+            client_order_id=paired_client_id, venue_order_id="102", original=paired_base,
+            status="PARTIALLY_FILLED", cumulative_base=partial_base, cumulative_quote=partial_quote,
+            event_time=sell_time, source_key="ticket164:paired-cycle:sell-status-partial",
+        )
+        partial_execution = _new_execution(
+            seed=seed, generation_id=context.generation_id, account_scope_id=context.account_scope_id,
+            trade_id=2004, client_order_id=paired_client_id, venue_order_id="102", side="SELL",
+            base_quantity=partial_base, quote_quantity=partial_quote, price=paired_sell.price,
+            commission_quantity=exact("0"), commission_asset=None, event_time=sell_time,
+            channel="user-data-stream",
+        )
+        partial_update, partial_execution = decode_sell_report(partial_update, partial_execution)
+        runtime.admit_testnet_observation(
+            order_update=partial_update, execution=partial_execution,
+            admitted_at=partial_execution.received_time,
+        )
+        runtime.process_next(committed_at=DomainTime(partial_execution.received_time.value + timedelta(milliseconds=1)))
+        assert not runtime.allocation_projection().completed_cycles
+        assert runtime.testnet_stop_budget_snapshot().placement_intents == 2
+        sell_time = DomainTime(partial_execution.received_time.value + timedelta(milliseconds=2))
     sell_update = _new_update(
         seed=seed,
         generation_id=context.generation_id,
@@ -1420,14 +1486,15 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         client_order_id=paired_client_id,
         venue_order_id="102",
         side="SELL",
-        base_quantity=paired_base,
-        quote_quantity=sell_quote,
+        base_quantity=terminal_base,
+        quote_quantity=terminal_quote,
         price=paired_sell.price,
         commission_quantity=exact("0"),
         commission_asset=None,
         event_time=sell_time,
         channel="user-data-stream",
     )
+    sell_update, sell_execution = decode_sell_report(sell_update, sell_execution)
     runtime.admit_testnet_observation(
         order_update=sell_update,
         execution=sell_execution,
@@ -1443,6 +1510,16 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         runtime.testnet_budget_snapshot().stop_reason,
         tuple(fact.reason for fact in runtime.testnet_unresolved_financial_facts()),
     )
+    settled_projection = runtime.allocation_projection()
+    duplicate_time = DomainTime(sell_execution.received_time.value + timedelta(milliseconds=2))
+    duplicate_trade = replace(
+        sell_execution, client_order_id=None, received_time=duplicate_time,
+        source_channel="myTrades-rest", source_event_identity="myTrades:2003",
+        source_payload_sha256=digest("myTrades:2003"),
+    )
+    runtime.admit_testnet_observation(execution=duplicate_trade, admitted_at=duplicate_time)
+    runtime.process_next(committed_at=duplicate_time)
+    assert runtime.allocation_projection() == settled_projection
     sell_snapshot_at = DomainTime(sell_execution.received_time.value + timedelta(milliseconds=3))
     sell_account_snapshot = account_state(
         at=sell_snapshot_at,
@@ -1458,6 +1535,11 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         at=DomainTime(sell_snapshot_at.value + timedelta(milliseconds=2))
     )
     sell_projection = runtime.allocation_projection()
+    assert len(sell_projection.completed_cycles) == 1
+    assert sell_projection.balance("USDT", Account.AVAILABLE) == Decimal("50") - full_quote.decimal + sell_quote.decimal
+    assert sell_projection.balance("USDT", Account.RESERVED) == 0
+    assert sell_projection.balance("BTC", Account.RESERVED) == 0
+    assert sell_projection.fee_paid("BTC") == Decimal("0.00002")
     expected_sell_quote = sum(
         balance.quantity
         for balance in sell_projection.balances
@@ -1498,8 +1580,8 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
             committed_at=sell_safety.decision_time,
         )
         assert "placement intent budget" in (refused.reason or "").lower()
-        assert runtime.testnet_budget_snapshot().placement_intents == 2
-    else:
+        assert runtime.testnet_stop_budget_snapshot().placement_intents == 2
+    elif operator_stop:
         runtime._latch_testnet_stop("operator_stop")
         refused = runtime.resolve_testnet_fill_consequence(
             managed_order_id=paired_sell.managed_order_id,
@@ -1507,6 +1589,22 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
             committed_at=sell_safety.decision_time,
         )
         assert refused.reason == "Testnet fill reaction requires an operating, non-stopped run"
+    else:
+        replacement = runtime.resolve_testnet_fill_consequence(
+            managed_order_id=paired_sell.managed_order_id,
+            safety_evaluation=sell_safety,
+            committed_at=sell_safety.decision_time,
+        )
+        assert replacement.disposition.value == "ADMITTED", replacement
+        duplicate = runtime.resolve_testnet_fill_consequence(
+            managed_order_id=paired_sell.managed_order_id,
+            safety_evaluation=sell_safety,
+            committed_at=sell_safety.decision_time,
+        )
+        assert duplicate == replacement
+        assert runtime.testnet_stop_budget_snapshot().placement_intents == 3
+        assert len(runtime.allocation_projection().completed_cycles) == 1
+        return
     assert refused.disposition.value == "REFUSED"
     assert refused.retryable is False
     assert any(fill.fill_id == sell_execution.execution_identity for fill in runtime.allocation_projection().fills)
