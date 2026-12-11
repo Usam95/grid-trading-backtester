@@ -675,6 +675,21 @@ class SQLiteAllocationJournal:
         ).fetchall()
         return tuple(_decode_batch(json.loads(row[0])) for row in rows)
 
+    def _batch_at(self, connection: sqlite3.Connection, position: int) -> PostingBatch | None:
+        row = connection.execute(
+            "SELECT batch_json, batch_id FROM posting_batches WHERE processing_position = ?",
+            (position,),
+        ).fetchone()
+        if row is None:
+            return None
+        batch = _decode_batch(json.loads(row[0]))
+        if (
+            batch.processing_position != position or batch.batch_id != row[1]
+            or batch.run_id != self._run_id or batch.allocation_id != self._allocation_id
+        ):
+            raise RuntimeError("allocation posting identity diverged")
+        return batch
+
     def _projection(self, connection: sqlite3.Connection) -> AllocationProjection:
         row = connection.execute(
             "SELECT state_json, fingerprint FROM allocation_projection WHERE singleton = 1"

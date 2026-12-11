@@ -11313,18 +11313,12 @@ class SQLiteModeIsolatedRuntime:
             balance.asset: (balance.free.decimal, balance.locked.decimal)
             for balance in baseline.balances
         }
-        initial_funding = next(
-            (
-                batch
-                for batch in journal._replay(connection)
-                if any(
-                    posting.cause is PostingCause.ALLOCATION_FUNDING
-                    for posting in batch.postings
-                )
-            ),
-            None,
-        )
-        if initial_funding is None:
+        # Testnet funding is immutable and is committed as the first posting
+        # batch. Restart and audit still verify the complete journal.
+        initial_funding = journal._batch_at(connection, 1)
+        if initial_funding is None or not any(
+            posting.cause is PostingCause.ALLOCATION_FUNDING for posting in initial_funding.postings
+        ):
             return "testnet_initial_allocation_funding_missing"
         initially_allocated: dict[str, Decimal] = {}
         for posting in initial_funding.postings:
@@ -12505,15 +12499,12 @@ class SQLiteModeIsolatedRuntime:
                                 reported_quote = Decimal(
                                     str(binding["reported_cumulative_quote_quantity"])
                                 )
-                            binding["reconciliation_required"] = terminal_before_execution or (
-                                (reported_base, reported_quote) != (total_base, total_quote)
+                            binding["reconciliation_required"] = (
+                                terminal_before_execution
+                                or binding["payload"].get("metadata_conflict", False)
+                                or binding["payload"].get("terminal_confirmation_pending", False)
+                                or (reported_base, reported_quote) != (total_base, total_quote)
                             )
-                            if binding["reconciliation_required"] and not terminal_before_execution:
-                                connection.execute(
-                                    "UPDATE runtime_testnet_budget SET stop_reason = COALESCE(stop_reason, ?) "
-                                    "WHERE singleton = 1",
-                                    ("testnet_order_cumulative_mismatch_requires_reconciliation",),
-                                )
                         except ValueError as exc:
                             binding["reconciliation_required"] = True
                             unresolved_reason = (
@@ -12567,7 +12558,45 @@ class SQLiteModeIsolatedRuntime:
                 if binding["last_exchange_update_time"]
                 else None
             )
-            if current_update_time is None or update.exchange_update_time.value > current_update_time.value:
+            metadata_conflict = (
+                update.symbol != binding["symbol"]
+                or update.original_base_quantity.decimal != Decimal(str(binding["original_base_quantity"]))
+                or update.account_scope_id != context.account_scope_id
+                or update.generation_id != context.generation_id
+            )
+            terminal_statuses = {"FILLED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}
+            current_status = binding["order_status"]
+            last_reported = binding["payload"].get("last_reported_status", current_status)
+            incoming_terminal = update.order_status in terminal_statuses
+            current_terminal = current_status in terminal_statuses
+            authoritative_query = update.source_channel == "binance-testnet-rest-order-query"
+            newer = current_update_time is None or update.exchange_update_time.value > current_update_time.value
+            same_time = current_update_time is not None and update.exchange_update_time == current_update_time
+            same_terminal_kind = (last_reported == "FILLED") == (update.order_status == "FILLED")
+            terminal_conflict = (
+                (newer or same_time) and last_reported in terminal_statuses
+                and incoming_terminal and not same_terminal_kind
+            )
+            if metadata_conflict or terminal_conflict:
+                # Retain the contradictory authenticated fact without letting it
+                # change ownership, status, or reservation balances.
+                binding["payload"]["metadata_conflict"] = True
+                binding["reconciliation_required"] = True
+                connection.execute(
+                    "UPDATE runtime_testnet_budget SET stop_reason = COALESCE(stop_reason, ?) WHERE singleton = 1",
+                    ("testnet_order_metadata_requires_reconciliation" if metadata_conflict
+                     else "testnet_conflicting_terminal_status_requires_reconciliation",),
+                )
+            elif (
+                not (current_terminal or last_reported in terminal_statuses) or incoming_terminal
+            ) and (
+                newer or (same_time and (
+                    (incoming_terminal and last_reported not in terminal_statuses)
+                    or (authoritative_query and binding["reconciliation_required"])
+                ))
+            ) and (
+                not binding["payload"].get("metadata_conflict", False) or authoritative_query
+            ):
                 allocation = self._allocation_journal._projection(connection)
                 order_record = next(
                     (
@@ -12579,12 +12608,6 @@ class SQLiteModeIsolatedRuntime:
                 )
                 if order_record is None:
                     raise ValueError("Testnet order update has no canonical managed order")
-                if (
-                    update.symbol != binding["symbol"]
-                    or update.original_base_quantity.decimal
-                    != Decimal(str(binding["original_base_quantity"]))
-                ):
-                    binding["reconciliation_required"] = True
                 binding["reported_cumulative_base_quantity"] = format(
                     update.cumulative_base_quantity.decimal, "f"
                 )
@@ -12597,6 +12620,10 @@ class SQLiteModeIsolatedRuntime:
                     and Decimal(str(binding["reported_cumulative_quote_quantity"]))
                     == Decimal(str(binding["cumulative_quote_quantity"]))
                 )
+                if authoritative_query and reported_matches:
+                    binding["payload"].pop("metadata_conflict", None)
+                binding["payload"]["last_reported_status"] = update.order_status
+                binding["payload"]["terminal_confirmation_pending"] = incoming_terminal and not reported_matches
                 binding["reconciliation_required"] = not reported_matches
                 target_state = {
                     "NEW": ManagedOrderState.ACTIVE,
@@ -12644,7 +12671,7 @@ class SQLiteModeIsolatedRuntime:
                                 pass
                         else:
                             binding["reconciliation_required"] = True
-                    elif order_record.state not in {
+                    elif reported_matches and order_record.state not in {
                         ManagedOrderState.FILLED,
                         ManagedOrderState.CANCELLED,
                         ManagedOrderState.RECONCILED_TERMINAL,
@@ -12673,13 +12700,13 @@ class SQLiteModeIsolatedRuntime:
                             paired_obligation_id=order_record.paired_obligation_id,
                         )
                         self._allocation_journal.append_in_transaction(connection, state_batch)
-                    if not reported_matches:
+                    if not reported_matches and authoritative_query:
                         connection.execute(
                             "UPDATE runtime_testnet_budget SET stop_reason = COALESCE(stop_reason, ?) "
                             "WHERE singleton = 1",
                             ("testnet_order_cumulative_mismatch_requires_reconciliation",),
                         )
-                    else:
+                    if reported_matches and not binding["reconciliation_required"]:
                         binding["order_status"] = update.order_status
                 self._write_testnet_binding(connection, binding)
         if account_state is not None:

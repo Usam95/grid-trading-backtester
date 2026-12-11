@@ -1638,32 +1638,19 @@ class RuntimeIngressItem:
             }
             if len(scope) != 1:
                 raise ValueError("combined Testnet observations must share environment and scope")
-            expected_id = content_identity(
-                "runtime-testnet-authenticated-ingress/v1",
-                {
-                    "order_update": (
-                        self.testnet_order_update.update_identity
-                        if self.testnet_order_update is not None
-                        else None
-                    ),
-                    "execution": (
-                        self.testnet_execution.execution_identity
-                        if self.testnet_execution is not None
-                        else None
-                    ),
-                    "account_state": (
-                        self.testnet_account_state.state_identity
-                        if self.testnet_account_state is not None
-                        else None
-                    ),
-                },
-            )
+            accepted_identities = {
+                _testnet_authenticated_ingress_identity(
+                    self.testnet_order_update, self.testnet_execution, self.testnet_account_state,
+                    distinguish_order_query=distinguish,
+                )
+                for distinguish in (False, True)
+            }
             if (
                 self.event.schema != "binance-testnet-authenticated-observation/v1"
                 or self.event.source.system != "binance-testnet"
                 or self.event.source.stream != "authenticated-observation"
-                or self.event.source_event_key != expected_id
-                or self.event.payload.get("semantic_identity") != expected_id
+                or self.event.source_event_key not in accepted_identities
+                or self.event.payload.get("semantic_identity") != self.event.source_event_key
             ):
                 raise ValueError("Testnet authenticated ingress event identity is inconsistent")
             if self.testnet_execution is not None and self.testnet_execution.managed_order_id is not None:
@@ -2348,6 +2335,28 @@ def make_market_data_ingress_item(
     )
 
 
+def _testnet_authenticated_ingress_identity(
+    order_update: TestnetOrderUpdate | None,
+    execution: TestnetExecution | None,
+    account_state: TestnetAccountState | None,
+    *,
+    distinguish_order_query: bool,
+) -> str:
+    facts: dict[str, object] = {
+        "order_update": order_update.update_identity if order_update is not None else None,
+        "execution": execution.execution_identity if execution is not None else None,
+        "account_state": account_state.state_identity if account_state is not None else None,
+    }
+    if (
+        distinguish_order_query and order_update is not None
+        and order_update.source_channel == "binance-testnet-rest-order-query"
+    ):
+        # A matching authenticated order query can settle a pending status
+        # observed earlier on the stream, even at the same exchange time.
+        facts["authoritative_order_query"] = True
+    return content_identity("runtime-testnet-authenticated-ingress/v1", facts)
+
+
 def make_testnet_ingress_item(
     *,
     order_update: TestnetOrderUpdate | None = None,
@@ -2358,13 +2367,8 @@ def make_testnet_ingress_item(
     observations = tuple(item for item in (order_update, execution, account_state) if item is not None)
     if not observations:
         raise ValueError("Testnet authenticated ingress requires at least one observation")
-    semantic_identity = content_identity(
-        "runtime-testnet-authenticated-ingress/v1",
-        {
-            "order_update": order_update.update_identity if order_update is not None else None,
-            "execution": execution.execution_identity if execution is not None else None,
-            "account_state": account_state.state_identity if account_state is not None else None,
-        },
+    semantic_identity = _testnet_authenticated_ingress_identity(
+        order_update, execution, account_state, distinguish_order_query=True,
     )
     scope_ids = {
         (item.environment, item.account_scope_id, item.generation_id) for item in observations
