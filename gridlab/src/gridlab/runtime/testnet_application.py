@@ -5338,6 +5338,7 @@ def run_testnet_active_session(
     """Consume only runtime-durable Testnet commands for the bounded session."""
     from gridlab.runtime.binance_public import (
         BinanceConnectorIncident,
+        BinanceDepthSnapshotRecord,
         BinanceGenerationClosed,
         BinanceGenerationStarted,
         BinancePublicMarketEvent,
@@ -5360,6 +5361,10 @@ def run_testnet_active_session(
             session.private_frame_pump = _PrivateTestnetFramePump(session)
 
     def consume_public_record(record: object) -> bool:
+        if isinstance(record, BinanceDepthSnapshotRecord):
+            # The connector owns the depth bridge. Its snapshot marker can
+            # reach the runner after START and is not an executable quote.
+            return True
         if isinstance(record, BinanceGenerationClosed):
             closed_at = record.generation.ended_at or wall_clock()
             session.runtime.close_testnet_market_generation(
@@ -5416,7 +5421,10 @@ def run_testnet_active_session(
                 clock=wall_clock,
             )
             return True
-        raise RuntimeError("Testnet public market pump emitted an unrecognized record")
+        raise RuntimeError(
+            "Testnet public market pump emitted an unrecognized record "
+            f"({type(record).__name__})"
+        )
 
     def apply_stop_and_drain() -> None:
         if not stop_command_applied:

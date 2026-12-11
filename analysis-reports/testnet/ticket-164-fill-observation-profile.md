@@ -131,3 +131,57 @@ The local machine-readable preflight artifacts use the
 Both retain configuration, reconciled STOP evidence and isolated journals.
 The first also retains the preview JSON. The second STOP JSON SHA-256 is
 `6b47749b5f408ae5711d07310d92682aa90b600243bc9fb928465d6f598520b6`.
+
+## Authorized external continuation from 3efa757
+
+The fresh preview passed on December 11, 2026 at 07:32:25 CET. Its
+configuration was `sha256:7b457186971dab588267ff6bb88b11f7d7d6d86ea8c9c3d9b35108cbf011dd8d`
+and its digest was `sha256:af14eb2bd95774926b9309e506abe7a40e30c9ae0dc29dd3ae0b6160753044e7`.
+The 15/150 USDT profile retained 5 USDT fee headroom, the 160 USDT
+capital ceiling, the 25 USDT per-order ceiling, four concurrent orders
+and 60 placement intents. Preview clock evidence was placement-ready
+with 15.5 ms corrected residual, 407 ms validation RTT and 441 ms validation
+uncertainty. The two previewed maker BUYs were 0.0106 ETH at 1,409.03 USDT
+and 0.0103 ETH at 1,444.70 USDT. The respective modeled paired SELL margins
+were 0.015030302 and 0.010960112 USDT.
+
+START applied at 07:32:46.728 CET. The runner admitted two placement
+intents. Binance accepted the first BUY, native order `2083201` and client
+order `gl6814e774f61537c6f8e8f0d021d657a5`, for 14.935718 USDT. The
+second intent had zero dispatch attempts and remains behind the STOP
+interlock. The runner raised
+`RuntimeError: Testnet public market pump emitted an unrecognized record`.
+Its terminal monitor covered 3.312 seconds before STOP. It measured
+0.204 seconds ready and 0.594 seconds known unavailable. The incomplete
+window has no readiness percentage, five-minute milestone or first-hour
+decision.
+
+The first durable STOP applied at 07:32:50.072 CET and the venue
+recorded the order canceled at 07:32:50.413 CET with zero executed
+quantity. Authenticated recovery overlap completed at 07:33:04.9945 CET
+with zero open managed orders, unresolved commands, unresolved bindings
+or unmanaged balance changes. A separate read-only journal check passed
+integrity and allocation invariants, found no executions, and confirmed
+150 USDT available, zero ETH inventory, and a zero-quantity reconciled
+terminal reservation. Fifty-eight placement slots remained. There were
+no commissions, fills or completed cycles. External fill coverage and
+endurance qualification remain pending.
+
+The active Testnet connector emits an accepted
+`BinanceDepthSnapshotRecord` when its depth bridge finishes. A book ticker
+can satisfy startup before this marker reaches the active runner. The
+active consumer previously treated this normal connector record as
+unknown. Feeding an accepted snapshot through the six-hour runner fixture
+reproduced the exact exception. The original traceback did not retain the
+live record's type, so the snapshot attribution is inferred from the
+enabled connector streams and the reproduced failure. The runner now
+consumes that marker without publishing a quote or changing readiness.
+An unrecognized type still causes STOP and appears by name in the error.
+The focused runner, monitor, REST-fallback and STOP selection passed
+22 tests and three subtests. The correction has only local verification.
+
+The local evidence stem is `ethusdt-fill-observation-6h-20261211-3efa757`
+in `.studio/testnet`. Terminal monitor JSON SHA-256 is
+`e6077a12c16d080d8e0c0e1994e1099bb76ae5ab27f795b6372d5fd50003fd12`.
+Authenticated STOP JSON SHA-256 is
+`103752239bc57c622039cfb0fa8d38ce0c80c4344a03d67ca9203f4c5f3893ec`.

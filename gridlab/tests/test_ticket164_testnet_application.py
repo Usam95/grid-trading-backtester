@@ -2257,6 +2257,12 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
     checkpoint_failure: bool,
 ) -> None:
     from dataclasses import replace
+    from gridlab.runtime.binance_public import (
+        BinanceDepthSnapshotRecord,
+        BinanceHttpResponse,
+        DepthDecision,
+        parse_binance_depth_snapshot,
+    )
 
     from gridlab.runtime.isolated import OperatorCommandLifecycle, SQLiteModeIsolatedRuntime
     from gridlab.runtime.testnet import TestnetPlanPreview
@@ -2290,12 +2296,13 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
         return DomainTime(active_clock[0])
 
     class _Resource:
-        def __init__(self) -> None:
+        def __init__(self, records=()) -> None:
             self.poll_count = 0
+            self.records = iter(records)
 
         def poll(self, *, timeout_seconds):
             self.poll_count += 1
-            return None
+            return next(self.records, None)
 
         def close(self):
             return None
@@ -2418,7 +2425,27 @@ def test_testnet_cli_runner_uses_confirmed_active_clock_and_cancel_after_expiry(
             )
 
     runtime = _Runtime()
-    resource = _Resource()
+    records = ()
+    if active_seconds == 21600:
+        # A book ticker can satisfy startup before the connector finishes its
+        # depth bridge and delivers the accepted bootstrap snapshot.
+        snapshot = parse_binance_depth_snapshot(
+            BinanceHttpResponse(
+                status_code=200,
+                body=b'{"lastUpdateId":10,"bids":[["99","1"]],"asks":[["101","1"]]}',
+                headers={},
+            ),
+            symbol="BTCUSDT",
+            limit=5,
+            max_response_bytes=1024,
+            received_time=_NOW,
+        )
+        records = (
+            BinanceDepthSnapshotRecord(
+                preview.generation_id, snapshot, DepthDecision.ACCEPT
+            ),
+        )
+    resource = _Resource(records)
     session_config = TestnetApplicationConfig(
         database_path=database, active_duration_seconds=active_seconds,
     )

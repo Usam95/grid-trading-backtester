@@ -335,3 +335,14 @@ fresh maker gate refused START with a 1,443.52 USDT selected BUY against a
 and zero placements, fills, reservations or unresolved outcomes. External
 fill coverage and the first-hour and six-hour qualification remain pending.
 [Fill-observation report](../../../analysis-reports/testnet/ticket-164-fill-observation-profile.md#external-preflight-and-stop-on-2026-12-11)
+
+## Answer — Six-hour fill-observation START and STOP — 2026-12-11
+
+The authorized fresh preview and START passed. One ETHUSDT maker BUY
+reached the venue and was canceled unfilled after the active runner
+encountered an unrecognized public connector record. An accepted depth
+snapshot reproduced the failure locally. The focused correction passed
+verification. Authenticated STOP left 150 USDT available, no open orders
+and no unresolved outcomes. The first-hour checkpoint was not reached,
+and six-hour endurance and external fill coverage remain pending.
+[Fill-observation report](../../../analysis-reports/testnet/ticket-164-fill-observation-profile.md#authorized-external-continuation-from-3efa757)
