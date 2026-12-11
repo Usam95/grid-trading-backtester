@@ -5016,10 +5016,15 @@ class _ExtendedTestnetObservation:
             unknown = ("monitor_sample_failed",)
             lifetime = 1.25
             details = {"sqlite_path": str(self.session.config.database_path)}
-        self.monitor.observe(
-            reasons, details, final=final, unknown_reasons=unknown,
-            valid_for_seconds=lifetime, transition=force or transition,
-        )
+        try:
+            self.monitor.observe(
+                reasons, details, final=final, unknown_reasons=unknown,
+                valid_for_seconds=lifetime, transition=force or transition,
+            )
+        except Exception as error:
+            # A snapshot assembly or write failure must reach the runner's
+            # monitor-failure interlock without interrupting standard STOP.
+            self.monitor.monitor_error = type(error).__name__
         self.last_capture_ms = (time.monotonic() - capture_started) * 1000
         if self.startup_verified is None:
             self.startup_verified = not unknown and self.monitor.monitor_error is None

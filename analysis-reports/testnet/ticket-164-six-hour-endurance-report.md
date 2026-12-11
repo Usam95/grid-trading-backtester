@@ -92,3 +92,61 @@ Artifacts are in the canonical checkout's `.studio/testnet` under
 | `.config.json` | `f820666ebbb93b397cebf31f42a277dc23b836fd5ecaa154a71dfab8eadbd1f7` |
 | `.preview.json` | `c2244e09e36e3483934d0e0efcdfd809341dfff8b3d038a11b55140bb45af73b` |
 | `.stop-final.json` | `78a488173a786ef3dff3933a31e649c52e741858b8705403dceed5d3a46e8afc` |
+
+## Continuation with the approved 15-second Kline policy
+
+The policy commit `e37264a411af8f85c530ce8b04448f8a3cb2de8b` allows 15.000 seconds
+inclusive on the validated Testnet strategy Kline stream. The recorded
+connector reproduces the 4.875-second refusal with the old policy and
+admits the same delay with the approved policy on normal delivery and
+deferred replay. It verifies 14.999, 15.000 and 15.001 seconds, depth
+bootstrap, unchanged depth and quote queue behavior, and original source
+and receipt timestamps. The 27 connector tests passed. The wider
+selection also exercised final stale-input refusals, rotation, monitor,
+checkpoint and STOP. Its in-progress bootstrap fixture was corrected and
+passed in the final connector run.
+
+The new Testnet preview passed its admission checks. It reviewed one
+ETHUSDT maker BUY of 0.0106 ETH at 1,413.96 USDT, with 14.987976 USDT
+notional. Preview clock evidence was placement-ready with a −17.5 ms
+corrected residual and 455 ms combined uncertainty. The launcher used
+the same 21,600-second profile and approved capital and order limits.
+
+START applied at 06:28:42.607 CET. The runner failed during its first
+monitor capture, before any dispatch. On a 21,600-second profile,
+distributions sample every sixth observation. The monitor created an
+empty numeric bucket on sample one and tried to compute its minimum in
+the startup snapshot. This raised `IndexError: list index out of range`.
+The terminal capture repeated the failure. There was no queue-age
+refusal in this continuation and no first-hour checkpoint score.
+
+The first STOP latched at 06:28:46.076 CET. The supervisor separately
+verified standard authenticated STOP, with the final account snapshot at
+06:29:01.218 CET. The read-only journal retained one admitted placement
+intent with zero dispatch attempts and zero submitted notional. The
+dispatch interlock was latched in `FROZEN_READY`, with 150 USDT available,
+zero reservations, bindings, fills, cycles, and unresolved financial
+facts. STOP reported zero open orders and unresolved commands or
+bindings. The journal integrity check returned `ok`.
+
+The offline monitor regression reproduces the exact failure on the old
+code. The repair creates distribution buckets only when a value is
+sampled, while the startup artifact still preserves its current
+observations. The observation wrapper now retains an unexpected snapshot
+exception as a critical monitor error so reporting cannot interrupt
+standard STOP. The recorded decoder-to-monitor lifecycle uses the
+21,600-second configuration and verifies exception containment. The
+focused monitor and application selection passed 27 tests and three
+subtests, with 62 cases deselected by the filter. The
+corrected startup monitor remains externally unverified. A fresh
+external session requires renewed authorization after the admitted
+START and critical monitor failure.
+
+The preserved artifact stem is
+`ethusdt-15-150-ticket164-six-hour-kline15-20261211`.
+
+| Suffix | SHA-256 |
+|---|---|
+| `.config.json` | `3bf82e14a44e944b4ede952ad494d5ce317e91da49ee16403a984dcce9e0bf43` |
+| `.preview.json` | `69b840c02aca01efe0919828c84e43858fca73330e7dbaeac62403c386a964af` |
+| `.stop-recovery.json` | `5084b67ef171dfc11ff3b315befba28b8586040e1406330bee4815359a2f743a` |

@@ -23,6 +23,26 @@ class FakeMonotonic:
 
 
 class ActiveRunMonitorTests(unittest.TestCase):
+    def test_six_hour_startup_writes_before_first_downsampled_numeric_value(self) -> None:
+        clock = FakeMonotonic()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.json"
+            monitor = TestnetActiveRunMonitor(path, 21_600, clock, resource_reader=lambda: {})
+            monitor.observe((), {"quote_age_seconds": 0.125})
+            startup = json.loads(path.with_name("run.startup.json").read_text())
+            self.assertEqual(startup["samples"], 1)
+            self.assertEqual(startup["numeric_samples"], {})
+            self.assertEqual(startup["latest_redacted_details"]["quote_age_seconds"], 0.125)
+            self.assertIsNone(startup["monitor_error"])
+            for _ in range(5):
+                clock.advance(1)
+                monitor.observe((), {"quote_age_seconds": 0.250})
+            clock.advance(1)
+            monitor.observe((), {}, final=True)
+            data = json.loads(path.read_text())
+            self.assertEqual(data["numeric_samples"]["quote_age_seconds"]["count"], 1)
+            self.assertEqual(data["numeric_samples"]["quote_age_seconds"]["p50"], 0.250)
+
     def test_exact_hour_union_unknown_and_threshold(self) -> None:
         scenarios = ((True, 0, 3559, 36, 5, None), (False, 0, 3564, 36, 0, True),
                      (False, 0.001, 3563.999, 36.001, 0, False))

@@ -334,12 +334,14 @@ class TestnetActiveRunMonitor:
             self._marked_high = max(self._marked_high or marked, marked)
             self._maximum_drawdown = max(self._maximum_drawdown, (self._marked_high - marked) / self._marked_high)
         stride = max(1, math.ceil(self.active_seconds / 4096))
+        if self._samples % stride:
+            return
         for key, value in details.items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 number = float(value)
                 if math.isfinite(number):
                     bucket = self._numeric.setdefault(key, [])
-                    if self._samples % stride == 0 and len(bucket) < 4096:
+                    if len(bucket) < 4096:
                         bucket.append(number)
 
     def _sample_resources(self) -> None:

@@ -314,3 +314,15 @@ the 2,000 ms limit. START remained unissued. Standard STOP reconciled with
 150 USDT available and zero orders, reservations or unresolved outcomes.
 The first-hour, six-hour and 24-hour qualification states remain pending.
 [Endurance report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md)
+
+## Answer — Revised Kline queue policy and endurance continuation — 2026-12-11
+
+The explicitly approved 15.000-second inclusive Testnet Kline queue policy
+passed its recorded connector regression. The new external preview and
+START passed. The first six-hour monitor snapshot failed before dispatch
+because it attempted to summarize an empty downsampled numeric bucket.
+Standard STOP reconciled with 150 USDT available, zero order transmissions
+and zero unresolved outcomes. One placement intent is retained behind the
+STOP interlock. The monitor correction passed offline verification, and
+the first-hour and endurance qualification remain pending.
+[Endurance report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#continuation-with-the-approved-15-second-kline-policy)

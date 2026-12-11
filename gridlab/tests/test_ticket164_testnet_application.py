@@ -5037,7 +5037,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                 monotonic=lambda: monitor_time[0], startup_seconds=300,
             )
             monitor = testnet_application.TestnetActiveRunMonitor(
-                monitor_path, 3600, lambda: monitor_time[0], resource_reader=lambda: {},
+                monitor_path, 21_600, lambda: monitor_time[0], resource_reader=lambda: {},
             )
             observer = testnet_application._ExtendedTestnetObservation(
                 session, monitor, clock=clock,
@@ -5065,6 +5065,13 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             error_report = json.loads(error_path.read_text(encoding="utf-8"))
             assert error_report["monitor_error"] == "ValueError"
             assert error_report["readiness"]["current_unknown_reasons"] == ["monitor_sample_failed"]
+            with monkeypatch.context() as unavailable:
+                def unavailable_snapshot(*_args, **_kwargs):
+                    raise IndexError("recorded snapshot assembly failure")
+
+                unavailable.setattr(monitor, "observe", unavailable_snapshot)
+                assert observer.capture(final=True)
+                assert monitor.monitor_error == "IndexError"
         initial_states = tuple(
             state
             for state in runtime.projection().command_states
