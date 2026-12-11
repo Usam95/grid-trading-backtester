@@ -1,0 +1,74 @@
+{
+  "schema_version": "ticket-164-m3-plan-preview-attempt/v1",
+  "ticket": "164",
+  "attempt_date": "2026-12-10",
+  "timezone": "Europe/Berlin",
+  "source": {
+    "branch": "codex/ticket-164-binance-spot-testnet",
+    "base_revision": "ba062fbd75a0e288673059e998c0c0aa5ba08bb3",
+    "source_state": "Uncommitted source and test changes in the isolated Ticket 164 worktree; those source files were unchanged after this attempt."
+  },
+  "configuration": {
+    "environment": "testnet",
+    "mode": "strategy",
+    "symbol": "ETHUSDT",
+    "base_asset": "ETH",
+    "quote_asset": "USDT",
+    "grid_quote_principal_usdt": "15",
+    "explicit_quote_allocation_usdt": "50",
+    "initial_base_allocation": "0",
+    "fee_reserves": [],
+    "readiness_deadline_seconds": 300,
+    "active_duration_seconds": 300,
+    "max_open_managed_orders": 4,
+    "max_new_placement_intents": 8,
+    "max_order_quote_notional_usdt": "25",
+    "max_managed_capital_usdt": "100",
+    "fee_headroom_usdt": "5"
+  },
+  "attempt": {
+    "operation": "plan-preview",
+    "status": "BLOCKED",
+    "blocked_stage": "first_run_market_readiness",
+    "observed_error": "Testnet market connector reported fatal incident CONNECT_FAILED",
+    "rest_api_host": "testnet.binance.vision",
+    "market_websocket_host": "stream.testnet.binance.vision",
+    "credential_provider_resolved_testnet_material": true,
+    "credential_values_included": false,
+    "venue_rule_discovery_reached": true,
+    "public_kline_bootstrap_completed": true,
+    "account_open_order_and_trade_reconciliation_completed": false,
+    "canonical_plan_evaluation_reached": false,
+    "economic_diagnostic_available": false,
+    "preview_digest": null,
+    "run_id": null,
+    "start_confirmed": false,
+    "order_submission_called": false,
+    "cancellation_called": false,
+    "amendment_called": false,
+    "exact_attempt_start_time_persisted": false
+  },
+  "post_attempt_paths": {
+    "database": {
+      "path": ".studio/testnet/m3-eth-15-50-20261210.sqlite3",
+      "exists": false
+    },
+    "preview_evidence": {
+      "path": ".studio/testnet/m3-eth-15-50-20261210-preview.json",
+      "exists": false
+    },
+    "canonical_rejection_evidence": {
+      "path": ".studio/testnet/m3-eth-15-50-20261210-economic-rejection.json",
+      "exists": false
+    }
+  },
+  "economic_and_capital_result": "NOT_EVALUATED",
+  "account_balance_at_or_above_50_usdt_verified": false,
+  "live_open_orders_created": false,
+  "unresolved_order_or_cancel_obligations_created": false,
+  "limitations": [
+    "The connector incident occurred before account/open-order/trade reconciliation and canonical strategy-plan evaluation.",
+    "The actual current cycle economics, quote reservation, free USDT balance, and saved venue-rule operands for this configuration remain unknown.",
+    "This record contains no credentials, signed request data, account balances, or private account details."
+  ]
+}

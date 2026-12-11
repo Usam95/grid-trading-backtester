@@ -83,6 +83,30 @@ def test_atomic_journal_batch_rolls_back_on_injected_crash(tmp_path) -> None:
     assert journal.replay() == (funding(),)
 
 
+def test_allocation_batch_joins_callers_sqlite_transaction(tmp_path) -> None:
+    path = tmp_path / "runtime.db"
+    journal = SQLiteAllocationJournal(path, RUN_ID, ALLOCATION_ID)
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE runtime_marker (value TEXT NOT NULL)")
+        connection.execute("BEGIN IMMEDIATE")
+        projected = journal.append_in_transaction(connection, funding())
+        connection.execute("INSERT INTO runtime_marker VALUES ('first')")
+        assert projected.processing_position == 1
+        connection.rollback()
+
+    assert journal.projection() == AllocationProjection.initial(RUN_ID, ALLOCATION_ID)
+    assert journal.replay() == ()
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT value FROM runtime_marker").fetchall() == []
+        connection.execute("BEGIN IMMEDIATE")
+        journal.append_in_transaction(connection, funding())
+        connection.execute("INSERT INTO runtime_marker VALUES ('committed')")
+        connection.commit()
+
+    assert journal.replay() == (funding(),)
+    assert journal.projection().processing_position == 1
+
+
 def test_exact_replay_projection_rebuild_and_fingerprint_are_deterministic(tmp_path) -> None:
     first = SQLiteAllocationJournal(tmp_path / "first.db", RUN_ID, ALLOCATION_ID)
     second = SQLiteAllocationJournal(tmp_path / "second.db", RUN_ID, ALLOCATION_ID)
@@ -351,7 +375,8 @@ def test_cumulative_cycle_projection_replays_with_identical_fingerprints(tmp_pat
     assert first.replay() == (funding(), order, fill_batch, sell_batch)
 
 
-def test_accepted_paired_order_binding_round_trips_through_the_journal(tmp_path) -> None:
+@pytest.mark.parametrize("partial", [False, True])
+def test_accepted_paired_order_binding_round_trips_through_the_journal(tmp_path, partial) -> None:
     journal = SQLiteAllocationJournal(tmp_path / "binding.db", RUN_ID, ALLOCATION_ID)
     order = managed_order_state_batch(
         run_id=RUN_ID,
@@ -374,30 +399,57 @@ def test_accepted_paired_order_binding_round_trips_through_the_journal(tmp_path)
         venue_minimum_quantity=exact("0.01000000"),
         lot_id="lot:buy",
     )
-    fill_batch = cumulative_grid_fill_batch(
+    fill_terms = dict(
         run_id=RUN_ID,
         allocation_id=ALLOCATION_ID,
         grid_plan_epoch_id=EPOCH_ID,
-        source_event_id="event:fill",
         event_time=EVENT_TIME,
-        processing_position=3,
         side="BUY",
         base_asset="BTC",
         quote_asset="EUR",
-        base_quantity=exact("1.00000000"),
-        quote_quantity=exact("100.00"),
         fee_asset="EUR",
-        fee_quantity=exact("0"),
         order_id="order:buy",
-        fill_id="fill:buy",
         lot_id="lot:buy",
         origin_epoch_id=EPOCH_ID,
-        order_state=ManagedOrderState.FILLED,
     )
 
     journal.append(funding())
     journal.append(order)
-    journal.append(fill_batch)
+    if partial:
+        initial_fill = cumulative_grid_fill_batch(
+            **fill_terms,
+            source_event_id="event:partial",
+            processing_position=3,
+            base_quantity=exact("0.40"),
+            quote_quantity=exact("40.00"),
+            fee_quantity=exact("0.01"),
+            fill_id="fill:partial",
+            order_state=ManagedOrderState.PARTIALLY_FILLED,
+        )
+        before = journal.append(initial_fill)
+        provisional = before.pair_obligations[0].paired_order_id
+    position = 4 if partial else 3
+    fill_batch = cumulative_grid_fill_batch(
+        **fill_terms,
+        source_event_id="event:fill",
+        processing_position=position,
+        base_quantity=exact("0.60" if partial else "1.00"),
+        quote_quantity=exact("60.00" if partial else "100.00"),
+        fee_quantity=exact("0.02"),
+        fill_id="fill:buy",
+        order_state=ManagedOrderState.FILLED,
+    )
+    if partial:
+        legacy = apply_posting_batch(before, fill_batch)
+        fill_batch = replace(fill_batch, resize_virtual_pair_on_completion=True)
+    filled = journal.append(fill_batch)
+    if partial:
+        assert filled.pair_obligations[0].paired_order_id != provisional
+        assert all(order.order_id != provisional for order in filled.managed_orders)
+        assert filled.balances == legacy.balances
+        assert filled.fills == legacy.fills
+        assert filled.reservations == legacy.reservations
+        assert journal.rebuild_projection() == filled
     obligation = journal.projection().pair_obligations[0]
     binding = bind_paired_order_batch(
         run_id=RUN_ID,
@@ -405,14 +457,15 @@ def test_accepted_paired_order_binding_round_trips_through_the_journal(tmp_path)
         grid_plan_epoch_id=EPOCH_ID,
         source_event_id="event:accepted-paired-sell",
         event_time=EVENT_TIME,
-        processing_position=4,
+        processing_position=position + 1,
         obligation_id=obligation.obligation_id,
         accepted_order_id="engine:o17",
     )
 
     bound = journal.append(binding)
     assert bound.pair_obligations[0].paired_order_id == "engine:o17"
-    assert journal.replay() == (funding(), order, fill_batch, binding)
+    replay_prefix = (funding(), order, initial_fill) if partial else (funding(), order)
+    assert journal.replay() == (*replay_prefix, fill_batch, binding)
     assert journal.rebuild_projection() == bound
 
 

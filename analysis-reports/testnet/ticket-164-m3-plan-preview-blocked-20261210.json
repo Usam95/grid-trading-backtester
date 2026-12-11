@@ -1,0 +1,71 @@
+{
+  "schema_version": "ticket-164-m3-plan-preview-attempt/v1",
+  "ticket": "164",
+  "attempt_date": "2026-12-10",
+  "timezone": "Europe/Berlin",
+  "outcome": "PREVIEW BLOCKED",
+  "source": {
+    "branch": "codex/ticket-164-binance-spot-testnet",
+    "revision": "eabc3dd2cefe8d6f1f095cb85dbc0e7911147590",
+    "source_state": "Clean worktree; no source changes in this attempt."
+  },
+  "configuration": {
+    "environment": "testnet",
+    "mode": "strategy",
+    "symbol": "ETHUSDT",
+    "base_asset": "ETH",
+    "quote_asset": "USDT",
+    "grid_quote_principal_usdt": "15",
+    "explicit_quote_allocation_usdt": "50",
+    "initial_base_allocation": "0",
+    "fee_reserves": [],
+    "fee_headroom_usdt": "5",
+    "max_order_quote_notional_usdt": "25",
+    "max_open_managed_orders": 4,
+    "max_new_placement_intents": 8,
+    "max_managed_capital_usdt": "100",
+    "readiness_deadline_seconds": 300,
+    "active_duration_seconds": 300,
+    "database": ".studio/testnet/m3-eth-15-50-20261210-preview2.sqlite3",
+    "config_command_verified_before_network": true,
+    "credential_values_included": false
+  },
+  "stages": {
+    "dns_and_websocket_connect": "PASS",
+    "public_market_subscription_kline_warmup_depth_bridge_bbo": "PASS (first-run market readiness completed; persisted market generation, latest BBO and closed Kline ingress rows exist)",
+    "authenticated_read_only_reconciliation_initial": "PASS (account-state observation admitted; seed built)",
+    "canonical_plan_and_economic_diagnostic": "PASS (seed persisted with canonical active epoch; reference price 1472.93 USDT; 3 rungs; obligations 0.0104, 0.0101, 0.0099 ETH; fee reserve 5 USDT)",
+    "post_initialization_active_rest_overlap_refresh": "FAILED",
+    "preview_digest_and_expiry": "NOT PRODUCED"
+  },
+  "failed_predicate": {
+    "stage": "start_new_testnet_application -> _refresh_testnet_active_account_overlap",
+    "observed_error": "RuntimeError: active Testnet REST overlap observation was rejected",
+    "mechanism": "admit_transport_observation returned admitted=False, duplicate=False (backpressure consequence FREEZE_RUNTIME) for a REST observation.",
+    "most_likely_cause": "The account holds one pre-existing ETHUSDT trade from 2026-12-09T16:40:41Z (about 16 h old at the attempt). The refresh re-reads myTrades from a null cursor; the execution's event time exceeds the ingress max_freshness (1 min 15 s), so freshness policy rejects it.",
+    "supporting_read_only_diagnostic": {
+      "open_orders_ethusdt": 0,
+      "my_trades_ethusdt": 1,
+      "trade_age_seconds_at_diagnostic": 57909
+    },
+    "diagnostic_note": "Inferred from a separate GET-only account query and the code path; the rejected item itself was not logged by the application."
+  },
+  "boundary": {
+    "preview_digest": null,
+    "preview_expiry": null,
+    "run_id": null,
+    "start_confirmed": false,
+    "order_submission_called": false,
+    "cancellation_called": false,
+    "amendment_called": false,
+    "capital_or_fee_or_threshold_changed": false
+  },
+  "artifacts": {
+    "isolated_database": ".studio/testnet/m3-eth-15-50-20261210-preview2.sqlite3",
+    "console_output": ".studio/testnet/m3-eth-15-50-20261210-preview2.out.txt",
+    "preview_evidence_file": "not written"
+  },
+  "m2_status": "PASS (unchanged)",
+  "m3_status": "BLOCKED; not complete",
+  "next_action": "Separately authorized source correction: the active REST overlap refresh must admit pre-existing historical trades already outside the freshness window (for example by deriving the trade cursor from the seed overlap or applying received-time freshness to REST history), with a regression test using an old ETHUSDT trade; then one new preview with a new database."
+}

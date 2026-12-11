@@ -1,0 +1,33 @@
+﻿{
+  "actionable": false,
+  "activation_lifecycle": "REJECTED",
+  "credentials_included": false,
+  "economic_diagnostic": null,
+  "economic_rejection_file": ".studio\\testnet\\m3-eth-15-50-20261210-preview9.sqlite3.economic-rejection.json",
+  "environment": "testnet",
+  "epoch_id": null,
+  "failed_gates": [
+    {
+      "name": "quality_approved_past_only_evidence",
+      "outcome": "FAILED",
+      "reason": "unconfirmed_classification"
+    },
+    {
+      "name": "activation_eligibility",
+      "outcome": "FAILED",
+      "reason": "unconfirmed_classification"
+    }
+  ],
+  "ladder_placement_allowed": false,
+  "lifecycle_action": "plan-preview",
+  "mode": "strategy",
+  "order_submission_authorized": false,
+  "plan_authorization": null,
+  "preview_digest": null,
+  "reason": "canonical Testnet strategy plan was refused: quality_approved_past_only_evidence=unconfirmed_classification; activation_eligibility=unconfirmed_classification",
+  "schema_version": "testnet-canonical-economic-rejection/v1",
+  "secrets_included": false,
+  "start_authorization_allowed": false,
+  "status": "REJECTED",
+  "symbol": "ETHUSDT"
+}

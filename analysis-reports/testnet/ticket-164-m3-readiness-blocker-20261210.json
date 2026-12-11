@@ -1,0 +1,58 @@
+{
+  "schema_version": "ticket-164-m3-readiness-blocker/v1",
+  "observed_date": "2026-12-10",
+  "milestone": "M3",
+  "status": "BLOCKED",
+  "mode": "strategy",
+  "configured_bounds": {
+    "readiness_deadline_seconds": 300,
+    "active_duration_seconds": 300,
+    "max_open_managed_orders": 4,
+    "max_new_placement_intents": 8,
+    "max_order_quote_notional_usdt": 25,
+    "max_managed_capital_usdt": 100,
+    "fee_headroom_usdt": 5,
+    "initial_quote_allocation_usdt": 25,
+    "grid_quote_principal_usdt": 6.5,
+    "initial_base_allocation": "0",
+    "third_asset_fee_reserves": []
+  },
+  "preflight": {
+    "status": "NOT_INITIALIZED",
+    "network_access": false,
+    "credentials_resolved": false
+  },
+  "attempt": {
+    "database_path": ".studio/testnet/m3-strategy-20261210a.sqlite3",
+    "preview_evidence_path": ".studio/testnet/m3-strategy-20261210a-preview.json",
+    "result": "canonical_plan_refused",
+    "refusal_reasons": [
+      "adjacent_cycle_economics=adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin",
+      "activation_eligibility=adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin"
+    ],
+    "public_market_startup": {
+      "depth_snapshot_stream_bridge": "passed",
+      "current_generation_bbo_observed": true,
+      "closed_kline_warmup_count": 120,
+      "authenticated_user_stream_subscription": "opened"
+    },
+    "authenticated_read_only_reconciliation": {
+      "open_orders": "empty",
+      "account_snapshot": "collected",
+      "trade_overlap": "collected",
+      "venue_rules": "discovered"
+    },
+    "database_created": false,
+    "preview_evidence_created": false,
+    "start_called": false,
+    "read_only_order_queries_called": true,
+    "order_submission_or_cancel_called": false
+  },
+  "m3_strategy_order_submitted": false,
+  "m3_fill_or_fee_observed": false,
+  "m3_inventory_or_reservation_change": false,
+  "prior_depth_bridge_timeout_root_cause": "unknown; not reproduced on this attempt",
+  "prior_stale_market_event_root_cause": "unknown",
+  "credential_or_signed_request_material_included": false,
+  "next_action": "Do not start this refused plan. Consider one new isolated read-only preview only after market conditions naturally satisfy the unchanged canonical economics or after a separately authorized strategy change; do not widen terms or repeat unchanged sessions to force a placement."
+}

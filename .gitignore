@@ -33,3 +33,5 @@ agentic_outputs/
 backtester_old/
 grid-backtest-core/
 grid-backtest-saas/
+/.env.testnet.local
+/.studio/testnet/

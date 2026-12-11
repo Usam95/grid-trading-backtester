@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any
 
 
 def identity_payload(value: Any) -> Any:
+    if type(value) in (str, int, float, bool) or value is None:
+        return value
     if hasattr(value, "identity_payload"):
         return value.identity_payload()
     if is_dataclass(value):

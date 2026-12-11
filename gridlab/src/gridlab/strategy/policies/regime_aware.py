@@ -34,7 +34,7 @@ from gridlab.strategy.regime_transition import (
 )
 
 _VALID_REGIME_STATES = frozenset(
-    {"RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN"}
+    ("RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN")
 )
 
 

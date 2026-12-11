@@ -1,0 +1,50 @@
+{
+  "schema_version": "ticket-164-m3-readiness-blocker/v1",
+  "observed_date": "2026-12-09",
+  "milestone": "M3",
+  "status": "BLOCKED",
+  "mode": "strategy",
+  "configured_bounds": {
+    "readiness_deadline_seconds": 300,
+    "active_duration_seconds": 300,
+    "max_open_managed_orders": 4,
+    "max_new_placement_intents": 8,
+    "max_order_quote_notional_usdt": 25,
+    "max_managed_capital_usdt": 100,
+    "fee_headroom_usdt": 5,
+    "initial_quote_allocation_usdt": 25,
+    "grid_quote_principal_usdt": 6.5,
+    "initial_base_allocation": "0",
+    "third_asset_fee_reserves": []
+  },
+  "attempts": [
+    {
+      "database_path": ".studio/testnet/m3-strategy-20261209.sqlite3",
+      "result": "canonical_plan_refused",
+      "detail_capture": "The wrapper retained the refusal category only; its exact reason was not preserved.",
+      "database_created": false,
+      "preview_evidence_created": false,
+      "start_called": false,
+      "order_endpoint_called": false
+    },
+    {
+      "database_path": ".studio/testnet/m3-strategy-20261209b.sqlite3",
+      "preview_evidence_path": ".studio/testnet/m3-strategy-20261209b-preview.json",
+      "result": "DEPTH_BRIDGE_TIMEOUT",
+      "connector": "Binance Spot Testnet public market connector",
+      "observed_condition": "After the REST depth snapshot, no valid WebSocket depth update range bridged lastUpdateId+1 before the configured 5.0-second deadline.",
+      "depth_timeout_seconds": 5.0,
+      "stream_frame_counts_or_update_ranges_captured": false,
+      "root_cause_confirmed": false,
+      "database_created": false,
+      "preview_evidence_created": false,
+      "start_called": false,
+      "order_endpoint_called": false
+    }
+  ],
+  "prior_stale_market_event_root_cause": "unknown",
+  "external_strategy_order_submitted": false,
+  "external_strategy_fill_observed": false,
+  "credential_or_signed_request_material_included": false,
+  "next_action": "Diagnose and instrument the bounded depth snapshot-to-stream bridge without increasing freshness or timeout limits, then make one new isolated read-only strategy preview attempt only after local STOP and restart gates pass."
+}

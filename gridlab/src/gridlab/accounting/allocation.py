@@ -412,6 +412,7 @@ class PostingBatch:
     replacement_order_binding_evidence: ReplacementOrderBindingEvidence | None = None
     replacement_suppression_evidence: ReplacementSuppressionEvidence | None = None
     source_bar_index: int | None = None
+    resize_virtual_pair_on_completion: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "postings", tuple(self.postings))
@@ -428,6 +429,15 @@ class PostingBatch:
             raise ValueError("posting batch position and postings are required")
         if self.source_bar_index is not None and self.source_bar_index < 0:
             raise ValueError("source bar index must be non-negative")
+        if type(self.resize_virtual_pair_on_completion) is not bool or (
+            self.resize_virtual_pair_on_completion
+            and (
+                self.fill_evidence is None
+                or self.fill_evidence.side != "BUY"
+                or self.fill_evidence.order_state is not ManagedOrderState.FILLED
+            )
+        ):
+            raise ValueError("virtual paired order resize requires a terminal BUY fill")
         if any(
             (
                 item.run_id != self.run_id
@@ -529,6 +539,8 @@ class PostingBatch:
             payload["replacement_order_binding_evidence"] = self.replacement_order_binding_evidence
         if self.replacement_suppression_evidence is not None:
             payload["replacement_suppression_evidence"] = self.replacement_suppression_evidence
+        if self.resize_virtual_pair_on_completion:
+            payload["resize_virtual_pair_on_completion"] = True
         normalized = identity_payload(payload)
         if not isinstance(normalized, dict):
             raise TypeError("posting batch identity payload must be a mapping")
@@ -1394,10 +1406,43 @@ def _decimal_units(units: int, exponent: int | str) -> Decimal:
     return Decimal((sign, digits, exponent))
 
 
+def _cumulative_paired_order_id(obligation_id: str, quantity: Decimal) -> str:
+    return content_identity(
+        "cumulative-paired-order/v2",
+        {"obligation_id": obligation_id, "remaining_quantity": format(quantity, "f")},
+    )
+
+
+def _is_unbound_buy_fill_pair(
+    prior: AllocationProjection,
+    obligation: PairObligation,
+    paired_order: ManagedOrderRecord,
+) -> bool:
+    if (
+        obligation.cumulative_sold_base_quantity != 0
+        or paired_order.cumulative_base_quantity != 0
+        or any(reservation.order_id == paired_order.order_id for reservation in prior.reservations)
+    ):
+        return False
+    net = Decimal("0")
+    for fill in prior.fills:
+        if fill.order_id != obligation.origin_order_id or fill.side != "BUY":
+            continue
+        net += fill.net_base_quantity
+        quantity = _quantize_down(net, paired_order.venue_quantity_step)
+        if quantity >= paired_order.venue_minimum_quantity and paired_order.order_id == (
+            _cumulative_paired_order_id(obligation.obligation_id, quantity)
+        ):
+            return True
+    return False
+
+
 def _apply_fill_evidence(
     prior: AllocationProjection,
     evidence: FillEvidence | None,
     orders: dict[str, ManagedOrderRecord],
+    *,
+    resize_virtual_pair_on_completion: bool = False,
 ) -> tuple[
     tuple[FillRecord, ...],
     dict[str, PairObligation],
@@ -1535,14 +1580,21 @@ def _apply_fill_evidence(
         if paired_quantity > 0:
             paired_order = orders.get(paired_order_id)
             remaining_quantity = paired_quantity - obligation.cumulative_sold_base_quantity
+            resized_id = _cumulative_paired_order_id(obligation_id, remaining_quantity)
+            if (
+                resize_virtual_pair_on_completion
+                and existing is not None
+                and paired_order is not None
+                and paired_order.state in _EFFECTIVE_ORDER_STATES
+                and paired_order_id != resized_id
+                and _is_unbound_buy_fill_pair(prior, existing, paired_order)
+            ):
+                # Resize only the unreserved virtual record, before it can
+                # become a managed venue order. The BUY postings stay intact.
+                del orders[paired_order_id]
+                paired_order = None
             if paired_order is None or paired_order.state in _TERMINAL_ORDER_STATES:
-                paired_order_id = content_identity(
-                    "cumulative-paired-order/v2",
-                    {
-                        "obligation_id": obligation_id,
-                        "remaining_quantity": format(remaining_quantity, "f"),
-                    },
-                )
+                paired_order_id = resized_id
                 obligation = PairObligation(
                     obligation_id=obligation.obligation_id,
                     origin_order_id=obligation.origin_order_id,
@@ -1895,6 +1947,31 @@ def _validate_cycle_projection(
             raise ValueError("retained residual ownership invariant failed")
 
 
+def _rebind_virtual_order_reservation(
+    reservations: tuple[ReservationRecord, ...],
+    *,
+    virtual_order_id: str,
+    accepted_order_id: str,
+) -> tuple[ReservationRecord, ...]:
+    matches = [item for item in reservations if item.order_id == virtual_order_id]
+    if len(matches) > 1:
+        raise ValueError("virtual order has ambiguous active reservations")
+    destinations = [item for item in reservations if item.order_id == accepted_order_id]
+    if destinations:
+        raise ValueError("accepted order already has a conflicting reservation")
+    if not matches:
+        return reservations
+    reservation = matches[0]
+    if reservation.state is not ReservationState.ACTIVE:
+        raise ValueError("virtual order reservation is not active")
+    return tuple(
+        replace(item, order_id=accepted_order_id)
+        if item.obligation_id == reservation.obligation_id
+        else item
+        for item in reservations
+    )
+
+
 def apply_posting_batch(
     projection: AllocationProjection, batch: PostingBatch
 ) -> AllocationProjection:
@@ -1968,16 +2045,53 @@ def apply_posting_batch(
     lots = _apply_lots(projection, batch.postings)
     _validate_projection(balances=balances, reservations=reservations, lots=lots)
     orders = {item.order_id: item for item in projection.managed_orders}
+    paired_virtual_order_id = None
+    if batch.paired_order_binding_evidence is not None:
+        obligation = next(
+            (
+                item
+                for item in projection.pair_obligations
+                if item.obligation_id == batch.paired_order_binding_evidence.obligation_id
+            ),
+            None,
+        )
+        paired_virtual_order_id = obligation.paired_order_id if obligation is not None else None
     obligations = _apply_paired_order_binding(
         projection,
         batch.paired_order_binding_evidence,
         orders,
     )
+    if paired_virtual_order_id is not None and batch.paired_order_binding_evidence is not None:
+        reservations = _rebind_virtual_order_reservation(
+            reservations,
+            virtual_order_id=paired_virtual_order_id,
+            accepted_order_id=batch.paired_order_binding_evidence.accepted_order_id,
+        )
+    replacement_virtual_order_id = None
+    if batch.replacement_order_binding_evidence is not None:
+        cycle = next(
+            (
+                item
+                for item in projection.completed_cycles
+                if item.cycle_id == batch.replacement_order_binding_evidence.cycle_id
+            ),
+            None,
+        )
+        replacement_virtual_order_id = cycle.replacement_order_id if cycle is not None else None
     cycles = _apply_replacement_order_binding(
         projection,
         batch.replacement_order_binding_evidence,
         orders,
     )
+    if (
+        replacement_virtual_order_id is not None
+        and batch.replacement_order_binding_evidence is not None
+    ):
+        reservations = _rebind_virtual_order_reservation(
+            reservations,
+            virtual_order_id=replacement_virtual_order_id,
+            accepted_order_id=batch.replacement_order_binding_evidence.accepted_order_id,
+        )
     suppressions = _apply_replacement_suppression(
         projection, batch.replacement_suppression_evidence, orders, batch.event_time
     )
@@ -1994,6 +2108,7 @@ def apply_posting_batch(
         ),
         batch.fill_evidence,
         orders,
+        resize_virtual_pair_on_completion=batch.resize_virtual_pair_on_completion,
     )
     fill_event_contexts = projection.fill_event_contexts
     if batch.fill_evidence is not None and batch.source_bar_index is not None:
@@ -2076,6 +2191,8 @@ def _posting(
     order_id: str | None = None,
     fill_id: str | None = None,
     cycle_id: str | None = None,
+    obligation_id: str | None = None,
+    reservation_state: ReservationState | None = None,
     lot_id: str | None = None,
     origin_epoch_id: str | None = None,
     paired_lot_id: str | None = None,
@@ -2096,6 +2213,8 @@ def _posting(
         order_id=order_id,
         fill_id=fill_id,
         cycle_id=cycle_id,
+        obligation_id=obligation_id,
+        reservation_state=reservation_state,
         lot_id=lot_id,
         origin_epoch_id=origin_epoch_id,
         paired_lot_id=paired_lot_id,
@@ -2343,6 +2462,10 @@ def spot_fill_batch(
     origin_epoch_id: str,
     cycle_id: str | None = None,
     paired_lot_id: str | None = None,
+    reservation_obligation_id: str | None = None,
+    reservation_quantity: ExactDecimal | None = None,
+    reservation_terminal: bool = True,
+    bootstrap_requirement_release_quantity: ExactDecimal | None = None,
 ) -> PostingBatch:
     if side not in {"BUY", "SELL"}:
         raise ValueError("spot fill side must be BUY or SELL")
@@ -2351,6 +2474,39 @@ def spot_fill_batch(
         for value in (base_quantity, quote_quantity, fee_quantity)
     ):
         raise ValueError("spot fill quantities must be non-negative native assets")
+    if (reservation_obligation_id is None) != (reservation_quantity is None):
+        raise ValueError("reservation obligation and quantity must be supplied together")
+    if reservation_obligation_id is not None:
+        if not isinstance(reservation_obligation_id, str) or not reservation_obligation_id:
+            raise ValueError("reservation obligation identity is required")
+        if (
+            not isinstance(reservation_quantity, ExactDecimal)
+            or reservation_quantity.kind != "native_asset_quantity"
+            or reservation_quantity.decimal < 0
+        ):
+            raise ValueError("reservation quantity must be a non-negative native asset quantity")
+        if side == "BUY" and reservation_quantity.decimal < quote_quantity.decimal:
+            raise ValueError("reserved quote is below actual quote fill")
+        if side == "SELL":
+            expected_reservation = base_quantity.decimal
+            if fee_asset == base_asset:
+                expected_reservation += fee_quantity.decimal
+                if reservation_quantity.decimal != expected_reservation:
+                    raise ValueError("base-fee reservation must equal sold base plus fee")
+            elif reservation_quantity.decimal != expected_reservation:
+                raise ValueError("quote-fee reservation must equal sold base")
+    if bootstrap_requirement_release_quantity is not None:
+        if (
+            side != "SELL"
+            or reservation_obligation_id is None
+            or reservation_quantity is None
+            or not isinstance(bootstrap_requirement_release_quantity, ExactDecimal)
+            or bootstrap_requirement_release_quantity.kind != "native_asset_quantity"
+            or bootstrap_requirement_release_quantity.decimal != reservation_quantity.decimal
+        ):
+            raise ValueError(
+                "bootstrap requirement release must match a reserved Spot SELL quantity"
+            )
     common: _PostingCommon = {
         "run_id": run_id,
         "allocation_id": allocation_id,
@@ -2363,81 +2519,169 @@ def spot_fill_batch(
     }
     postings: list[AssetPosting]
     if side == "BUY":
-        postings = [
-            _posting(
-                **common,
-                native_asset=quote_asset,
-                account=Account.AVAILABLE,
-                amount=_negated(quote_quantity),
-                cause=PostingCause.FILL_PRINCIPAL,
-            ),
-            _posting(
-                **common,
-                native_asset=quote_asset,
-                account=Account.EXTERNAL,
-                amount=quote_quantity,
-                cause=PostingCause.FILL_PRINCIPAL,
-            ),
-            _posting(
-                **common,
-                native_asset=base_asset,
-                account=Account.EXTERNAL,
-                amount=_negated(base_quantity),
-                cause=PostingCause.FILL_RECEIPT,
-            ),
-            _posting(
-                **common,
-                native_asset=base_asset,
-                account=Account.INVENTORY,
-                amount=base_quantity,
-                cause=PostingCause.FILL_RECEIPT,
-                lot_id=lot_id,
-                origin_epoch_id=origin_epoch_id,
-            ),
-        ]
+        postings = []
+        if reservation_obligation_id is not None:
+            assert reservation_quantity is not None
+            postings.append(
+                _posting(
+                    **common,
+                    native_asset=quote_asset,
+                    account=Account.RESERVED,
+                    amount=_negated(reservation_quantity),
+                    cause=PostingCause.RESERVATION_RELEASE,
+                    obligation_id=reservation_obligation_id,
+                    reservation_state=(
+                        ReservationState.RECONCILED_TERMINAL
+                        if reservation_terminal
+                        else ReservationState.ACTIVE
+                    ),
+                )
+            )
+            unused_reservation = reservation_quantity.decimal - quote_quantity.decimal
+            if reservation_terminal and unused_reservation > 0:
+                postings.append(
+                    _posting(
+                        **common,
+                        native_asset=quote_asset,
+                        account=Account.AVAILABLE,
+                        amount=ExactDecimal.parse(
+                            format(unused_reservation, "f"), kind="native_asset_quantity"
+                        ),
+                        cause=PostingCause.RESERVATION_RELEASE,
+                        obligation_id=reservation_obligation_id,
+                        reservation_state=ReservationState.RECONCILED_TERMINAL,
+                    )
+                )
+        else:
+            postings.append(
+                _posting(
+                    **common,
+                    native_asset=quote_asset,
+                    account=Account.AVAILABLE,
+                    amount=_negated(quote_quantity),
+                    cause=PostingCause.FILL_PRINCIPAL,
+                )
+            )
+        postings.extend(
+            (
+                _posting(
+                    **common,
+                    native_asset=quote_asset,
+                    account=Account.EXTERNAL,
+                    amount=quote_quantity,
+                    cause=PostingCause.FILL_PRINCIPAL,
+                ),
+                _posting(
+                    **common,
+                    native_asset=base_asset,
+                    account=Account.EXTERNAL,
+                    amount=_negated(base_quantity),
+                    cause=PostingCause.FILL_RECEIPT,
+                ),
+                _posting(
+                    **common,
+                    native_asset=base_asset,
+                    account=Account.INVENTORY,
+                    amount=base_quantity,
+                    cause=PostingCause.FILL_RECEIPT,
+                    lot_id=lot_id,
+                    origin_epoch_id=origin_epoch_id,
+                ),
+            )
+        )
         fee_account = Account.INVENTORY if fee_asset == base_asset else Account.AVAILABLE
         fee_lot_id = lot_id if fee_account is Account.INVENTORY else None
         fee_origin = origin_epoch_id if fee_lot_id is not None else None
     else:
-        postings = [
-            _posting(
-                **common,
-                native_asset=base_asset,
-                account=Account.INVENTORY,
-                amount=_negated(base_quantity),
-                cause=PostingCause.FILL_PRINCIPAL,
-                cycle_id=cycle_id,
-                lot_id=lot_id,
-                origin_epoch_id=origin_epoch_id,
-                paired_lot_id=paired_lot_id,
-            ),
-            _posting(
-                **common,
-                native_asset=base_asset,
-                account=Account.EXTERNAL,
-                amount=base_quantity,
-                cause=PostingCause.FILL_PRINCIPAL,
-            ),
-            _posting(
-                **common,
-                native_asset=quote_asset,
-                account=Account.EXTERNAL,
-                amount=_negated(quote_quantity),
-                cause=PostingCause.FILL_RECEIPT,
-            ),
-            _posting(
-                **common,
-                native_asset=quote_asset,
-                account=Account.AVAILABLE,
-                amount=quote_quantity,
-                cause=PostingCause.FILL_RECEIPT,
-            ),
-        ]
+        postings = []
+        if reservation_obligation_id is not None:
+            assert reservation_quantity is not None
+            postings.append(
+                _posting(
+                    **common,
+                    native_asset=base_asset,
+                    account=Account.RESERVED,
+                    amount=_negated(reservation_quantity),
+                    cause=PostingCause.RESERVATION_RELEASE,
+                    cycle_id=cycle_id,
+                    obligation_id=reservation_obligation_id,
+                    reservation_state=(
+                        ReservationState.RECONCILED_TERMINAL
+                        if reservation_terminal
+                        else ReservationState.ACTIVE
+                    ),
+                    lot_id=lot_id,
+                    origin_epoch_id=origin_epoch_id,
+                    paired_lot_id=paired_lot_id,
+                )
+            )
+            if bootstrap_requirement_release_quantity is not None:
+                postings.extend(
+                    (
+                        _posting(
+                            **common,
+                            native_asset=base_asset,
+                            account=Account.BOOTSTRAP_REQUIREMENT,
+                            amount=_negated(bootstrap_requirement_release_quantity),
+                            cause=PostingCause.BOOTSTRAP_REQUIREMENT,
+                        ),
+                        _posting(
+                            **common,
+                            native_asset=base_asset,
+                            account=Account.MEMO_OFFSET,
+                            amount=bootstrap_requirement_release_quantity,
+                            cause=PostingCause.BOOTSTRAP_REQUIREMENT,
+                        ),
+                    )
+                )
+        else:
+            postings.append(
+                _posting(
+                    **common,
+                    native_asset=base_asset,
+                    account=Account.INVENTORY,
+                    amount=_negated(base_quantity),
+                    cause=PostingCause.FILL_PRINCIPAL,
+                    cycle_id=cycle_id,
+                    lot_id=lot_id,
+                    origin_epoch_id=origin_epoch_id,
+                    paired_lot_id=paired_lot_id,
+                )
+            )
+        postings.extend(
+            (
+                _posting(
+                    **common,
+                    native_asset=base_asset,
+                    account=Account.EXTERNAL,
+                    amount=base_quantity,
+                    cause=PostingCause.FILL_PRINCIPAL,
+                ),
+                _posting(
+                    **common,
+                    native_asset=quote_asset,
+                    account=Account.EXTERNAL,
+                    amount=_negated(quote_quantity),
+                    cause=PostingCause.FILL_RECEIPT,
+                ),
+                _posting(
+                    **common,
+                    native_asset=quote_asset,
+                    account=Account.AVAILABLE,
+                    amount=quote_quantity,
+                    cause=PostingCause.FILL_RECEIPT,
+                ),
+            )
+        )
         fee_account = Account.INVENTORY if fee_asset == base_asset else Account.AVAILABLE
         fee_lot_id = lot_id if fee_account is Account.INVENTORY else None
         fee_origin = origin_epoch_id if fee_lot_id is not None else None
-    postings.extend(
-        (
+        if reservation_obligation_id is not None and fee_asset == base_asset:
+            fee_account = None
+            fee_lot_id = None
+            fee_origin = None
+    if fee_account is not None:
+        postings.append(
             _posting(
                 **common,
                 native_asset=fee_asset,
@@ -2448,15 +2692,16 @@ def spot_fill_batch(
                 lot_id=fee_lot_id,
                 origin_epoch_id=fee_origin,
                 paired_lot_id=(paired_lot_id if fee_account is Account.INVENTORY else None),
-            ),
-            _posting(
-                **common,
-                native_asset=fee_asset,
-                account=Account.FEE_EXPENSE,
-                amount=fee_quantity,
-                cause=PostingCause.FEE,
-                cycle_id=cycle_id,
-            ),
+            )
+        )
+    postings.append(
+        _posting(
+            **common,
+            native_asset=fee_asset,
+            account=Account.FEE_EXPENSE,
+            amount=fee_quantity,
+            cause=PostingCause.FEE,
+            cycle_id=cycle_id,
         )
     )
     return PostingBatch(
@@ -2492,7 +2737,18 @@ def cumulative_grid_fill_batch(
     order_state: ManagedOrderState,
     paired_obligation_id: str | None = None,
     source_bar_index: int | None = None,
+    reservation_obligation_id: str | None = None,
+    reservation_quantity: ExactDecimal | None = None,
+    reservation_terminal: bool = True,
+    bootstrap_requirement_release_quantity: ExactDecimal | None = None,
 ) -> PostingBatch:
+    if reservation_obligation_id is not None and reservation_terminal and order_state is not ManagedOrderState.FILLED:
+        raise ValueError("terminal reserved settlement requires a filled order state")
+    if reservation_obligation_id is not None and not reservation_terminal and order_state not in {
+        ManagedOrderState.PARTIALLY_FILLED,
+        ManagedOrderState.FILLED,
+    }:
+        raise ValueError("partial reserved settlement requires a filled order state")
     cycle_id = (
         content_identity("completed-grid-cycle/v1", paired_obligation_id)
         if side == "SELL" and paired_obligation_id is not None
@@ -2518,6 +2774,10 @@ def cumulative_grid_fill_batch(
         origin_epoch_id=origin_epoch_id,
         cycle_id=cycle_id,
         paired_lot_id=lot_id if cycle_id is not None else None,
+        reservation_obligation_id=reservation_obligation_id,
+        reservation_quantity=reservation_quantity,
+        reservation_terminal=reservation_terminal,
+        bootstrap_requirement_release_quantity=bootstrap_requirement_release_quantity,
     )
     return PostingBatch(
         schema_version=posting_batch.schema_version,
@@ -2545,6 +2805,157 @@ def cumulative_grid_fill_batch(
         ),
         source_bar_index=source_bar_index,
     )
+
+
+def reservation_release_batch(
+    *,
+    allocation: AllocationProjection,
+    order_id: str,
+    source_event_id: str,
+    event_time: DomainTime,
+    terminal_order_state: ManagedOrderState = ManagedOrderState.CANCELLED,
+) -> PostingBatch:
+    """Release an order's remaining reservation after a confirmed terminal update.
+
+    The release is derived from the durable allocation projection and carries
+    managed-order state in the same posting batch. This supports partial-fill
+    cancellation without replaying or inventing a fill.
+    """
+    if type(allocation) is not AllocationProjection or not allocation.last_invariants.passed:
+        raise ValueError("reservation release requires a passing allocation projection")
+    if terminal_order_state not in {
+        ManagedOrderState.CANCELLED,
+        ManagedOrderState.FILLED,
+        ManagedOrderState.RECONCILED_TERMINAL,
+    }:
+        raise ValueError("reservation release requires a terminal managed-order state")
+    orders = [item for item in allocation.managed_orders if item.order_id == order_id]
+    reservations = [item for item in allocation.reservations if item.order_id == order_id]
+    if len(orders) != 1 or len(reservations) != 1:
+        raise ValueError("reservation release requires one managed order and reservation")
+    order = orders[0]
+    reservation = reservations[0]
+    if order.state not in _EFFECTIVE_ORDER_STATES or reservation.state not in {
+        ReservationState.ACTIVE,
+        ReservationState.CANCELLATION_PENDING,
+        ReservationState.OUTCOME_UNKNOWN,
+    }:
+        if (
+            order.state is terminal_order_state
+            and reservation.state is ReservationState.RECONCILED_TERMINAL
+        ):
+            return PostingBatch(
+                schema_version="posting-batch/v1",
+                run_id=allocation.run_id,
+                allocation_id=allocation.allocation_id,
+                grid_plan_epoch_id=order.grid_plan_epoch_id,
+                source_event_id=source_event_id,
+                event_time=event_time,
+                processing_position=allocation.processing_position + 1,
+                postings=(),
+            )
+        raise ValueError("reservation release requires an effective order and unsettled reserve")
+    if reservation.quantity < 0 or reservation.native_asset not in {
+        order.base_asset,
+        order.quote_asset,
+    }:
+        raise ValueError("reservation asset conflicts with the managed Spot order")
+
+    processing_position = allocation.processing_position + 1
+    quantity = ExactDecimal.parse(format(reservation.quantity, "f"), kind="native_asset_quantity")
+    common = {
+        "run_id": allocation.run_id,
+        "allocation_id": allocation.allocation_id,
+        "grid_plan_epoch_id": order.grid_plan_epoch_id,
+        "source_event_id": source_event_id,
+        "event_time": event_time,
+        "processing_position": processing_position,
+        "order_id": order.order_id,
+        "obligation_id": reservation.obligation_id,
+    }
+    postings = [
+        _posting(
+            **common,
+            native_asset=reservation.native_asset,
+            account=Account.RESERVED,
+            amount=_negated(quantity),
+            cause=PostingCause.RESERVATION_RELEASE,
+            reservation_state=ReservationState.RECONCILED_TERMINAL,
+            lot_id=order.lot_id if order.side == "SELL" else None,
+            origin_epoch_id=order.grid_plan_epoch_id if order.side == "SELL" else None,
+        )
+    ]
+    if order.side == "BUY":
+        postings.append(
+            _posting(
+                **common,
+                native_asset=order.quote_asset,
+                account=Account.AVAILABLE,
+                amount=quantity,
+                cause=PostingCause.RESERVATION_RELEASE,
+            )
+        )
+    else:
+        postings.extend(
+            (
+                _posting(
+                    **common,
+                    native_asset=order.base_asset,
+                    account=Account.INVENTORY,
+                    amount=quantity,
+                    cause=PostingCause.RESERVATION_RELEASE,
+                    lot_id=order.lot_id,
+                    origin_epoch_id=order.grid_plan_epoch_id,
+                ),
+                _posting(
+                    **common,
+                    native_asset=order.base_asset,
+                    account=Account.BOOTSTRAP_REQUIREMENT,
+                    amount=_negated(quantity),
+                    cause=PostingCause.BOOTSTRAP_REQUIREMENT,
+                ),
+                _posting(
+                    **common,
+                    native_asset=order.base_asset,
+                    account=Account.MEMO_OFFSET,
+                    amount=quantity,
+                    cause=PostingCause.BOOTSTRAP_REQUIREMENT,
+                ),
+            )
+        )
+    state_batch = managed_order_state_batch(
+        run_id=allocation.run_id,
+        allocation_id=allocation.allocation_id,
+        grid_plan_epoch_id=order.grid_plan_epoch_id,
+        source_event_id=source_event_id,
+        event_time=event_time,
+        processing_position=processing_position,
+        order_id=order.order_id,
+        rung_id=order.rung_id,
+        side=order.side,
+        state=terminal_order_state,
+        base_asset=order.base_asset,
+        quote_asset=order.quote_asset,
+        requested_base_quantity=ExactDecimal.parse(
+            format(order.requested_base_quantity, "f"), kind="native_asset_quantity"
+        ),
+        fixed_quote_principal=ExactDecimal.parse(
+            format(order.fixed_quote_principal, "f"), kind="native_asset_quantity"
+        ),
+        paired_rung_id=order.paired_rung_id,
+        paired_price=ExactDecimal.parse(
+            format(order.paired_price, "f"), kind="native_asset_quantity"
+        ),
+        venue_quantity_step=ExactDecimal.parse(
+            format(order.venue_quantity_step, "f"), kind="native_asset_quantity"
+        ),
+        venue_minimum_quantity=ExactDecimal.parse(
+            format(order.venue_minimum_quantity, "f"), kind="native_asset_quantity"
+        ),
+        lot_id=order.lot_id,
+        paired_obligation_id=order.paired_obligation_id,
+    )
+    return replace(state_batch, postings=tuple((*state_batch.postings, *postings)))
 
 
 @dataclass(frozen=True, slots=True)

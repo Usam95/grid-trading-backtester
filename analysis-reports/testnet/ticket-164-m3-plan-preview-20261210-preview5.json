@@ -1,0 +1,33 @@
+{
+  "connector_detail_fields": {
+    "bridge_elapsed_ms": "5000",
+    "bridge_timeout_ms": "5000",
+    "buffered_depth_frame_count": "0",
+    "deferred_stream_frame_count": "0",
+    "depth_stream": "ethusdt@depth@100ms",
+    "frame_residence_ms_max": "none",
+    "frame_residence_ms_min": "none",
+    "frames_buffered_at_snapshot_return": "0",
+    "malformed_depth_frame_count": "0",
+    "max_event_age_ms": "2000",
+    "next_expected_update_id": "2077069",
+    "observed_update_ranges": "[]",
+    "omitted_depth_range_count": "0",
+    "queue_capacity_frames": "256",
+    "reader_frames_observed_at_snapshot_return": "0",
+    "snapshot_attempt": "1",
+    "snapshot_last_update_id": "2077068",
+    "snapshot_request_ms": "514",
+    "valid_depth_range_count": "0"
+  },
+  "database": ".studio\\testnet\\m3-eth-15-50-20261210-preview5.sqlite3",
+  "environment": "testnet",
+  "event_identity": null,
+  "failed_condition": "DEPTH_BRIDGE_TIMEOUT",
+  "order_actions": "none",
+  "outcome": "PREVIEW BLOCKED",
+  "reader_received_frames_during_snapshot": false,
+  "schema_version": "ticket-164-m3-startup-incident/v1",
+  "startup_phase": "first_run_market_readiness",
+  "symbol": "ETHUSDT"
+}

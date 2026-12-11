@@ -1,0 +1,34 @@
+{
+  "schema_version": "ticket-164-m3-plan-preview-attempt/v1",
+  "ticket": "164",
+  "attempt_date": "2026-12-10",
+  "outcome": "PREVIEW BLOCKED",
+  "source": {
+    "branch": "codex/ticket-164-binance-spot-testnet",
+    "revision": "7f87c1d (bounded depth-bridge diagnostics); the incident-detail surfacing change in the next commit was made after this run"
+  },
+  "configuration": {
+    "environment": "testnet",
+    "mode": "strategy",
+    "symbol": "ETHUSDT",
+    "grid_quote_principal_usdt": "15",
+    "explicit_quote_allocation_usdt": "50",
+    "database": ".studio/testnet/m3-eth-15-50-20261210-preview4.sqlite3 (not created)",
+    "config_command_verified_before_network": true,
+    "credential_values_included": false
+  },
+  "failed_predicate": {
+    "stage": "start_new_testnet_application -> first_run_market_readiness",
+    "incident": "DEPTH_BRIDGE_TIMEOUT",
+    "note": "The application rendered only the incident kind; the connector's bounded detail (snapshot_last_update_id, next_expected_update_id, buffered frame count, observed update ranges) was not forwarded for this kind, so the sequence evidence of this run was not captured. The application now forwards it."
+  },
+  "boundary": {
+    "preview_digest": null,
+    "start_confirmed": false,
+    "order_submission_called": false,
+    "cancellation_called": false,
+    "amendment_called": false,
+    "retried": false
+  },
+  "console_artifact": ".studio/testnet/m3-eth-15-50-20261210-preview4.out.txt (untracked, preserved)"
+}

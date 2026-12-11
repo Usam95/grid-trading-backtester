@@ -1,0 +1,475 @@
+{
+ "inputs": {
+  "endpoint": "https://testnet.binance.vision",
+  "server_time_ms": 1796890934920,
+  "first_candle_closed_at": "2026-12-10T06:22:59.999000+00:00",
+  "last_candle_closed_at": "2026-12-10T08:21:59.999000+00:00",
+  "candle_count": 120,
+  "venue_rules_observed_at": "2026-12-10T08:22:15.446106+00:00",
+  "decision_time": "2026-12-10T08:22:15.446106+00:00",
+  "reference_price": "1477.23000000"
+ },
+ "epoch_created": true,
+ "ladder_placement_allowed": true,
+ "diagnostic": {
+  "schema_version": "initial-epoch-economic-diagnostic/v1",
+  "symbol": "ETHUSDT",
+  "observation_id": "sha256:b6bf98192c942f1a047c48251eff88fabb962be19f8aa2c6636400ab68d13809",
+  "market_source_system": "binance-testnet-public",
+  "market_source_stream": "kline_1m:offline-economics-research",
+  "reference_price": {
+   "source": "1477.23000000",
+   "kind": "price",
+   "decimal": "1477.23000000"
+  },
+  "observation_time": {
+   "value": "2026-12-10 08:21:59.999000+00:00"
+  },
+  "decision_time": {
+   "value": "2026-12-10 08:22:15.446106+00:00"
+  },
+  "activation_price": {
+   "source": "1477.23000000",
+   "kind": "price",
+   "decimal": "1477.23000000"
+  },
+  "grid_lower": {
+   "source": "1440.29925000000",
+   "kind": "price",
+   "decimal": "1440.29925000000"
+  },
+  "grid_upper": {
+   "source": "1514.16075000000",
+   "kind": "price",
+   "decimal": "1514.16075000000"
+  },
+  "grid_width": {
+   "source": "0.025",
+   "kind": "ratio",
+   "decimal": "0.025"
+  },
+  "spacing": "GEOMETRIC",
+  "rung_count": 3,
+  "rung_evaluations": [
+   {
+    "rung": {
+     "index": 0,
+     "price": {
+      "source": "1440.29000000",
+      "kind": "price",
+      "decimal": "1440.29000000"
+     },
+     "role": "BUY",
+     "buy_price": {
+      "source": "1440.29000000",
+      "kind": "price",
+      "decimal": "1440.29000000"
+     },
+     "sell_price": {
+      "source": "1440.30000000",
+      "kind": "price",
+      "decimal": "1440.30000000"
+     }
+    },
+    "intended_price": {
+     "source": "1440.29925000000",
+     "kind": "price",
+     "decimal": "1440.29925000000"
+    },
+    "principal_per_rung": {
+     "source": "15",
+     "kind": "quote_quantity",
+     "decimal": "15"
+    },
+    "quantity_before_rounding": {
+     "source": "0.01041456928812947392539002562",
+     "kind": "base_quantity",
+     "decimal": "0.01041456928812947392539002562"
+    },
+    "quantized_quantity": {
+     "source": "0.01040000",
+     "kind": "base_quantity",
+     "decimal": "0.01040000"
+    },
+    "quantity_rounding_residual": {
+     "source": "0.00001456928812947392539002562",
+     "kind": "base_quantity",
+     "decimal": "0.00001456928812947392539002562"
+    },
+    "notional": {
+     "source": "14.9790160000000000",
+     "kind": "quote_quantity",
+     "decimal": "14.9790160000000000"
+    },
+    "evaluation_status": "PASSED",
+    "rejection_reason": null
+   },
+   {
+    "rung": {
+     "index": 1,
+     "price": {
+      "source": "1476.76000000",
+      "kind": "price",
+      "decimal": "1476.76000000"
+     },
+     "role": "BUY",
+     "buy_price": {
+      "source": "1476.76000000",
+      "kind": "price",
+      "decimal": "1476.76000000"
+     },
+     "sell_price": {
+      "source": "1476.77000000",
+      "kind": "price",
+      "decimal": "1476.77000000"
+     }
+    },
+    "intended_price": {
+     "source": "1476.7682934720793564522789633091080119543239207779",
+     "kind": "price",
+     "decimal": "1476.7682934720793564522789633091080119543239207779"
+    },
+    "principal_per_rung": {
+     "source": "15",
+     "kind": "quote_quantity",
+     "decimal": "15"
+    },
+    "quantity_before_rounding": {
+     "source": "0.01015737154310788482894986321",
+     "kind": "base_quantity",
+     "decimal": "0.01015737154310788482894986321"
+    },
+    "quantized_quantity": {
+     "source": "0.01010000",
+     "kind": "base_quantity",
+     "decimal": "0.01010000"
+    },
+    "quantity_rounding_residual": {
+     "source": "0.00005737154310788482894986321",
+     "kind": "base_quantity",
+     "decimal": "0.00005737154310788482894986321"
+    },
+    "notional": {
+     "source": "14.9152760000000000",
+     "kind": "quote_quantity",
+     "decimal": "14.9152760000000000"
+    },
+    "evaluation_status": "PASSED",
+    "rejection_reason": null
+   },
+   {
+    "rung": {
+     "index": 2,
+     "price": {
+      "source": "1514.17000000",
+      "kind": "price",
+      "decimal": "1514.17000000"
+     },
+     "role": "SELL",
+     "buy_price": {
+      "source": "1514.16000000",
+      "kind": "price",
+      "decimal": "1514.16000000"
+     },
+     "sell_price": {
+      "source": "1514.17000000",
+      "kind": "price",
+      "decimal": "1514.17000000"
+     }
+    },
+    "intended_price": {
+     "source": "1514.16075000000",
+     "kind": "price",
+     "decimal": "1514.16075000000"
+    },
+    "principal_per_rung": {
+     "source": "15",
+     "kind": "quote_quantity",
+     "decimal": "15"
+    },
+    "quantity_before_rounding": {
+     "source": "0.009906417377176935218634631514",
+     "kind": "base_quantity",
+     "decimal": "0.009906417377176935218634631514"
+    },
+    "quantized_quantity": {
+     "source": "0.00990000",
+     "kind": "base_quantity",
+     "decimal": "0.00990000"
+    },
+    "quantity_rounding_residual": {
+     "source": "0.000006417377176935218634631514",
+     "kind": "base_quantity",
+     "decimal": "0.000006417377176935218634631514"
+    },
+    "notional": {
+     "source": "14.9902830000000000",
+     "kind": "quote_quantity",
+     "decimal": "14.9902830000000000"
+    },
+    "evaluation_status": "PASSED",
+    "rejection_reason": null
+   }
+  ],
+  "evaluation_reasons": [],
+  "initial_order_roles": [
+   "BUY"
+  ],
+  "initial_order_count": 2,
+  "initial_buy_order_count": 2,
+  "planned_buy_rung_count": 2,
+  "planned_sell_rung_count": 1,
+  "principal_per_rung": {
+   "source": "15",
+   "kind": "quote_quantity",
+   "decimal": "15"
+  },
+  "initial_buy_principal": {
+   "source": "30",
+   "kind": "quote_quantity",
+   "decimal": "30"
+  },
+  "buy_principal_commitment": {
+   "source": "30",
+   "kind": "quote_quantity",
+   "decimal": "30"
+  },
+  "bootstrap_quote_commitment": {
+   "source": "14.7723000000000000",
+   "kind": "quote_quantity",
+   "decimal": "14.7723000000000000"
+  },
+  "existing_quote_commitment": {
+   "source": "0",
+   "kind": "quote_quantity",
+   "decimal": "0"
+  },
+  "total_quote_reservation": {
+   "source": "49.7723000000000000",
+   "kind": "quote_quantity",
+   "decimal": "49.7723000000000000"
+  },
+  "fee_reserve": {
+   "source": "5",
+   "kind": "quote_quantity",
+   "decimal": "5"
+  },
+  "quote_envelope": {
+   "source": "50",
+   "kind": "quote_quantity",
+   "decimal": "50"
+  },
+  "quote_reservation_complete": true,
+  "quote_envelope_passes": true,
+  "venue_rules_id": "sha256:e42ef3f84482d42a133aa759afbeb81213b4277f56ffbc34735775155de9b49d",
+  "venue_environment": "testnet",
+  "venue_source_system": "binance-testnet-rest",
+  "venue_source_stream": "exchangeInfo",
+  "venue_rules_observed_at": {
+   "value": "2026-12-10 08:22:15.446106+00:00"
+  },
+  "tick_size": {
+   "source": "0.01000000",
+   "kind": "price_increment",
+   "decimal": "0.01000000"
+  },
+  "step_size": {
+   "source": "0.00010000",
+   "kind": "quantity_increment",
+   "decimal": "0.00010000"
+  },
+  "minimum_price": {
+   "source": "0.01000000",
+   "kind": "price",
+   "decimal": "0.01000000"
+  },
+  "maximum_price": {
+   "source": "1000000.00000000",
+   "kind": "price",
+   "decimal": "1000000.00000000"
+  },
+  "minimum_quantity": {
+   "source": "0.00010000",
+   "kind": "base_quantity",
+   "decimal": "0.00010000"
+  },
+  "maximum_quantity": {
+   "source": "9000.00000000",
+   "kind": "base_quantity",
+   "decimal": "9000.00000000"
+  },
+  "minimum_notional": {
+   "source": "5.00000000",
+   "kind": "quote_quantity",
+   "decimal": "5.00000000"
+  },
+  "maximum_notional": {
+   "source": "9000000.00000000",
+   "kind": "quote_quantity",
+   "decimal": "9000000.00000000"
+  },
+  "maker_fee_rate": {
+   "source": "0.001",
+   "kind": "fee_rate",
+   "decimal": "0.001"
+  },
+  "taker_fee_rate": {
+   "source": "0.001",
+   "kind": "fee_rate",
+   "decimal": "0.001"
+  },
+  "fee_asset_treatment": "Rate-only contract; the canonical cycle adds the maker rate to gross BUY quote cost, reduces acquired base before SELL lot-step flooring, and deducts the maker rate from gross SELL quote proceeds. No actual fee asset is observed or inferred.",
+  "cycles": [
+   {
+    "buy_rung_index": 1,
+    "sell_rung_index": 2,
+    "intended_buy_price": {
+     "source": "1476.7682934720793564522789633091080119543239207779",
+     "kind": "price",
+     "decimal": "1476.7682934720793564522789633091080119543239207779"
+    },
+    "quantized_buy_price": {
+     "source": "1476.76000000",
+     "kind": "price",
+     "decimal": "1476.76000000"
+    },
+    "intended_sell_price": {
+     "source": "1514.16075000000",
+     "kind": "price",
+     "decimal": "1514.16075000000"
+    },
+    "quantized_sell_price": {
+     "source": "1514.17000000",
+     "kind": "price",
+     "decimal": "1514.17000000"
+    },
+    "buy_quantity_before_rounding": {
+     "source": "0.01015737154310788482894986321",
+     "kind": "base_quantity",
+     "decimal": "0.01015737154310788482894986321"
+    },
+    "buy_quantity": {
+     "source": "0.01010000",
+     "kind": "base_quantity",
+     "decimal": "0.01010000"
+    },
+    "buy_quantity_rounding_residual": {
+     "source": "0.00005737154310788482894986321",
+     "kind": "base_quantity",
+     "decimal": "0.00005737154310788482894986321"
+    },
+    "sell_quantity_before_rounding": {
+     "source": "0.01008990000",
+     "kind": "base_quantity",
+     "decimal": "0.01008990000"
+    },
+    "net_sell_quantity": {
+     "source": "0.01000000",
+     "kind": "base_quantity",
+     "decimal": "0.01000000"
+    },
+    "sell_quantity_rounding_residual": {
+     "source": "0.00008990000",
+     "kind": "base_quantity",
+     "decimal": "0.00008990000"
+    },
+    "minimum_quantity": {
+     "source": "0.00010000",
+     "kind": "base_quantity",
+     "decimal": "0.00010000"
+    },
+    "minimum_quantity_met": true,
+    "gross_buy_cost": {
+     "source": "14.9152760000000000",
+     "kind": "quote_quantity",
+     "decimal": "14.9152760000000000"
+    },
+    "assumed_buy_fee_quote": {
+     "source": "0.0149152760000000000",
+     "kind": "quote_quantity",
+     "decimal": "0.0149152760000000000"
+    },
+    "buy_cost_after_assumed_fee": {
+     "source": "14.9301912760000000000",
+     "kind": "quote_quantity",
+     "decimal": "14.9301912760000000000"
+    },
+    "gross_sell_proceeds": {
+     "source": "15.1417000000000000",
+     "kind": "quote_quantity",
+     "decimal": "15.1417000000000000"
+    },
+    "assumed_sell_fee_quote": {
+     "source": "0.0151417000000000000",
+     "kind": "quote_quantity",
+     "decimal": "0.0151417000000000000"
+    },
+    "sell_proceeds_after_assumed_fee": {
+     "source": "15.1265583000000000000",
+     "kind": "quote_quantity",
+     "decimal": "15.1265583000000000000"
+    },
+    "buy_notional": {
+     "source": "14.9152760000000000",
+     "kind": "quote_quantity",
+     "decimal": "14.9152760000000000"
+    },
+    "paired_sell_notional": {
+     "source": "15.1417000000000000",
+     "kind": "quote_quantity",
+     "decimal": "15.1417000000000000"
+    },
+    "buy_minimum_notional_met": true,
+    "paired_sell_minimum_notional_met": true,
+    "maker_fee_rate": {
+     "source": "0.001",
+     "kind": "fee_rate",
+     "decimal": "0.001"
+    },
+    "tick_size": {
+     "source": "0.01000000",
+     "kind": "price_increment",
+     "decimal": "0.01000000"
+    },
+    "step_size": {
+     "source": "0.00010000",
+     "kind": "quantity_increment",
+     "decimal": "0.00010000"
+    },
+    "minimum_notional": {
+     "source": "5.00000000",
+     "kind": "quote_quantity",
+     "decimal": "5.00000000"
+    },
+    "execution_rounding_allowance": {
+     "source": "0.0002000000000000",
+     "kind": "quote_quantity",
+     "decimal": "0.0002000000000000"
+    },
+    "required_safety_margin": {
+     "source": "0.0001000000000000",
+     "kind": "quote_quantity",
+     "decimal": "0.0001000000000000"
+    },
+    "net_cycle_margin": {
+     "source": "0.1960670240000000000",
+     "kind": "quote_quantity",
+     "decimal": "0.1960670240000000000"
+    },
+    "required_minimum_margin": {
+     "source": "0",
+     "kind": "quote_quantity",
+     "decimal": "0"
+    },
+    "required_inequality": "net_cycle_margin > 0",
+    "shortfall": {
+     "source": "0",
+     "kind": "quote_quantity",
+     "decimal": "0"
+    },
+    "economic_status": "PASS"
+   }
+  ],
+  "economic_status": "PASS"
+ }
+}

@@ -1,0 +1,25 @@
+﻿python.exe : Traceback (most recent call last):
+In C:\Users\W4TV5V8\.copilot\session-state\92ede8d8-5f3a-4e7a-b919-e112e3563396\files\run_chain8.ps1:27 Zeichen:1
++ & $py -m gridlab.runtime.testnet_application plan-preview --evidence- ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Traceback (most recent call last)::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester\gridlab\src\gr
+idlab\runtime\testnet_application.py", line 6056, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester\gridlab\src\gr
+idlab\runtime\testnet_application.py", line 5621, in main
+    opened = (fresh_run_factory or start_new_testnet_application)(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester\gridlab\src\gr
+idlab\runtime\testnet_application.py", line 4942, in start_new_testnet_application
+    built = build_testnet_runtime_seed(
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-164-binance-spot-testnet\backtester\gridlab\src\gr
+idlab\runtime\testnet_application.py", line 1294, in build_testnet_runtime_seed
+    raise ValueError("current Testnet safety evaluation is incomplete or does not permit placement")
+ValueError: current Testnet safety evaluation is incomplete or does not permit placement

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any
 
 from gridlab.canonical.events import DomainTime, EventSource
 from gridlab.canonical.plan import VenueRuleEvidence
 from gridlab.canonical.values import ExactDecimal
+
+if TYPE_CHECKING:
+    from gridlab.runtime.testnet_private_api import BinanceSpotTestnetRestApi, TestnetRestEvidence
 
 
 class TestnetDiscoveryError(ValueError):
@@ -35,13 +40,73 @@ def server_time_ms(payload: Mapping[str, Any]) -> int:
     return server_time
 
 
+@dataclass(frozen=True, slots=True)
+class TestnetVenueDiscoveryEvidence:
+    """Normalized venue rules together with their exact public REST evidence."""
+
+    server_time_ms: int
+    server_time_response: TestnetRestEvidence
+    exchange_info_response: TestnetRestEvidence
+    symbols: tuple[str, ...]
+    symbol: str
+    venue_rules: VenueRuleEvidence
+
+
+def discover_testnet_venue_rules(
+    api: BinanceSpotTestnetRestApi,
+    *,
+    symbol: str,
+    source: EventSource,
+) -> TestnetVenueDiscoveryEvidence:
+    """Fetch Testnet public time and symbol rules through bounded safe GETs.
+
+    The REST evidence objects retain both parsed bodies and exact raw response
+    bytes. Rule observation time is the local receipt time of ``exchangeInfo``;
+    the separate server-time fact is retained for clock/provenance checks.
+    """
+
+    if not isinstance(symbol, str) or not symbol:
+        raise TestnetDiscoveryError("Testnet rule discovery requires a symbol")
+    server_response = api.server_time()
+    timestamp_ms = server_time_ms(
+        _require_mapping(server_response.body, "server-time response")
+    )
+    try:
+        # Validate that the exchange's millisecond timestamp is representable.
+        datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise TestnetDiscoveryError("serverTime is outside the supported time range") from exc
+
+    exchange_response = api.exchange_info(symbol=symbol)
+    exchange_payload = _require_mapping(exchange_response.body, "exchangeInfo response")
+    symbols = discover_symbols(exchange_payload)
+    venue_rules = venue_rules_from_exchange_info(
+        exchange_payload,
+        symbol=symbol,
+        source=source,
+        observed_at=exchange_response.received_at,
+        environment="testnet",
+    )
+    return TestnetVenueDiscoveryEvidence(
+        server_time_ms=timestamp_ms,
+        server_time_response=server_response,
+        exchange_info_response=exchange_response,
+        symbols=symbols,
+        symbol=symbol,
+        venue_rules=venue_rules,
+    )
+
+
 def venue_rules_from_exchange_info(
     exchange_info: Mapping[str, Any],
     *,
     symbol: str,
     source: EventSource,
     observed_at: DomainTime,
+    environment: str = "testnet",
 ) -> VenueRuleEvidence:
+    if environment not in {"production", "testnet"}:
+        raise TestnetDiscoveryError("venue-rule environment must be production or testnet")
     symbol_entry = _symbol_entry(exchange_info, symbol)
     filters = _require_sequence(symbol_entry, "filters")
     filter_map = _filters_by_type(filters)
@@ -130,7 +195,7 @@ def venue_rules_from_exchange_info(
             schema_version="venue-rules/v1",
             source=source,
             observed_at=observed_at,
-            environment="testnet",
+            environment=environment,
             tick_size=tick_size,
             step_size=step_size,
             minimum_price=minimum_price,

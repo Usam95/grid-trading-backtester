@@ -46,6 +46,10 @@ from gridlab.runtime import (
     parse_execution_report,
     preview_plan,
 )
+from gridlab.runtime.testnet import (
+    decode_testnet_order_response,
+    testnet_account_marker_from_rest_snapshot,
+)
 
 
 UTC = timezone.utc
@@ -193,6 +197,7 @@ def make_adapter(
     generation: TestnetGeneration,
     authorization: TestnetPlanAuthorization,
     aggressive_allowed: bool = False,
+    clock: object | None = None,
 ) -> BinanceTestnetAdapter:
     return BinanceTestnetAdapter(
         transport=transport,
@@ -203,6 +208,7 @@ def make_adapter(
         authorization=authorization,
         recv_window_ms=5000,
         aggressive_allowed=aggressive_allowed,
+        clock=clock,
     )
 
 
@@ -410,6 +416,309 @@ def test_dispatch_cancel_response_classification() -> None:
             assert observation.venue_order_state is expected_state
             assert observation.venue_order_id is not None
         assert result.reason == expected_reason
+
+
+def test_placement_ack_binds_native_order_id_and_requires_matching_client_id() -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    intent = make_intent()
+    client_order_id = managed_client_order_id(intent)
+    authorization = make_authorization(
+        preview_intent=intent, rules=rules, generation=generation, epoch_id="epoch-1"
+    )
+
+    for body, expected_id in (
+        ({"status": "NEW", "clientOrderId": client_order_id, "orderId": 1995199}, "1995199"),
+        ({"status": "NEW", "clientOrderId": client_order_id, "orderId": "1995199"}, "1995199"),
+    ):
+        adapter = make_adapter(
+            transport=RecordedTestnetTransport(
+                [RecordedExchange("POST", "/api/v3/order", response=make_response(200, body))]
+            ),
+            credential=credential,
+            rules=rules,
+            generation=generation,
+            authorization=authorization,
+        )
+
+        result = adapter.dispatch(intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+        assert result.ingress_item is not None
+        observation = result.ingress_item.command_observation
+        assert observation is not None
+        assert observation.venue_order_id == expected_id
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"status": "NEW", "clientOrderId": "other-client", "orderId": 1995199},
+        {"status": "NEW", "clientOrderId": managed_client_order_id(make_intent()), "orderId": ""},
+        {"status": "NEW", "clientOrderId": managed_client_order_id(make_intent()), "orderId": -1},
+    ],
+)
+def test_placement_ack_with_mismatched_or_invalid_identity_is_ambiguous(body: dict[str, object]) -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    intent = make_intent()
+    authorization = make_authorization(
+        preview_intent=intent, rules=rules, generation=generation, epoch_id="epoch-1"
+    )
+    adapter = make_adapter(
+        transport=RecordedTestnetTransport(
+            [RecordedExchange("POST", "/api/v3/order", response=make_response(200, body))]
+        ),
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+    )
+
+    result = adapter.dispatch(intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+    assert result.transmitted is True
+    assert result.ingress_item is None
+
+
+def test_cancel_ack_uses_native_order_id_and_original_client_id() -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    cancel_intent = make_intent(
+        command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER, price=None, order_style="CANCEL"
+    )
+    target_client_id = managed_client_order_id(cancel_intent)
+    authorization = make_authorization(
+        preview_intent=make_intent(n=2),
+        rules=rules,
+        generation=generation,
+        epoch_id="epoch-1",
+    )
+    body = {
+        "status": "CANCELED",
+        "orderId": 1995199,
+        "origClientOrderId": target_client_id,
+        "clientOrderId": "distinct-cancel-request-id",
+    }
+    adapter = make_adapter(
+        transport=RecordedTestnetTransport(
+            [RecordedExchange("DELETE", "/api/v3/order", response=make_response(200, body))]
+        ),
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+    )
+
+    result = adapter.dispatch(cancel_intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+    assert result.ingress_item is not None
+    observation = result.ingress_item.command_observation
+    assert observation is not None
+    assert observation.venue_order_id == "1995199"
+    assert observation.venue_order_state is VenueOrderState.CANCELLED
+
+
+def test_pending_cancel_with_matching_identity_remains_ambiguous() -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    cancel_intent = make_intent(
+        command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER, price=None, order_style="CANCEL"
+    )
+    authorization = make_authorization(
+        preview_intent=make_intent(n=2),
+        rules=rules,
+        generation=generation,
+        epoch_id="epoch-1",
+    )
+    body = {
+        "status": "PENDING_CANCEL",
+        "orderId": 1995199,
+        "origClientOrderId": managed_client_order_id(cancel_intent),
+        "clientOrderId": "distinct-cancel-request-id",
+    }
+    adapter = make_adapter(
+        transport=RecordedTestnetTransport(
+            [RecordedExchange("DELETE", "/api/v3/order", response=make_response(200, body))]
+        ),
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+    )
+
+    result = adapter.dispatch(cancel_intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+    assert result.transmitted is True
+    assert result.ingress_item is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {
+            "status": "CANCELED",
+            "orderId": 1995199,
+            "origClientOrderId": "wrong-target",
+            "clientOrderId": "distinct-cancel-request-id",
+        },
+        {
+            "status": "CANCELED",
+            "orderId": 1995199,
+            "clientOrderId": "distinct-cancel-request-id",
+        },
+        {
+            "status": "CANCELED",
+            "orderId": "not-numeric",
+            "origClientOrderId": managed_client_order_id(
+                make_intent(
+                    command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER,
+                    price=None,
+                    order_style="CANCEL",
+                )
+            ),
+            "clientOrderId": "distinct-cancel-request-id",
+        },
+    ],
+)
+def test_cancel_ack_with_mismatched_or_missing_native_identity_is_ambiguous(body: dict[str, object]) -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    cancel_intent = make_intent(
+        command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER, price=None, order_style="CANCEL"
+    )
+    authorization = make_authorization(
+        preview_intent=make_intent(n=2),
+        rules=rules,
+        generation=generation,
+        epoch_id="epoch-1",
+    )
+    adapter = make_adapter(
+        transport=RecordedTestnetTransport(
+            [RecordedExchange("DELETE", "/api/v3/order", response=make_response(200, body))]
+        ),
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+    )
+
+    result = adapter.dispatch(cancel_intent, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+    assert result.transmitted is True
+    assert result.ingress_item is None
+
+
+def test_unhealthy_clock_blocks_placement_but_allows_signed_cancel() -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    placement = make_intent(n=41)
+    authorization = make_authorization(
+        preview_intent=placement,
+        rules=rules,
+        generation=generation,
+        epoch_id="epoch-1",
+    )
+
+    class UnhealthyClock:
+        def __init__(self) -> None:
+            self.guard_calls = 0
+            self.now_calls = 0
+
+        def now(self) -> DomainTime:
+            self.now_calls += 1
+            return DISPATCHED_AT
+
+        def require_placement_ready(self) -> None:
+            self.guard_calls += 1
+            raise RuntimeError("calibration is stale")
+
+    clock = UnhealthyClock()
+    placement_transport = RecordedTestnetTransport([])
+    placement_adapter = make_adapter(
+        transport=placement_transport,
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+        clock=clock,
+    )
+    with pytest.raises(TestnetAdmissionError, match="fresh validated clock evidence"):
+        placement_adapter.dispatch(placement, attempt_number=1, dispatched_at=DISPATCHED_AT)
+    assert placement_transport.calls == []
+
+    cancel = make_intent(
+        n=41,
+        command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER,
+        price=None,
+        order_style="CANCEL",
+    )
+    client_order_id = managed_client_order_id(cancel)
+    cancel_transport = RecordedTestnetTransport(
+        [
+            RecordedExchange(
+                "DELETE",
+                "/api/v3/order",
+                response=make_response(
+                    200,
+                    {"status": "CANCELED", "origClientOrderId": client_order_id, "orderId": 5},
+                ),
+            )
+        ]
+    )
+    cancel_adapter = make_adapter(
+        transport=cancel_transport,
+        credential=credential,
+        rules=rules,
+        generation=generation,
+        authorization=authorization,
+        clock=clock,
+    )
+
+    result = cancel_adapter.dispatch(cancel, attempt_number=1, dispatched_at=DISPATCHED_AT)
+
+    assert result.reason == "venue_cancelled"
+    assert result.ingress_item is not None
+    assert cancel_transport.calls[0][0:2] == ("DELETE", "/api/v3/order")
+    assert clock.guard_calls == 1
+    assert clock.now_calls == 1
+
+
+def test_timestamp_rejection_blocks_the_next_order_before_transport() -> None:
+    credential, _, generation = establish_generation()
+    rules = make_rules()
+    placement = make_intent(n=41)
+    authorization = make_authorization(
+        preview_intent=placement, rules=rules, generation=generation, epoch_id="epoch-1",
+    )
+
+    class Clock:
+        rejected = False
+
+        def now(self) -> DomainTime:
+            return DISPATCHED_AT
+
+        def require_placement_ready(self) -> None:
+            if self.rejected:
+                raise RuntimeError("fresh venue validation required")
+
+        def record_timestamp_rejection(self) -> None:
+            self.rejected = True
+
+    transport = RecordedTestnetTransport([
+        RecordedExchange(
+            "POST", "/api/v3/order",
+            response=make_response(400, {"code": -1021, "msg": "clock rejected"}),
+        )
+    ])
+    adapter = make_adapter(
+        transport=transport, credential=credential, rules=rules, generation=generation,
+        authorization=authorization, clock=Clock(),
+    )
+    result = adapter.dispatch(placement, attempt_number=1, dispatched_at=DISPATCHED_AT)
+    assert result.reason == "clock_rejected"
+    with pytest.raises(TestnetAdmissionError, match="fresh validated clock evidence"):
+        adapter.dispatch(placement, attempt_number=2, dispatched_at=DISPATCHED_AT)
+    assert len(transport.calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -640,20 +949,173 @@ def test_generation_ledger_detects_reset_from_lower_update_time() -> None:
     assert ledger.archived[0].closure_reason == "testnet_account_reset_detected"
 
 
-def test_generation_ledger_detects_reset_when_orders_disappear_and_balances_change() -> None:
+def test_generation_ledger_waits_for_terminal_status_before_advancing_marker() -> None:
     _, ledger, generation = establish_generation()
-    origin_marker = make_marker(known_order_ids=("order-1",), balances_digest="d0")
+    origin_marker = make_marker(known_order_ids=("1",), balances_digest="d0")
     ledger = TestnetGenerationLedger(make_credential())
     generation = ledger.establish(origin_marker, at=PREVIEWED_AT)
+    next_marker = make_marker(
+        update_time_ms=1001,
+        known_order_ids=(),
+        balances_digest="d1",
+    )
 
-    successor = ledger.observe(
-        make_marker(update_time_ms=1001, known_order_ids=(), balances_digest="d1"),
+    unexplained = ledger.observe_with_result(
+        next_marker,
         at=t(12, 1),
     )
 
-    assert successor.reset_detected is True
-    assert successor.predecessor_generation_id == generation.generation_id
-    assert ledger.archived[0].closure_reason == "testnet_account_reset_detected"
+    assert unexplained.generation is generation
+    assert unexplained.reset_detected is False
+    assert unexplained.reconciliation_required is True
+    assert ledger.latest_marker is origin_marker
+
+    terminal_order = decode_testnet_order_response(
+        {
+            "symbol": "BTCUSDT",
+            "orderId": 1,
+            "clientOrderId": "managed-order-1",
+            "status": "FILLED",
+            "origQty": "0.001",
+            "executedQty": "0.001",
+            "cummulativeQuoteQty": "10.00",
+            "updateTime": 1001,
+        },
+        account_scope_id="scope-1",
+        generation_id=generation.generation_id,
+        received_at=t(12, 1),
+    )
+    terminal_observation = ledger.observe_with_result(
+        next_marker,
+        at=t(12, 1),
+        reconciled_terminal_order_ids=(terminal_order.venue_order_id,),
+    )
+
+    assert terminal_order.order_status == "FILLED"
+    assert terminal_observation.reset_detected is False
+    assert terminal_observation.reconciliation_required is False
+    assert ledger.current is generation
+    assert ledger.latest_marker is next_marker
+    assert ledger.archived == ()
+
+
+def test_generation_ledger_restores_latest_clean_marker_and_detects_rollback_from_it() -> None:
+    credential, ledger, generation = establish_generation()
+    origin_marker = ledger.origin_marker
+    latest_marker = make_marker(
+        update_time_ms=1500,
+        known_order_ids=("managed-order-2",),
+        balances_digest="latest-clean-balances",
+    )
+    clean = ledger.observe_with_result(latest_marker, at=t(12, 1))
+    assert clean.reset_detected is False
+    assert ledger.latest_marker is latest_marker
+
+    restored = TestnetGenerationLedger.restore(
+        credential,
+        generation=generation,
+        origin_marker=origin_marker,
+        latest_marker=latest_marker,
+    )
+    assert restored.current is generation
+    assert restored.origin_marker is origin_marker
+    assert restored.latest_marker is latest_marker
+
+    # This update time is newer than the seed but older than the latest clean
+    # marker, so comparing only against the seed would miss the rollback.
+    reset_marker = make_marker(
+        update_time_ms=1200,
+        known_order_ids=(),
+        balances_digest="reset-balances",
+    )
+    reset = restored.observe_with_result(reset_marker, at=t(12, 2))
+
+    assert reset.reset_detected is True
+    assert reset.reset_reason == "account_update_time_regressed_from_latest_clean_marker"
+    assert reset.reconciliation_required is False
+    assert reset.generation.predecessor_generation_id == generation.generation_id
+    assert restored.archived[0].origin_marker_id == generation.origin_marker_id
+    assert restored.archived[0].closure_reason == "testnet_account_reset_detected"
+    assert restored.origin_marker is reset_marker
+    assert restored.latest_marker is reset_marker
+
+    restored_after_reset = TestnetGenerationLedger.restore(
+        credential,
+        generation=restored.current,
+        origin_marker=restored.origin_marker,
+        latest_marker=restored.latest_marker,
+        archived=restored.archived,
+    )
+    assert restored_after_reset.current.generation_id == restored.current.generation_id
+    assert restored_after_reset.current.origin_marker_id == reset_marker.marker_id
+    assert restored_after_reset.archived == restored.archived
+
+
+def test_generation_restore_fails_closed_for_key_or_key_version_mismatch() -> None:
+    credential, ledger, generation = establish_generation()
+    persisted = {
+        "generation": generation,
+        "origin_marker": ledger.origin_marker,
+        "latest_marker": ledger.latest_marker,
+    }
+
+    with pytest.raises(TestnetLiveCredentialDenied):
+        TestnetGenerationLedger.restore(
+            make_credential(api_key="different-key"), **persisted
+        )
+    with pytest.raises(TestnetLiveCredentialDenied):
+        TestnetGenerationLedger.restore(
+            make_credential(key_vault_version="v2"), **persisted
+        )
+
+
+def test_rest_snapshot_marker_uses_full_balances_and_open_order_facts() -> None:
+    account_payload = {
+        "accountType": "SPOT",
+        "updateTime": 1000,
+        "balances": [
+            {"asset": "BTC", "free": "0.10", "locked": "0.20"},
+            {"asset": "USDT", "free": "50.00", "locked": "0.00"},
+        ],
+    }
+    order_update = decode_testnet_order_response(
+        {
+            "symbol": "BTCUSDT",
+            "orderId": 123,
+            "clientOrderId": "managed-order-1",
+            "status": "NEW",
+            "origQty": "0.001",
+            "executedQty": "0.000",
+            "cummulativeQuoteQty": "0.000",
+            "updateTime": 1000,
+        },
+        account_scope_id="scope-1",
+        generation_id="sha256:" + "a" * 64,
+        received_at=PREVIEWED_AT,
+    )
+
+    marker = testnet_account_marker_from_rest_snapshot(account_payload, (order_update,))
+    reordered = testnet_account_marker_from_rest_snapshot(
+        {**account_payload, "balances": list(reversed(account_payload["balances"]))},
+        (order_update,),
+    )
+    changed = testnet_account_marker_from_rest_snapshot(
+        {
+            **account_payload,
+            "balances": [
+                {"asset": "BTC", "free": "0.10", "locked": "0.20"},
+                {"asset": "USDT", "free": "49.00", "locked": "0.00"},
+            ],
+        },
+        (),
+    )
+
+    assert marker.account_type == "SPOT"
+    assert marker.update_time_ms == 1000
+    assert marker.known_order_ids == ("123",)
+    assert marker.balances_digest.startswith("sha256:")
+    assert marker.marker_id == reordered.marker_id
+    assert marker.balances_digest != changed.balances_digest
 
 
 def test_generation_ledger_assert_single_generation_gate() -> None:

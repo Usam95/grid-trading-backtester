@@ -20,9 +20,18 @@ from gridlab.accounting.allocation import (
     ManagedOrderState,
 )
 from gridlab.canonical._identity import content_identity
-from gridlab.canonical.epoch_transition import EpochTransitionEvaluation, TransitionPhase
+from gridlab.canonical.epoch_transition import (
+    EpochTransitionEvaluation,
+    PaperEpochTransitionEvaluationV2,
+    TransitionPhase,
+)
 from gridlab.canonical.plan import GridPlanEpoch
-from gridlab.canonical.safety import AllowedCommandClass, SafetyEvaluation
+from gridlab.canonical.safety import (
+    AllowedCommandClass,
+    EngineeringPaperSafetyEvaluationV1,
+    EvidenceCondition,
+    SafetyEvaluation,
+)
 from gridlab.canonical.values import ExactDecimal
 from gridlab.core.enums import Side
 from gridlab.execution.exchange_rules import ExchangeQuantizer
@@ -65,11 +74,17 @@ class OrderDecisionInput:
     cause: DecisionCause
     fee_policy_id: str
     initial_roles: tuple[str, ...]
-    transition_evaluation: EpochTransitionEvaluation | None = None
-    safety_evaluation: SafetyEvaluation | None = None
+    transition_evaluation: EpochTransitionEvaluation | PaperEpochTransitionEvaluationV2 | None = (
+        None
+    )
+    safety_evaluation: SafetyEvaluation | EngineeringPaperSafetyEvaluationV1 | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version not in {"order-decision-input/v1", "order-decision-input/v2"}:
+        if self.schema_version not in {
+            "order-decision-input/v1",
+            "order-decision-input/v2",
+            "order-decision-input/v3",
+        }:
             raise ValueError("unsupported order decision input schema")
         if (
             self.schema_version == "order-decision-input/v1"
@@ -78,6 +93,31 @@ class OrderDecisionInput:
             raise ValueError("v1 order decision inputs cannot carry transition evidence")
         if self.schema_version == "order-decision-input/v1" and self.safety_evaluation is not None:
             raise ValueError("v1 order decision inputs cannot carry safety evaluation")
+        if self.schema_version == "order-decision-input/v3":
+            if type(self.safety_evaluation) is not EngineeringPaperSafetyEvaluationV1:
+                raise TypeError(
+                    "v3 Paper order decisions require EngineeringPaperSafetyEvaluationV1"
+                )
+            if self.transition_evaluation is not None:
+                if type(self.transition_evaluation) is not PaperEpochTransitionEvaluationV2:
+                    raise TypeError("v3 Paper decisions require Paper-bound transition evidence")
+                if (
+                    self.transition_evaluation.paper_safety_fingerprint
+                    != self.safety_evaluation.fingerprint
+                    or self.transition_evaluation.paper_input_fingerprint
+                    != self.safety_evaluation.paper_input_fingerprint
+                ):
+                    raise ValueError("Paper transition evidence does not bind the decision safety")
+        elif (
+            self.safety_evaluation is not None
+            and type(self.safety_evaluation) is not SafetyEvaluation
+        ):
+            raise TypeError("formal order decisions require a formal SafetyEvaluation")
+        elif (
+            self.transition_evaluation is not None
+            and type(self.transition_evaluation) is not EpochTransitionEvaluation
+        ):
+            raise TypeError("formal order decisions require a formal EpochTransitionEvaluation")
         if not self.run_id or not self.allocation_id or not self.fee_policy_id:
             raise ValueError("run, allocation, and fee-policy identities are required")
         object.__setattr__(self, "initial_roles", tuple(self.initial_roles))
@@ -110,7 +150,9 @@ class OrderDecisionInput:
                     "initial_roles": self.initial_roles,
                 },
             )
-        return content_identity("order-decision-input/v2", self)
+        if self.schema_version == "order-decision-input/v2":
+            return content_identity("order-decision-input/v2", self)
+        return content_identity("order-decision-input/v3", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,10 +322,24 @@ class OrderDecision:
     input_fingerprint: str
     intents: tuple[ExactOrderIntent, ...]
     refusal_reason: str | None = None
+    evidence_authority: str | None = None
+    profile_kind: str | None = None
+    input_schema_version: str | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version != "order-decision/v1":
+        if self.schema_version not in {"order-decision/v1", "order-decision/v2"}:
             raise ValueError("unsupported order decision schema")
+        if self.schema_version == "order-decision/v1" and any(
+            value is not None
+            for value in (self.evidence_authority, self.profile_kind, self.input_schema_version)
+        ):
+            raise ValueError("formal order decisions cannot carry Paper authority metadata")
+        if self.schema_version == "order-decision/v2" and (
+            self.evidence_authority != "NON_QUALIFYING"
+            or self.profile_kind != "ENGINEERING_PAPER"
+            or self.input_schema_version != "order-decision-input/v3"
+        ):
+            raise ValueError("Paper order decisions require fixed non-qualifying provenance")
         object.__setattr__(self, "intents", tuple(self.intents))
         if self.refusal_reason is not None and not self.refusal_reason:
             raise ValueError("order decision refusal reason cannot be empty")
@@ -291,26 +347,40 @@ class OrderDecision:
             raise ValueError("refused order decisions cannot expose executable intents")
 
     def to_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "schema_version": self.schema_version,
             "decision_id": self.decision_id,
             "input_fingerprint": self.input_fingerprint,
             "intents": [intent.to_payload() for intent in self.intents],
             "refusal_reason": self.refusal_reason,
         }
+        if self.schema_version == "order-decision/v2":
+            payload.update(
+                evidence_authority=self.evidence_authority,
+                profile_kind=self.profile_kind,
+                input_schema_version=self.input_schema_version,
+            )
+        return payload
 
     @classmethod
     def from_payload(cls, payload: dict[str, object]) -> OrderDecision:
-        if set(payload) != {
+        common_fields = {
             "schema_version",
             "decision_id",
             "input_fingerprint",
             "intents",
             "refusal_reason",
-        }:
-            raise ValueError("order decision payload has missing or unknown fields")
-        if payload["schema_version"] != "order-decision/v1":
+        }
+        schema = payload.get("schema_version")
+        if schema not in {"order-decision/v1", "order-decision/v2"}:
             raise ValueError("unsupported order decision payload schema")
+        expected_fields = (
+            common_fields
+            if schema == "order-decision/v1"
+            else common_fields | {"evidence_authority", "profile_kind", "input_schema_version"}
+        )
+        if set(payload) != expected_fields:
+            raise ValueError("order decision payload has missing or unknown fields")
         intents_payload = payload["intents"]
         if not isinstance(intents_payload, list):
             raise ValueError("order decision intents must be a list")
@@ -321,27 +391,68 @@ class OrderDecision:
             input_fingerprint=raw["input_fingerprint"],
             intents=tuple(ExactOrderIntent.from_payload(item) for item in intents_payload),
             refusal_reason=raw["refusal_reason"],
+            evidence_authority=raw.get("evidence_authority"),
+            profile_kind=raw.get("profile_kind"),
+            input_schema_version=raw.get("input_schema_version"),
         )
-        expected_id = (
-            content_identity(
-                "order-decision/v1",
-                (result.input_fingerprint, (), result.refusal_reason),
-            )
-            if result.refusal_reason
-            else content_identity("order-decision/v1", (result.input_fingerprint, result.intents))
+        expected_id = _decision_identity(
+            result.schema_version,
+            result.input_fingerprint,
+            result.intents,
+            result.refusal_reason,
         )
         if result.decision_id != expected_id:
             raise ValueError("order decision identity does not match its payload")
         return result
 
 
+def _decision_schema(request: OrderDecisionInput) -> str:
+    return (
+        "order-decision/v2"
+        if request.schema_version == "order-decision-input/v3"
+        else "order-decision/v1"
+    )
+
+
+def _decision_identity(
+    schema_version: str,
+    input_fingerprint: str,
+    intents: tuple[ExactOrderIntent, ...],
+    refusal_reason: str | None,
+) -> str:
+    if schema_version == "order-decision/v1":
+        payload = (
+            (input_fingerprint, (), refusal_reason)
+            if refusal_reason
+            else (input_fingerprint, intents)
+        )
+        return content_identity("order-decision/v1", payload)
+    return content_identity(
+        "order-decision/v2",
+        {
+            "input_fingerprint": input_fingerprint,
+            "intents": () if refusal_reason else intents,
+            "refusal_reason": refusal_reason,
+            "evidence_authority": "NON_QUALIFYING",
+            "profile_kind": "ENGINEERING_PAPER",
+            "input_schema_version": "order-decision-input/v3",
+        },
+    )
+
+
 def _refuse(request: OrderDecisionInput, reason: str) -> OrderDecision:
+    schema_version = _decision_schema(request)
     return OrderDecision(
-        schema_version="order-decision/v1",
-        decision_id=content_identity("order-decision/v1", (request.fingerprint, (), reason)),
+        schema_version=schema_version,
+        decision_id=_decision_identity(schema_version, request.fingerprint, (), reason),
         input_fingerprint=request.fingerprint,
         intents=(),
         refusal_reason=reason,
+        evidence_authority="NON_QUALIFYING" if schema_version == "order-decision/v2" else None,
+        profile_kind="ENGINEERING_PAPER" if schema_version == "order-decision/v2" else None,
+        input_schema_version=request.schema_version
+        if schema_version == "order-decision/v2"
+        else None,
     )
 
 
@@ -427,11 +538,17 @@ def _strategy_intent_id(intent: ExactOrderIntent) -> str:
 
 
 def _decision(request: OrderDecisionInput, intents: tuple[ExactOrderIntent, ...]) -> OrderDecision:
+    schema_version = _decision_schema(request)
     return OrderDecision(
-        schema_version="order-decision/v1",
-        decision_id=content_identity("order-decision/v1", (request.fingerprint, intents)),
+        schema_version=schema_version,
+        decision_id=_decision_identity(schema_version, request.fingerprint, intents, None),
         input_fingerprint=request.fingerprint,
         intents=intents,
+        evidence_authority="NON_QUALIFYING" if schema_version == "order-decision/v2" else None,
+        profile_kind="ENGINEERING_PAPER" if schema_version == "order-decision/v2" else None,
+        input_schema_version=request.schema_version
+        if schema_version == "order-decision/v2"
+        else None,
     )
 
 
@@ -456,14 +573,29 @@ def _venue_terms_valid(
 
 
 def _v2_safety_input_refusal(request: OrderDecisionInput) -> str | None:
-    if request.schema_version != "order-decision-input/v2":
+    if request.schema_version not in {"order-decision-input/v2", "order-decision-input/v3"}:
         return None
     safety = request.safety_evaluation
     if safety is None:
         return "order_decision_safety_evaluation_required"
+    paper = request.schema_version == "order-decision-input/v3"
     transition = request.transition_evaluation
+    if paper and transition is not None:
+        if type(transition) is not PaperEpochTransitionEvaluationV2:
+            return "paper_transition_evaluation_required"
+        if (
+            type(safety) is not EngineeringPaperSafetyEvaluationV1
+            or transition.paper_safety_fingerprint != safety.fingerprint
+            or transition.paper_input_fingerprint != safety.paper_input_fingerprint
+        ):
+            return "paper_transition_safety_identity_mismatch"
+        transition = transition.transition
+    elif transition is not None and type(transition) is not EpochTransitionEvaluation:
+        return "formal_transition_evaluation_required"
+    decision_time = safety.paper_decision_time if paper else safety.decision_time
+    lifecycle = safety.paper_lifecycle if paper else safety.lifecycle
     if transition is not None:
-        if safety.decision_time != transition.decision_time:
+        if decision_time != transition.decision_time:
             return "safety_transition_time_mismatch"
         downtrend_recovery = (
             transition.refusal_reason == "downtrend_recovery_only"
@@ -478,17 +610,28 @@ def _v2_safety_input_refusal(request: OrderDecisionInput) -> str | None:
         if transition.proposed_epoch_id == request.epoch.epoch_id:
             if transition.decision.state.value != request.epoch.decision.state.value:
                 return "transition_adaptation_state_mismatch"
-        elif safety.lifecycle.adaptation_state.value != request.epoch.decision.state.value:
+        elif lifecycle.adaptation_state.value != request.epoch.decision.state.value:
             return "safety_adaptation_state_mismatch"
-    elif safety.lifecycle.adaptation_state.value != request.epoch.decision.state.value:
+    elif lifecycle.adaptation_state.value != request.epoch.decision.state.value:
         return "safety_adaptation_state_mismatch"
     epoch_observation = getattr(request.epoch, "observation", None)
     if (
         transition is None
         and epoch_observation is not None
-        and safety.decision_time.value < epoch_observation.event_time.value
+        and decision_time.value < epoch_observation.event_time.value
     ):
         return "safety_evaluation_stale_for_epoch"
+    if paper:
+        if safety.environment != "ENGINEERING_PAPER" or safety.authority != "NON_QUALIFYING":
+            return "paper_safety_authority_invalid"
+        if (
+            safety.execution_evidence.allocation_fingerprint != request.allocation.fingerprint
+            or safety.execution_evidence.allocation_processing_position
+            != request.allocation.processing_position
+        ):
+            return "paper_execution_evidence_allocation_mismatch"
+        if safety.execution_evidence.condition_at(decision_time) is not EvidenceCondition.HEALTHY:
+            return "paper_execution_evidence_not_current"
     return None
 
 
@@ -518,14 +661,16 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
         for order in request.allocation.managed_orders
         if order.grid_plan_epoch_id != epoch.epoch_id
     )
-    if request.schema_version == "order-decision-input/v2":
+    if request.schema_version in {"order-decision-input/v2", "order-decision-input/v3"}:
         if epoch.predecessor_epoch_id is None and request.transition_evaluation is not None:
             return _refuse(request, "transition_evidence_without_predecessor_epoch")
     if (
-        request.schema_version == "order-decision-input/v2"
+        request.schema_version in {"order-decision-input/v2", "order-decision-input/v3"}
         and epoch.predecessor_epoch_id is not None
     ):
         transition = request.transition_evaluation
+        if isinstance(transition, PaperEpochTransitionEvaluationV2):
+            transition = transition.transition
         if transition is None:
             return _refuse(request, "prior_epoch_transition_evidence_required")
         if (
@@ -563,15 +708,25 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
             for posting in transition.late_fill_postings
         ):
             return _refuse(request, "prior_epoch_late_fill_identity_mismatch")
-    if request.schema_version == "order-decision-input/v2":
+    if request.schema_version in {"order-decision-input/v2", "order-decision-input/v3"}:
         safety_refusal = _v2_safety_input_refusal(request)
         if safety_refusal is not None:
             return _refuse(request, safety_refusal)
         safety = request.safety_evaluation
         assert safety is not None
-        if not safety.placement_allowed:
+        placement_allowed = (
+            safety.paper_placement_allowed
+            if request.schema_version == "order-decision-input/v3"
+            else safety.placement_allowed
+        )
+        allowed_classes = (
+            safety.paper_allowed_command_classes
+            if request.schema_version == "order-decision-input/v3"
+            else safety.allowed_command_classes
+        )
+        if not placement_allowed:
             return _refuse(request, "safety_policy_blocks_initial_placement")
-        allowed = set(safety.allowed_command_classes)
+        allowed = set(allowed_classes)
         if (
             "BUY" in request.initial_roles
             and AllowedCommandClass.EXPOSURE_INCREASING not in allowed
@@ -587,6 +742,8 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
         if "BUY" in request.initial_roles and not epoch.decision.permits_exposure_increasing_buy:
             return _refuse(request, "adaptation_policy_blocks_exposure_increasing_buy")
     intents: list[ExactOrderIntent] = []
+    initial_order_rungs: set[str] = set()
+    initial_paired_rungs: set[str] = set()
     buy_principal = Decimal("0")
     for obligation in epoch.plan.obligations:
         rung = rungs[obligation.rung_index]
@@ -630,11 +787,24 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
         qty = obligation.base_quantity.decimal
         if not _venue_terms_valid(request, price, qty, side=side):
             return _refuse(request, "obligation_quantity_violates_venue_rules")
+        rung_id = f"rung:{rung.index}"
+        paired_rung_id = f"rung:{paired.index}"
+        # A later initial order cannot occupy an earlier intent's paired rung,
+        # and its paired rung cannot occupy an earlier intent's source rung.
+        # Testnet M3 starts BUY-only, so its selected paired targets are unique.
+        # Mixed-side callers may still share a paired target; their follow-ons
+        # remain subject to the existing fill-time rung-occupancy checks.
+        if (
+            rung_id in initial_order_rungs
+            or rung_id in initial_paired_rungs
+            or paired_rung_id in initial_order_rungs
+        ):
+            continue
         intents.append(
             _intent(
                 request,
-                rung_id=f"rung:{rung.index}",
-                paired_rung_id=f"rung:{paired.index}",
+                rung_id=rung_id,
+                paired_rung_id=paired_rung_id,
                 role=role,
                 side=side,
                 price=price,
@@ -645,6 +815,8 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
                 lot_id=lot_id,
             )
         )
+        initial_order_rungs.add(rung_id)
+        initial_paired_rungs.add(paired_rung_id)
     if not any(item.role in request.initial_roles for item in epoch.plan.obligations):
         return _refuse(request, "initial_policy_has_no_matching_epoch_obligations")
     if buy_principal > request.allocation.balance(
@@ -672,6 +844,18 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
         for order in effective_orders
     ):
         return _refuse(request, "initial_rung_already_occupied")
+    if any(
+        order.grid_plan_epoch_id == epoch.epoch_id
+        and order.rung_id in {intent.paired_rung_id for intent in intents}
+        for order in effective_orders
+    ):
+        return _refuse(request, "initial_paired_rung_already_occupied")
+    if any(
+        order.grid_plan_epoch_id == epoch.epoch_id
+        and order.paired_rung_id in {intent.rung_id for intent in intents}
+        for order in effective_orders
+    ):
+        return _refuse(request, "initial_rung_reserved_by_existing_pair")
     open_count = len(effective_orders) + epoch.venue_rules.foreign_open_orders
     if max_orders is not None and open_count + len(intents) > max_orders:
         return _refuse(request, "venue_open_order_limit_exceeded")
@@ -690,18 +874,21 @@ def _unique(items: tuple[Item, ...], predicate: Callable[[Item], bool]) -> Item 
 def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
     """Describe the canonical paired/replacement order already proven by allocation."""
     if (
-        request.schema_version == "order-decision-input/v2"
+        request.schema_version in {"order-decision-input/v2", "order-decision-input/v3"}
         and request.epoch.decision.state.value == "UNCERTAIN"
     ):
         return _refuse(request, "adaptation_policy_frozen")
     transition = request.transition_evaluation
+    if isinstance(transition, PaperEpochTransitionEvaluationV2):
+        transition = transition.transition
     safety = request.safety_evaluation
     safety_refusal = _v2_safety_input_refusal(request)
     if safety_refusal is not None:
         return _refuse(request, safety_refusal)
-    if request.schema_version == "order-decision-input/v2" and transition is None:
-        return _refuse(request, "fill_decision_transition_evidence_required")
-    if request.schema_version == "order-decision-input/v2" and transition is None:
+    if (
+        request.schema_version in {"order-decision-input/v2", "order-decision-input/v3"}
+        and transition is None
+    ):
         return _refuse(request, "fill_decision_transition_evidence_required")
     transition_phases = {
         TransitionPhase.TRANSITION_REQUESTED,
@@ -714,7 +901,10 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
         TransitionPhase.ACTIVATING,
     }
     transition_in_progress = False
-    if request.schema_version == "order-decision-input/v2" and transition is not None:
+    if (
+        request.schema_version in {"order-decision-input/v2", "order-decision-input/v3"}
+        and transition is not None
+    ):
         if transition.current_phase is TransitionPhase.ACTIVE:
             if transition.proposed_epoch_id not in {None, request.epoch.epoch_id}:
                 return _refuse(request, "fill_reaction_epoch_transition_not_activated")
@@ -773,9 +963,14 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
 
     if fill.side == "BUY":
         if (
-            request.schema_version == "order-decision-input/v2"
+            request.schema_version in {"order-decision-input/v2", "order-decision-input/v3"}
             and safety is not None
-            and AllowedCommandClass.INVENTORY_REDUCING not in safety.allowed_command_classes
+            and AllowedCommandClass.INVENTORY_REDUCING
+            not in (
+                safety.paper_allowed_command_classes
+                if request.schema_version == "order-decision-input/v3"
+                else safety.allowed_command_classes
+            )
         ):
             return _refuse(request, "safety_policy_blocks_inventory_reduction")
         if (
@@ -848,7 +1043,11 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
             )
         ):
             return _refuse(request, "paired_sell_order_terms_mismatch")
-        if paired_order.requested_base_quantity > fill.net_base_quantity:
+        # A terminally filled managed order may be composed of several
+        # authenticated trade executions. The final FillRecord is only the
+        # last trade, while the paired SELL is sized against all net base
+        # acquired for the order (including base-asset commissions).
+        if paired_order.requested_base_quantity > order.cumulative_net_base_quantity:
             return _refuse(request, "paired_sell_exceeds_net_acquired_base")
         origin_buy_price = _rung_price(request, order.rung_id, "BUY")
         if origin_buy_price <= 0:
@@ -874,11 +1073,21 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
         return _decision(request, (intent,))
 
     if fill.side == "SELL":
-        if request.schema_version == "order-decision-input/v2" and safety is not None:
-            if (
-                not safety.replacement_allowed
-                or AllowedCommandClass.REPLACEMENT not in safety.allowed_command_classes
-            ):
+        if (
+            request.schema_version in {"order-decision-input/v2", "order-decision-input/v3"}
+            and safety is not None
+        ):
+            replacement_allowed = (
+                safety.paper_replacement_allowed
+                if request.schema_version == "order-decision-input/v3"
+                else safety.replacement_allowed
+            )
+            allowed_classes = (
+                safety.paper_allowed_command_classes
+                if request.schema_version == "order-decision-input/v3"
+                else safety.allowed_command_classes
+            )
+            if not replacement_allowed or AllowedCommandClass.REPLACEMENT not in allowed_classes:
                 return _refuse(request, "safety_policy_blocks_exposure_increasing_replacement")
         if (
             transition_in_progress
@@ -886,7 +1095,10 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
             and not transition.permissions.replacement_allowed
         ):
             return _refuse(request, "transition_blocks_exposure_increasing_replacement")
-        if request.schema_version == "order-decision-input/v2" and not buy_permission:
+        if (
+            request.schema_version in {"order-decision-input/v2", "order-decision-input/v3"}
+            and not buy_permission
+        ):
             return _refuse(request, "adaptation_policy_blocks_exposure_increasing_buy")
         if not fill.paired_obligation_id:
             return _refuse(request, "sell_fill_pair_obligation_missing")
@@ -905,7 +1117,9 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
             or order.rung_id != obligation.paired_rung_id
             or order.fixed_quote_principal != obligation.fixed_quote_principal
             or order.paired_obligation_id != obligation.obligation_id
-            or not _venue_terms_valid(request, order.paired_price, fill.base_quantity, side="SELL")
+            or not _venue_terms_valid(
+                request, order.paired_price, order.requested_base_quantity, side="SELL",
+            )
         ):
             return _refuse(request, "sell_fill_order_terms_mismatch")
         if obligation.cumulative_sold_base_quantity != obligation.paired_base_quantity:

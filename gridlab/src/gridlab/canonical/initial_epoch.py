@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
@@ -199,6 +200,111 @@ class AdjacentCycleEconomics:
 
 
 @dataclass(frozen=True, slots=True)
+class AdjacentCycleEconomicDiagnostic:
+    buy_rung_index: int
+    sell_rung_index: int
+    intended_buy_price: ExactDecimal
+    quantized_buy_price: ExactDecimal
+    intended_sell_price: ExactDecimal
+    quantized_sell_price: ExactDecimal
+    buy_quantity_before_rounding: ExactDecimal
+    buy_quantity: ExactDecimal
+    buy_quantity_rounding_residual: ExactDecimal
+    sell_quantity_before_rounding: ExactDecimal
+    net_sell_quantity: ExactDecimal
+    sell_quantity_rounding_residual: ExactDecimal
+    minimum_quantity: ExactDecimal
+    minimum_quantity_met: bool
+    gross_buy_cost: ExactDecimal
+    assumed_buy_fee_quote: ExactDecimal
+    buy_cost_after_assumed_fee: ExactDecimal
+    gross_sell_proceeds: ExactDecimal
+    assumed_sell_fee_quote: ExactDecimal
+    sell_proceeds_after_assumed_fee: ExactDecimal
+    buy_notional: ExactDecimal
+    paired_sell_notional: ExactDecimal
+    buy_minimum_notional_met: bool
+    paired_sell_minimum_notional_met: bool
+    maker_fee_rate: ExactDecimal
+    tick_size: ExactDecimal
+    step_size: ExactDecimal
+    minimum_notional: ExactDecimal
+    execution_rounding_allowance: ExactDecimal
+    required_safety_margin: ExactDecimal
+    net_cycle_margin: ExactDecimal
+    required_minimum_margin: ExactDecimal
+    required_inequality: str
+    shortfall: ExactDecimal
+    economic_status: str
+
+
+@dataclass(frozen=True, slots=True)
+class InitialEpochRungDiagnostic:
+    rung: QuantizedRung
+    intended_price: ExactDecimal
+    principal_per_rung: ExactDecimal
+    quantity_before_rounding: ExactDecimal | None
+    quantized_quantity: ExactDecimal | None
+    quantity_rounding_residual: ExactDecimal | None
+    notional: ExactDecimal | None
+    evaluation_status: str
+    rejection_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class InitialEpochEconomicDiagnostic:
+    schema_version: str
+    symbol: str
+    observation_id: str
+    market_source_system: str
+    market_source_stream: str
+    reference_price: ExactDecimal
+    observation_time: DomainTime
+    decision_time: DomainTime
+    activation_price: ExactDecimal
+    grid_lower: ExactDecimal
+    grid_upper: ExactDecimal
+    grid_width: ExactDecimal
+    spacing: Spacing
+    rung_count: int
+    rung_evaluations: tuple[InitialEpochRungDiagnostic, ...]
+    evaluation_reasons: tuple[str, ...]
+    initial_order_roles: tuple[str, ...]
+    initial_order_count: int
+    initial_buy_order_count: int
+    planned_buy_rung_count: int
+    planned_sell_rung_count: int
+    principal_per_rung: ExactDecimal
+    initial_buy_principal: ExactDecimal
+    buy_principal_commitment: ExactDecimal
+    bootstrap_quote_commitment: ExactDecimal
+    existing_quote_commitment: ExactDecimal
+    total_quote_reservation: ExactDecimal
+    fee_reserve: ExactDecimal
+    quote_envelope: ExactDecimal
+    quote_reservation_complete: bool
+    quote_envelope_passes: bool | None
+    venue_rules_id: str
+    venue_environment: str
+    venue_source_system: str
+    venue_source_stream: str
+    venue_rules_observed_at: DomainTime
+    tick_size: ExactDecimal
+    step_size: ExactDecimal
+    minimum_price: ExactDecimal
+    maximum_price: ExactDecimal | None
+    minimum_quantity: ExactDecimal
+    maximum_quantity: ExactDecimal | None
+    minimum_notional: ExactDecimal
+    maximum_notional: ExactDecimal | None
+    maker_fee_rate: ExactDecimal
+    taker_fee_rate: ExactDecimal
+    fee_asset_treatment: str
+    cycles: tuple[AdjacentCycleEconomicDiagnostic, ...]
+    economic_status: str
+
+
+@dataclass(frozen=True, slots=True)
 class PrincipalFeasibilityPoint:
     principal: ExactDecimal
     feasible: bool
@@ -359,7 +465,10 @@ class _PrincipalEvaluation:
     bootstrap_inventory: Decimal
     bootstrap_quote_commitment: Decimal
     maximum_inventory: Decimal
+    rung_diagnostics: tuple[InitialEpochRungDiagnostic, ...]
+    obligations_complete: bool
     cycle_economics: tuple[AdjacentCycleEconomics, ...]
+    cycle_diagnostics: tuple[AdjacentCycleEconomicDiagnostic, ...]
     reasons: tuple[str, ...]
 
 
@@ -490,6 +599,101 @@ def _venue_rules_gate(
     return ActivationGate("venue_rule_contract", outcome, reason)
 
 
+def evaluate_adjacent_maker_cycle(
+    *,
+    left: QuantizedRung,
+    right: QuantizedRung,
+    buy_quantity: Decimal,
+    principal: Decimal,
+    maker_fee: ExactDecimal,
+    venue_rules: VenueRuleEvidence,
+    intended_buy_price: Decimal | None = None,
+    intended_sell_price: Decimal | None = None,
+) -> AdjacentCycleEconomicDiagnostic:
+    """Apply the canonical rounded, conservative fee model to a specific pair."""
+    if right.sell_price is None:
+        raise ValueError("the paired rung has no directional SELL price")
+    buy_quantity_before_rounding = principal / left.price.decimal
+    sell_quantity_before_rounding = (
+        buy_quantity * (Decimal("1") - maker_fee.decimal)
+    )
+    acquired = _round_to_increment(
+        sell_quantity_before_rounding,
+        venue_rules.step_size.decimal,
+        rounding=ROUND_FLOOR,
+    )
+    execution_allowance = venue_rules.tick_size.decimal * acquired * Decimal("2")
+    safety_margin = venue_rules.tick_size.decimal * acquired
+    gross_buy_cost = left.price.decimal * buy_quantity
+    buy_cost = gross_buy_cost * (Decimal("1") + maker_fee.decimal)
+    assumed_buy_fee_quote = buy_cost - gross_buy_cost
+    gross_sell_proceeds = right.sell_price.decimal * acquired
+    sell_proceeds = gross_sell_proceeds * (Decimal("1") - maker_fee.decimal)
+    assumed_sell_fee_quote = gross_sell_proceeds - sell_proceeds
+    net_margin = sell_proceeds - buy_cost - execution_allowance - safety_margin
+    positive = net_margin > 0
+    minimum_quantity_met = acquired >= venue_rules.minimum_quantity.decimal
+    if intended_buy_price is None:
+        intended_buy_price = left.price.decimal
+    if intended_sell_price is None:
+        intended_sell_price = right.sell_price.decimal
+    return AdjacentCycleEconomicDiagnostic(
+        buy_rung_index=left.index,
+        sell_rung_index=right.index,
+        intended_buy_price=_exact(intended_buy_price, "price"),
+        quantized_buy_price=left.buy_price or left.price,
+        intended_sell_price=_exact(intended_sell_price, "price"),
+        quantized_sell_price=right.sell_price,
+        buy_quantity_before_rounding=_exact(
+            buy_quantity_before_rounding, "base_quantity"
+        ),
+        buy_quantity=_exact(buy_quantity, "base_quantity"),
+        buy_quantity_rounding_residual=_exact(
+            buy_quantity_before_rounding - buy_quantity, "base_quantity"
+        ),
+        sell_quantity_before_rounding=_exact(
+            sell_quantity_before_rounding, "base_quantity"
+        ),
+        net_sell_quantity=_exact(acquired, "base_quantity"),
+        sell_quantity_rounding_residual=_exact(
+            sell_quantity_before_rounding - acquired, "base_quantity"
+        ),
+        minimum_quantity=venue_rules.minimum_quantity,
+        minimum_quantity_met=minimum_quantity_met,
+        gross_buy_cost=_exact(gross_buy_cost, "quote_quantity"),
+        assumed_buy_fee_quote=_exact(assumed_buy_fee_quote, "quote_quantity"),
+        buy_cost_after_assumed_fee=_exact(buy_cost, "quote_quantity"),
+        gross_sell_proceeds=_exact(gross_sell_proceeds, "quote_quantity"),
+        assumed_sell_fee_quote=_exact(assumed_sell_fee_quote, "quote_quantity"),
+        sell_proceeds_after_assumed_fee=_exact(sell_proceeds, "quote_quantity"),
+        buy_notional=_exact(gross_buy_cost, "quote_quantity"),
+        paired_sell_notional=_exact(gross_sell_proceeds, "quote_quantity"),
+        buy_minimum_notional_met=gross_buy_cost >= venue_rules.minimum_notional.decimal,
+        paired_sell_minimum_notional_met=(
+            gross_sell_proceeds >= venue_rules.minimum_notional.decimal
+        ),
+        maker_fee_rate=maker_fee,
+        tick_size=venue_rules.tick_size,
+        step_size=venue_rules.step_size,
+        minimum_notional=venue_rules.minimum_notional,
+        execution_rounding_allowance=_exact(
+            execution_allowance, "quote_quantity"
+        ),
+        required_safety_margin=_exact(safety_margin, "quote_quantity"),
+        net_cycle_margin=_exact(net_margin, "quote_quantity"),
+        required_minimum_margin=_exact(Decimal("0"), "quote_quantity"),
+        required_inequality="net_cycle_margin > 0",
+        shortfall=_exact(max(Decimal("0"), -net_margin), "quote_quantity"),
+        economic_status=(
+            "REJECTED_FILTER"
+            if not minimum_quantity_met
+            else "PASS"
+            if positive
+            else "REJECTED"
+        ),
+    )
+
+
 def _evaluate_principal(
     *,
     principal: Decimal,
@@ -498,53 +702,154 @@ def _evaluate_principal(
     venue_rules: VenueRuleEvidence,
     admission_context: PlanAdmissionContext,
     activation_price: Decimal,
+    intended_rung_prices: tuple[Decimal, ...] | None = None,
 ) -> _PrincipalEvaluation:
     reasons: list[str] = []
     obligations: list[GridObligation] = []
+    rung_diagnostics: list[InitialEpochRungDiagnostic] = []
     buy_principal = Decimal("0")
     bootstrap_inventory = Decimal("0")
     cycle_economics: list[AdjacentCycleEconomics] = []
+    cycle_diagnostics: list[AdjacentCycleEconomicDiagnostic] = []
     quantities_by_rung: dict[int, Decimal] = {}
+
+    def record_rung(
+        rung: QuantizedRung,
+        *,
+        status: str,
+        reason: str | None = None,
+        quantity_before_rounding: Decimal | None = None,
+        quantity: Decimal | None = None,
+        notional: Decimal | None = None,
+    ) -> None:
+        intended_price = (
+            intended_rung_prices[rung.index]
+            if intended_rung_prices is not None
+            else rung.price.decimal
+        )
+        rung_diagnostics.append(
+            InitialEpochRungDiagnostic(
+                rung=rung,
+                intended_price=_exact(intended_price, "price"),
+                principal_per_rung=_exact(principal, "quote_quantity"),
+                quantity_before_rounding=(
+                    _exact(quantity_before_rounding, "base_quantity")
+                    if quantity_before_rounding is not None
+                    else None
+                ),
+                quantized_quantity=(
+                    _exact(quantity, "base_quantity") if quantity is not None else None
+                ),
+                quantity_rounding_residual=(
+                    _exact(quantity_before_rounding - quantity, "base_quantity")
+                    if quantity_before_rounding is not None and quantity is not None
+                    else None
+                ),
+                notional=(
+                    _exact(notional, "quote_quantity") if notional is not None else None
+                ),
+                evaluation_status=status,
+                rejection_reason=reason,
+            )
+        )
 
     for rung in quantized_rungs:
         if rung.role == "INACTIVE":
+            record_rung(rung, status="NOT_REQUIRED")
             continue
         if rung.price.decimal < venue_rules.minimum_price.decimal:
-            reasons.append("quantized_price_below_minimum_price")
+            reason = "quantized_price_below_minimum_price"
+            reasons.append(reason)
+            record_rung(rung, status="REJECTED", reason=reason)
             continue
         if (
             venue_rules.maximum_price is not None
             and rung.price.decimal > venue_rules.maximum_price.decimal
         ):
-            reasons.append("quantized_price_above_maximum_price")
+            reason = "quantized_price_above_maximum_price"
+            reasons.append(reason)
+            record_rung(rung, status="REJECTED", reason=reason)
             continue
+        quantity_before_rounding = principal / rung.price.decimal
         base_quantity = _round_to_increment(
-            principal / rung.price.decimal,
+            quantity_before_rounding,
             venue_rules.step_size.decimal,
             rounding=ROUND_FLOOR,
         )
+        notional = rung.price.decimal * base_quantity
         if base_quantity <= 0:
-            reasons.append("quantized_obligation_zero_quantity")
+            reason = "quantized_obligation_zero_quantity"
+            reasons.append(reason)
+            record_rung(
+                rung,
+                status="REJECTED",
+                reason=reason,
+                quantity_before_rounding=quantity_before_rounding,
+                quantity=base_quantity,
+                notional=notional,
+            )
             continue
         if base_quantity < venue_rules.minimum_quantity.decimal:
-            reasons.append("quantized_obligation_below_minimum_quantity")
+            reason = "quantized_obligation_below_minimum_quantity"
+            reasons.append(reason)
+            record_rung(
+                rung,
+                status="REJECTED",
+                reason=reason,
+                quantity_before_rounding=quantity_before_rounding,
+                quantity=base_quantity,
+                notional=notional,
+            )
             continue
         if (
             venue_rules.maximum_quantity is not None
             and base_quantity > venue_rules.maximum_quantity.decimal
         ):
-            reasons.append("quantized_obligation_above_maximum_quantity")
+            reason = "quantized_obligation_above_maximum_quantity"
+            reasons.append(reason)
+            record_rung(
+                rung,
+                status="REJECTED",
+                reason=reason,
+                quantity_before_rounding=quantity_before_rounding,
+                quantity=base_quantity,
+                notional=notional,
+            )
             continue
-        notional = rung.price.decimal * base_quantity
         if notional < venue_rules.minimum_notional.decimal:
-            reasons.append("quantized_obligation_below_minimum_notional")
+            reason = "quantized_obligation_below_minimum_notional"
+            reasons.append(reason)
+            record_rung(
+                rung,
+                status="REJECTED",
+                reason=reason,
+                quantity_before_rounding=quantity_before_rounding,
+                quantity=base_quantity,
+                notional=notional,
+            )
             continue
         if (
             venue_rules.maximum_notional is not None
             and notional > venue_rules.maximum_notional.decimal
         ):
-            reasons.append("quantized_obligation_above_maximum_notional")
+            reason = "quantized_obligation_above_maximum_notional"
+            reasons.append(reason)
+            record_rung(
+                rung,
+                status="REJECTED",
+                reason=reason,
+                quantity_before_rounding=quantity_before_rounding,
+                quantity=base_quantity,
+                notional=notional,
+            )
             continue
+        record_rung(
+            rung,
+            status="PASSED",
+            quantity_before_rounding=quantity_before_rounding,
+            quantity=base_quantity,
+            notional=notional,
+        )
         quantity = _exact(base_quantity, "base_quantity")
         obligations.append(
             GridObligation(
@@ -567,7 +872,10 @@ def _evaluate_principal(
             bootstrap_inventory=bootstrap_inventory,
             bootstrap_quote_commitment=Decimal("0"),
             maximum_inventory=Decimal("0"),
+            rung_diagnostics=tuple(rung_diagnostics),
+            obligations_complete=False,
             cycle_economics=(),
+            cycle_diagnostics=(),
             reasons=tuple(dict.fromkeys(reasons)),
         )
 
@@ -591,26 +899,21 @@ def _evaluate_principal(
         if left.role != "BUY" or right.role not in {"SELL", "INACTIVE"}:
             continue
         assert right.sell_price is not None
-        acquired = _round_to_increment(
-            quantities_by_rung[left.index] * (Decimal("1") - configuration.maker_fee.decimal),
-            venue_rules.step_size.decimal,
-            rounding=ROUND_FLOOR,
+        buy_quantity = quantities_by_rung[left.index]
+        cycle = evaluate_adjacent_maker_cycle(
+            left=left, right=right, buy_quantity=buy_quantity, principal=principal,
+            maker_fee=configuration.maker_fee, venue_rules=venue_rules,
+            intended_buy_price=intended_rung_prices[left.index] if intended_rung_prices is not None else None,
+            intended_sell_price=intended_rung_prices[right.index] if intended_rung_prices is not None else None,
         )
-        if acquired < venue_rules.minimum_quantity.decimal:
+        cycle_diagnostics.append(cycle)
+        minimum_quantity_met = cycle.minimum_quantity_met
+        acquired = cycle.net_sell_quantity.decimal
+        net_margin = cycle.net_cycle_margin.decimal
+        positive = net_margin > 0
+        if not minimum_quantity_met:
             reasons.append("adjacent_cycle_quantity_below_minimum_quantity")
             continue
-        execution_allowance = venue_rules.tick_size.decimal * acquired * Decimal("2")
-        safety_margin = venue_rules.tick_size.decimal * acquired
-        buy_cost = (
-            left.price.decimal
-            * quantities_by_rung[left.index]
-            * (Decimal("1") + configuration.maker_fee.decimal)
-        )
-        sell_proceeds = (
-            right.sell_price.decimal * acquired * (Decimal("1") - configuration.maker_fee.decimal)
-        )
-        net_margin = sell_proceeds - buy_cost - execution_allowance - safety_margin
-        positive = net_margin > 0
         cycle_economics.append(
             AdjacentCycleEconomics(
                 schema_version="adjacent-cycle-economics/v1",
@@ -635,8 +938,117 @@ def _evaluate_principal(
         bootstrap_inventory=bootstrap_inventory,
         bootstrap_quote_commitment=bootstrap_quote_commitment,
         maximum_inventory=maximum_inventory,
+        rung_diagnostics=tuple(rung_diagnostics),
+        obligations_complete=True,
         cycle_economics=tuple(cycle_economics),
+        cycle_diagnostics=tuple(cycle_diagnostics),
         reasons=tuple(dict.fromkeys(reasons)),
+    )
+
+
+def _initial_epoch_economic_diagnostic(
+    *,
+    configuration: StrategyConfiguration,
+    observation: AdaptationObservation,
+    decision_time: DomainTime,
+    activation_price: ExactDecimal,
+    lower: Decimal,
+    upper: Decimal,
+    width: Decimal,
+    intended_rung_prices: tuple[Decimal, ...],
+    quantized_rungs: tuple[QuantizedRung, ...],
+    initial_roles: tuple[str, ...],
+    evaluation: _PrincipalEvaluation,
+    admission_context: PlanAdmissionContext,
+    venue_rules: VenueRuleEvidence,
+) -> InitialEpochEconomicDiagnostic:
+    initial_buy_order_count = sum(
+        1 for rung in quantized_rungs if rung.role == "BUY" and "BUY" in initial_roles
+    )
+    initial_order_count = sum(
+        1 for rung in quantized_rungs if rung.role in initial_roles
+    )
+    planned_buy_rung_count = sum(
+        1 for obligation in evaluation.obligations if obligation.role == "BUY"
+    )
+    planned_sell_rung_count = sum(
+        1 for obligation in evaluation.obligations if obligation.role == "SELL"
+    )
+    total_quote_commitment = (
+        admission_context.still_effective_quote_commitment.decimal
+        + evaluation.buy_principal
+        + evaluation.bootstrap_quote_commitment
+    )
+    total_quote_reservation = total_quote_commitment + configuration.fee_reserve.decimal
+    if not evaluation.cycle_diagnostics:
+        economic_status = "NOT_EVALUATED"
+    elif all(item.economic_status == "PASS" for item in evaluation.cycle_diagnostics):
+        economic_status = "PASS"
+    else:
+        economic_status = "REJECTED"
+    return InitialEpochEconomicDiagnostic(
+        schema_version="initial-epoch-economic-diagnostic/v1",
+        symbol=configuration.symbol,
+        observation_id=observation.observation_id,
+        market_source_system=observation.source.system,
+        market_source_stream=observation.source.stream,
+        reference_price=observation.reference_price,
+        observation_time=observation.event_time,
+        decision_time=decision_time,
+        activation_price=activation_price,
+        grid_lower=_exact(lower, "price"),
+        grid_upper=_exact(upper, "price"),
+        grid_width=_exact(width, "ratio"),
+        spacing=configuration.spacing,
+        rung_count=configuration.rung_count,
+        rung_evaluations=evaluation.rung_diagnostics,
+        evaluation_reasons=evaluation.reasons,
+        initial_order_roles=initial_roles,
+        initial_order_count=initial_order_count,
+        initial_buy_order_count=initial_buy_order_count,
+        planned_buy_rung_count=planned_buy_rung_count,
+        planned_sell_rung_count=planned_sell_rung_count,
+        principal_per_rung=configuration.fixed_quote_principal,
+        initial_buy_principal=_exact(
+            configuration.fixed_quote_principal.decimal * initial_buy_order_count,
+            "quote_quantity",
+        ),
+        buy_principal_commitment=_exact(evaluation.buy_principal, "quote_quantity"),
+        bootstrap_quote_commitment=_exact(
+            evaluation.bootstrap_quote_commitment, "quote_quantity"
+        ),
+        existing_quote_commitment=admission_context.still_effective_quote_commitment,
+        total_quote_reservation=_exact(total_quote_reservation, "quote_quantity"),
+        fee_reserve=configuration.fee_reserve,
+        quote_envelope=configuration.maximum_quote_capital,
+        quote_reservation_complete=evaluation.obligations_complete,
+        quote_envelope_passes=(
+            total_quote_reservation <= configuration.maximum_quote_capital.decimal
+            if evaluation.obligations_complete
+            else None
+        ),
+        venue_rules_id=venue_rules.evidence_id,
+        venue_environment=venue_rules.environment,
+        venue_source_system=venue_rules.source.system,
+        venue_source_stream=venue_rules.source.stream,
+        venue_rules_observed_at=venue_rules.observed_at,
+        tick_size=venue_rules.tick_size,
+        step_size=venue_rules.step_size,
+        minimum_price=venue_rules.minimum_price,
+        maximum_price=venue_rules.maximum_price,
+        minimum_quantity=venue_rules.minimum_quantity,
+        maximum_quantity=venue_rules.maximum_quantity,
+        minimum_notional=venue_rules.minimum_notional,
+        maximum_notional=venue_rules.maximum_notional,
+        maker_fee_rate=configuration.maker_fee,
+        taker_fee_rate=configuration.taker_fee,
+        fee_asset_treatment=(
+            "Rate-only contract; the canonical cycle adds the maker rate to gross BUY quote cost, "
+            "reduces acquired base before SELL lot-step flooring, and deducts the maker rate "
+            "from gross SELL quote proceeds. No actual fee asset is observed or inferred."
+        ),
+        cycles=evaluation.cycle_diagnostics,
+        economic_status=economic_status,
     )
 
 
@@ -721,7 +1133,7 @@ def _principal_feasibility(
     )
 
 
-def derive_initial_epoch(
+def _derive_initial_epoch(
     *,
     configuration: StrategyConfiguration,
     observation: AdaptationObservation,
@@ -731,6 +1143,8 @@ def derive_initial_epoch(
     venue_rules: VenueRuleEvidence,
     bootstrap_evidence: BootstrapEvidence,
     admission_context: PlanAdmissionContext | None = None,
+    initial_roles: tuple[str, ...] = ("BUY", "SELL"),
+    economic_diagnostic_sink: Callable[[InitialEpochEconomicDiagnostic], None] | None = None,
 ) -> InitialEpochActivation:
     # Import locally to keep canonical package initialization independent from
     # the legacy execution package's convenience exports.
@@ -739,6 +1153,13 @@ def derive_initial_epoch(
 
     if activation_price.kind != "price" or activation_price.decimal <= 0:
         raise ValueError("activation price must be a positive exact price")
+    if (
+        not isinstance(initial_roles, tuple)
+        or not initial_roles
+        or any(role not in {"BUY", "SELL"} for role in initial_roles)
+        or len(initial_roles) != len(set(initial_roles))
+    ):
+        raise ValueError("initial order roles must be a unique explicit BUY/SELL tuple")
     context = admission_context or PlanAdmissionContext.initial()
     post_only_retry_policy = PostOnlyRetryPolicy.accepted()
     rule_fee_contract = RuleFeeContract(
@@ -902,7 +1323,26 @@ def derive_initial_epoch(
         venue_rules=venue_rules,
         admission_context=context,
         activation_price=activation_price.decimal,
+        intended_rung_prices=tuple(unquantized),
     )
+    if economic_diagnostic_sink is not None:
+        economic_diagnostic_sink(
+            _initial_epoch_economic_diagnostic(
+                configuration=configuration,
+                observation=observation,
+                decision_time=decision_time,
+                activation_price=activation_price,
+                lower=lower,
+                upper=upper,
+                width=width,
+                intended_rung_prices=tuple(unquantized),
+                quantized_rungs=quantized_rung_tuple,
+                initial_roles=initial_roles,
+                evaluation=evaluation,
+                admission_context=context,
+                venue_rules=venue_rules,
+            )
+        )
     if evaluation.reasons:
         return _rejected(
             decision_state=decision.state,
@@ -1146,7 +1586,8 @@ def derive_initial_epoch(
         venue_rules=venue_rules,
         plan=plan,
     )
-    bootstrap_complete = (
+    bootstrap_required = "SELL" in initial_roles
+    bootstrap_complete = not bootstrap_required or (
         bootstrap_evidence.complete
         and bootstrap_evidence.net_base_confirmed.decimal
         >= bootstrap_obligation.net_base_required.decimal
@@ -1155,7 +1596,9 @@ def derive_initial_epoch(
         "bootstrap_inventory_complete",
         (ActivationGateOutcome.PASSED if bootstrap_complete else ActivationGateOutcome.BLOCKED),
         (
-            "required_backing_inventory_confirmed"
+            "no_initial_sell_orders_require_bootstrap_inventory"
+            if not bootstrap_required
+            else "required_backing_inventory_confirmed"
             if bootstrap_complete
             else "required_backing_inventory_not_confirmed"
         ),
@@ -1188,4 +1631,64 @@ def derive_initial_epoch(
         maximum_planned_inventory=maximum_inventory,
         bootstrap_evidence=bootstrap_evidence,
         ladder_placement_allowed=bootstrap_complete,
+    )
+
+
+def derive_initial_epoch_with_economic_diagnostic(
+    *,
+    configuration: StrategyConfiguration,
+    observation: AdaptationObservation,
+    decision_time: DomainTime,
+    activation_price: ExactDecimal,
+    derivation_causation_id: str,
+    venue_rules: VenueRuleEvidence,
+    bootstrap_evidence: BootstrapEvidence,
+    admission_context: PlanAdmissionContext | None = None,
+    initial_roles: tuple[str, ...] = ("BUY", "SELL"),
+) -> tuple[InitialEpochActivation, InitialEpochEconomicDiagnostic | None]:
+    """Return the ordinary activation and exact operands from its canonical plan evaluation.
+
+    The diagnostic is observational: it is emitted from the same principal
+    evaluation that gates activation and cannot change the resulting plan or
+    lifecycle.
+    """
+    diagnostics: list[InitialEpochEconomicDiagnostic] = []
+    activation = _derive_initial_epoch(
+        configuration=configuration,
+        observation=observation,
+        decision_time=decision_time,
+        activation_price=activation_price,
+        derivation_causation_id=derivation_causation_id,
+        venue_rules=venue_rules,
+        bootstrap_evidence=bootstrap_evidence,
+        admission_context=admission_context,
+        initial_roles=initial_roles,
+        economic_diagnostic_sink=diagnostics.append,
+    )
+    return activation, diagnostics[0] if diagnostics else None
+
+
+def derive_initial_epoch(
+    *,
+    configuration: StrategyConfiguration,
+    observation: AdaptationObservation,
+    decision_time: DomainTime,
+    activation_price: ExactDecimal,
+    derivation_causation_id: str,
+    venue_rules: VenueRuleEvidence,
+    bootstrap_evidence: BootstrapEvidence,
+    admission_context: PlanAdmissionContext | None = None,
+    initial_roles: tuple[str, ...] = ("BUY", "SELL"),
+) -> InitialEpochActivation:
+    """Derive a canonical plan using the established activation API."""
+    return _derive_initial_epoch(
+        configuration=configuration,
+        observation=observation,
+        decision_time=decision_time,
+        activation_price=activation_price,
+        derivation_causation_id=derivation_causation_id,
+        venue_rules=venue_rules,
+        bootstrap_evidence=bootstrap_evidence,
+        admission_context=admission_context,
+        initial_roles=initial_roles,
     )
