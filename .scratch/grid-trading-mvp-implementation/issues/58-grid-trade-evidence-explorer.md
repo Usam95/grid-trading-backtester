@@ -279,3 +279,15 @@ Ticket 58 is resolved and locally integrated into
 `codex/regime-aware-research-studio-migration` at merge commit `13f859b`.
 Ticket 60 is the next research-studio implementation ticket; Ticket 61 remains
 blocked until Ticket 60 is resolved and integrated.
+
+## Answer (2026-12-12 follow-up)
+
+The test6 diagnostic replay recovered twelve planned prices and two fills
+without changing the original artifact, equity or paired-cycle count. Commit
+490fb82 fixes the missing bootstrap event, separates planned prices from
+managed rungs, retains the failed transition reason and improves the explorer.
+Focused Python checks passed 69 + 7 tests. The Results and explorer component
+run passed 70 tests, and Playwright verified the isolated annual reproduction.
+See [the report](../../../analysis-reports/test6-grid-review/README.md) for
+the exact scope, measurements, screenshots, fee-link and parity limitations.
+The original resolved status is unchanged.

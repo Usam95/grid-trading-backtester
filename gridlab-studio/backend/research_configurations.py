@@ -1278,6 +1278,8 @@ def _feasibility(effective: dict[str, Any]) -> dict[str, Any]:
     )
     limited = target is not None and target > allocation
     rules = effective["exchange_rules"]
+    maker = Decimal(str(effective["fees"]["maker"]))
+    fee_budget = 2 * maker
     message = (
         f"{levels} planned levels share {allocation:f} quote units. "
         f"Bootstrap targets {bootstrap:f}, leaving {allocation - bootstrap:f} "
@@ -1296,10 +1298,19 @@ def _feasibility(effective: dict[str, Any]) -> dict[str, Any]:
     if rules.get("enabled"):
         message += (
             f"Venue minimums are {rules['min_qty']} base units and "
-            f"{rules['min_notional']} quote units per order. "
+            f"{rules['min_notional']} quote units per order. Quantity step "
+            f"{rules['step_size']}, price tick {rules['tick_size']}. "
         )
+    message += (
+        f"Two maker fees cost approximately {fee_budget:.3%} of equal notional. "
+        "Check the actual spacing after rounding when the grid forms. "
+    )
     return {
         "status": "limited" if limited else "runtime_checks_required",
+        "allocation": str(allocation),
+        "bootstrap_target": str(bootstrap),
+        "quote_target_after_bootstrap": str(allocation - bootstrap),
+        "two_maker_fee_fraction": str(fee_budget),
         "planned_levels": levels,
         "target_principal": format(target.normalize(), "f") if target is not None else None,
         "message": message + "Executable levels depend on market prices, regime permissions "

@@ -11,6 +11,8 @@ active branches, and worktrees before reserving a number.
 
 ## Decisions so far
 
+- Ticket 58 follow-up (2026-12-12) — [test6 execution review](../../analysis-reports/test6-grid-review/README.md). Bootstrap event parity and planned grid prices restored for new runs. Original artifacts stay immutable. Two fills, one closed trade and zero paired cycles were reproduced.
+
 - Ticket 150 — resolved on `codex/ticket-150-research-studio-accessibility`. Research Studio now has one main landmark, a keyboard skip link, stable modal focus and keyboard containment, accessible chart controls/data, and audit deep-link focus after delayed evidence. Focused Vitest, typecheck/build, and three browser checks passed; the unit tests used a temporary uncommitted Testing Library resolver. No Search job was submitted. See [Ticket 150](issues/150-research-studio-accessibility.md).
 
 - Ticket 139 — resolved on `codex/ticket-139-results-catalogue-token`. Results cache identity now uses project-scoped lifecycle and benchmark content while ignoring heartbeat-only writes. Focused Ticket 57/68 checks passed; no Search job was submitted. See [Ticket 139](issues/139-results-catalogue-token.md).
