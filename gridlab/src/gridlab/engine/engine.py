@@ -133,6 +133,10 @@ class EngineResult:
     realized_pnl: float
     periods_per_year: float
     bars: int
+    # Ordered allocation-equity marks used for versioned historical risk.
+    risk_equity: list[float] = field(default_factory=list)
+    drawdown_policy_identity: str | None = None
+    intrabar_order_ambiguous: bool = False
     timing: EngineTiming = field(default_factory=EngineTiming)
     liquidated: bool = False
     executed_quote_notional: float = 0.0
@@ -353,11 +357,13 @@ class BacktestEngine:
         equity_low: list[float] = []
         closes: list[float] = []
         invested_curve: list[float] = []   # per-bar fraction of equity in the asset
+        risk_equity_curve: list[float] = [float(cfg.initial_cash)]
         fills_log: list[Fill] = []
         exact_fill_cursor = 0
         events: list[object] = []
         rejections: dict[str, int] = {}
         liquidated = False
+        intrabar_order_ambiguous = False
 
         conservative = cfg.fill.mode is FillMode.CONSERVATIVE
         part = cfg.fill.participation
@@ -609,6 +615,7 @@ class BacktestEngine:
             qty_override: Optional[float] = None,
         ) -> float:
             """Fill (part of) an order at `price`. Returns filled qty."""
+            nonlocal intrabar_order_ambiguous
             qty = (
                 order.remaining_qty
                 if qty_override is None
@@ -720,6 +727,11 @@ class BacktestEngine:
                 fee_asset=fee_asset,
             )
             ledger.apply_fill(fill, bar_index=idx)
+            # Execution price is an ordered, known observation after this fill.
+            # Candle extrema remain a separately declared ambiguous envelope.
+            risk_equity_curve.append(ledger.equity(price))
+            if candle.high != candle.low:
+                intrabar_order_ambiguous = True
             fills_log.append(fill)
             events.append(OrderFilledEvent(idx, candle.timestamp, fill))
             order.filled_qty += qty
@@ -907,6 +919,30 @@ class BacktestEngine:
             )
             _execute(tmp, price, Liquidity.TAKER, candle, idx, "flatten")
 
+        def record_intrabar_extrema(candle: Candle) -> None:
+            """Record conservative high-then-low marks while inventory is stable.
+
+            OHLC candles do not reveal whether the low or high came first. The
+            declared policy orders high before low to retain the conservative
+            peak-to-trough bound when no intrabar fill changes the allocation.
+            """
+            nonlocal intrabar_order_ambiguous
+            net = ledger.net_qty
+            if cfg.market_type is MarketType.SPOT:
+                base_cash = ledger.cash
+                marks = (
+                    base_cash + max(net, 0.0) * candle.high,
+                    base_cash + max(net, 0.0) * candle.low,
+                )
+            else:
+                marks = (
+                    ledger.cash + ledger.unrealized_pnl(candle.high),
+                    ledger.cash + ledger.unrealized_pnl(candle.low),
+                )
+            risk_equity_curve.extend(marks)
+            if candle.high != candle.low:
+                intrabar_order_ambiguous = True
+
         def record_equity(candle: Candle) -> None:
             net = ledger.net_qty
             if cfg.market_type is MarketType.SPOT:
@@ -918,6 +954,7 @@ class BacktestEngine:
                 equity_low.append(ledger.cash + ledger.unrealized_pnl(candle.low))
             timestamps.append(candle.timestamp)
             eq = ledger.equity(candle.close)
+            risk_equity_curve.append(eq)
             equity_curve.append(eq)
             closes.append(candle.close)
             # Fraction of equity currently deployed in the asset (capital usage).
@@ -968,6 +1005,7 @@ class BacktestEngine:
                     fee_asset=fee_asset,
                 )
                 ledger.apply_fill(boot, bar_index=0)
+                risk_equity_curve.append(ledger.equity(c0.open))
                 fills_log.append(boot)
                 if accounting is not None:
                     accounting.bootstrap_fill(boot)
@@ -994,10 +1032,15 @@ class BacktestEngine:
         optimistic_pending_fills: tuple[Fill, ...] = ()
         for idx, candle in enumerate(candles):
             bar_fills_start = len(fills_log)
+            # Open is observed before any order on this candle can change the
+            # allocation; later BUYs cannot inherit earlier prices.
+            risk_equity_curve.append(ledger.equity(candle.open))
 
             if conservative:
                 match_resting(candle, idx)
                 check_liquidation(candle, idx)
+                if len(fills_log) == bar_fills_start:
+                    record_intrabar_extrema(candle)
                 fills_this_bar = tuple(fills_log[bar_fills_start:])
                 exact_fills = tuple(fills_log[exact_fill_cursor:])
                 exact_inputs = exact_decision_inputs(
@@ -1026,9 +1069,14 @@ class BacktestEngine:
                     exact_order_decision_provider is not None,
                 )
                 optimistic_pending_fills = ()
+                extrema_mark_start = len(risk_equity_curve)
+                record_intrabar_extrema(candle)
                 apply_actions(strategy.on_bar(ctx), candle, idx, created_bar=idx - 1)
                 exact_fill_cursor = len(fills_log)
+                fill_count_before_matching = len(fills_log)
                 optimistic_pending_fills = match_resting(candle, idx)
+                if len(fills_log) > fill_count_before_matching:
+                    del risk_equity_curve[extrema_mark_start:extrema_mark_start + 2]
                 check_liquidation(candle, idx)
 
             record_equity(candle)
@@ -1050,9 +1098,16 @@ class BacktestEngine:
                 exact_inputs,
                 exact_order_decision_provider is not None,
             )
+            finish_fills_start = len(fills_log)
             apply_actions(strategy.on_finish(ctx_end), last, n - 1, created_bar=n - 1)
             if equity_curve:
                 equity_curve[-1] = ledger.equity(last.close)
+                # Retain the execution mark and record the terminal close only
+                # when it contributes a different observed equity value.
+                if len(fills_log) > finish_fills_start and risk_equity_curve:
+                    terminal_close_mark = ledger.equity(last.close)
+                    if terminal_close_mark != risk_equity_curve[-1]:
+                        risk_equity_curve.append(terminal_close_mark)
 
         replay_seconds = perf_counter() - replay_started
         if matcher is not None:
@@ -1092,6 +1147,9 @@ class BacktestEngine:
             equity_low=equity_low,
             close=closes,
             invested_frac=invested_curve,
+            risk_equity=risk_equity_curve,
+            drawdown_policy_identity="gridlab-causal-mark-v1",
+            intrabar_order_ambiguous=intrabar_order_ambiguous,
             closed_trades=ledger.closed_trades,
             fills=fills_log,
             events=events,

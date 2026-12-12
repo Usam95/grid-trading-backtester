@@ -577,6 +577,7 @@ def test_selected_candidate_overview_preserves_fixture_metrics_and_gate_state(tm
     assert detail.result_id.startswith("research-result:")
     assert detail.overview.net_return == Decimal("0.1")
     assert detail.overview.max_drawdown == Decimal("-0.04")
+    assert any("no recorded causal marking policy" in item for item in detail.overview.limitations)
     assert detail.overview.fees_paid == Decimal("2.5")
     assert detail.overview.completed_paired_cycles == 3
     assert detail.overview.terminal_result.status == "not_triggered"

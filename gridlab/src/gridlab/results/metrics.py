@@ -104,6 +104,7 @@ class MetricContext:
     fees_paid: float
     n_trials: int = 1
     invested_frac: np.ndarray = field(default_factory=lambda: np.array([], dtype=float))
+    risk_equity: np.ndarray = field(default_factory=lambda: np.array([], dtype=float))
 
 
 MetricFn = Callable[[MetricContext], float | None]
@@ -148,16 +149,18 @@ def _total_return(c: MetricContext) -> float:
 
 
 @REGISTRY.register("cagr")
-def _cagr(c: MetricContext) -> float:
-    if c.equity.size < 2 or c.initial_cash <= 0:
-        return 0.0
+def _cagr(c: MetricContext) -> float | None:
+    if c.equity.size < 2 or c.initial_cash <= 0 or c.periods_per_year <= 0:
+        return None
     years = c.equity.size / c.periods_per_year
-    if years <= 0:
-        return 0.0
     growth = c.equity[-1] / c.initial_cash
-    if growth <= 0:
-        return -1.0
-    return float(growth ** (1.0 / years) - 1.0)
+    if years <= 0 or growth <= 0 or not math.isfinite(growth):
+        return None
+    exponent = math.log(growth) / years
+    if exponent > math.log(float.fromhex("0x1.fffffffffffffp+1023")):
+        return None
+    value = math.expm1(exponent)
+    return float(value) if math.isfinite(value) else None
 
 
 @REGISTRY.register("volatility_annual")
@@ -193,8 +196,23 @@ def _sortino(c: MetricContext) -> float:
 
 
 @REGISTRY.register("max_drawdown")
-def _max_dd(c: MetricContext) -> float:
-    """Intrabar max drawdown: running peak from highs, troughs from lows."""
+def _max_dd(c: MetricContext) -> float | None:
+    """Causal drawdown over opening allocation and ordered execution marks."""
+    marks = c.risk_equity if c.risk_equity.size else c.equity
+    if marks.size == 0:
+        return None
+    peak = -math.inf
+    max_dd = 0.0
+    for value in marks:
+        peak = max(peak, float(value))
+        if peak > 0:
+            max_dd = min(max_dd, (float(value) - peak) / peak)
+    return float(max_dd)
+
+
+@REGISTRY.register("intrabar_max_drawdown")
+def _legacy_intrabar_max_dd(c: MetricContext) -> float:
+    """Legacy OHLC envelope metric; chronology/state timing remain unresolved."""
     if c.equity_high.size == 0:
         return 0.0
     peak = -math.inf
@@ -202,8 +220,7 @@ def _max_dd(c: MetricContext) -> float:
     for hi, lo in zip(c.equity_high, c.equity_low):
         peak = max(peak, hi)
         if peak > 0:
-            dd = (lo - peak) / peak
-            max_dd = min(max_dd, dd)
+            max_dd = min(max_dd, (lo - peak) / peak)
     return float(max_dd)
 
 
@@ -226,12 +243,13 @@ def _max_dd_duration(c: MetricContext) -> float:
 
 
 @REGISTRY.register("calmar")
-def _calmar(c: MetricContext) -> float:
+def _calmar(c: MetricContext) -> float | None:
     mdd = _max_dd(c)
     cagr = _cagr(c)
     if mdd is None or cagr is None or mdd >= 0:
-        return 0.0
-    return cagr / abs(mdd)
+        return None
+    value = cagr / abs(mdd)
+    return float(value) if math.isfinite(value) else None
 
 
 @REGISTRY.register("fee_drag")
@@ -496,6 +514,7 @@ def compute_metrics(result, n_trials: int = 1) -> dict[str, float | None]:
         fees_paid=result.fees_paid,
         n_trials=n_trials,
         invested_frac=np.asarray(getattr(result, "invested_frac", []), dtype=float),
+        risk_equity=np.asarray(getattr(result, "risk_equity", []), dtype=float),
     )
     metrics = REGISTRY.compute_all(ctx)
     # Augment with non-registry scalars.
@@ -504,5 +523,5 @@ def compute_metrics(result, n_trials: int = 1) -> dict[str, float | None]:
     metrics["fees_paid"] = float(result.fees_paid)
     metrics["bars"] = int(result.bars)
     metrics["liquidated"] = bool(result.liquidated)
-    metrics["exposure_bars"] = int(result.bars)
+    metrics["exposure_bars"] = int(np.count_nonzero(ctx.invested_frac > 0.0))
     return metrics

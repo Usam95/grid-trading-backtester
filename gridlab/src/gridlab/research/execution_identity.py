@@ -20,7 +20,7 @@ from gridlab.research.execution_policy import (
 
 
 EXECUTION_CONFIGURATION_SCHEMA = "execution-configuration/v1"
-EVIDENCE_POLICY_IDENTITY = "ticket16-18-development-hard-gates/v1"
+EVIDENCE_POLICY_IDENTITY = "ticket16-18-development-hard-gates/v2"
 
 _NON_EXECUTION_KEYS = {
     "data",
