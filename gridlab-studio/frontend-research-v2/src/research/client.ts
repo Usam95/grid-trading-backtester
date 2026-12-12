@@ -600,3 +600,12 @@ function candidateTrialPath(projectId: string, jobId: string, ordinal: number): 
   return `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/search-jobs/` +
     `${encodeURIComponent(jobId)}/trials/${ordinal}`;
 }
+
+export function searchResultEvidenceDownloadPath(
+  projectId: string,
+  jobId: string,
+  ordinal: number,
+  resultId: string,
+): string {
+  return `${candidateTrialPath(projectId, jobId, ordinal)}/export?result_id=${encodeURIComponent(resultId)}`;
+}

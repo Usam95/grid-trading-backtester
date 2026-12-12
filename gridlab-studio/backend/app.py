@@ -27,6 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     JSONResponse,
     RedirectResponse,
+    Response,
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
@@ -239,6 +240,10 @@ from backend.research_results import (
     build_search_trial_result,
     build_search_trial_bar_range,
     build_search_trial_section,
+)
+from backend.research_evidence_export import (
+    EvidenceExportError,
+    build_search_trial_evidence_export,
 )
 from backend.research_data_selection import (
     bind_data_selection,
@@ -3419,6 +3424,50 @@ def get_research_selected_result(
         raise _research_api_error("result_integrity_failure", exc) from exc
     except StaleResultError as exc:
         raise _research_api_error("stale_result", exc) from exc
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/results/"
+    "search-jobs/{job_id}/trials/{ordinal}/export",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Canonical, digest-checked portable evidence bundle.",
+            "content": {"application/json": {"schema": {"type": "object"}}},
+        },
+        **research_api_error_responses(404, 409, 410, 500),
+    },
+)
+def export_research_selected_result(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    result_id: str = Query(min_length=1),
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> Response:
+    """Download one identity-bound, bounded portable evidence bundle."""
+    try:
+        encoded = build_search_trial_evidence_export(
+            project_id, job_id, ordinal, result_id, store
+        )
+    except KeyError as exc:
+        raise _research_api_error("result_not_found", exc) from exc
+    except ResultIdentityMismatchError as exc:
+        raise _research_api_error("result_identity_mismatch", exc) from exc
+    except ResultArtifactIntegrityError as exc:
+        raise _research_api_error("result_integrity_failure", exc) from exc
+    except StaleResultError as exc:
+        raise _research_api_error("stale_result", exc) from exc
+    except EvidenceExportError as exc:
+        raise _research_api_error("result_integrity_failure", exc) from exc
+    return Response(
+        content=encoded,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="research-evidence-{ordinal}.json"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.post(

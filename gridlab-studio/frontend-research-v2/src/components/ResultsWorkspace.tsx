@@ -15,6 +15,7 @@ import type {
   QualificationTrack,
 } from "../research/port";
 import { ProjectError } from "../research/port";
+import { searchResultEvidenceDownloadPath } from "../research/client";
 import {
   backendStatusValue,
   evidencePassOutcome,
@@ -1192,6 +1193,18 @@ function SelectedResultView({
             <BenchmarkDifferences comparison={result.benchmark_comparison} />
           )}
           <Limitations values={result.overview.limitations ?? []} />
+          {result.job_type !== "benchmark" && result.lifecycle === "completed" &&
+            result.candidate_ordinal != null && (
+              <a
+                className="button button--ghost"
+                href={searchResultEvidenceDownloadPath(
+                  project.id, result.job_id, result.candidate_ordinal, result.result_id,
+                )}
+                download
+              >
+                Download result evidence
+              </a>
+            )}
         </section>
       )}
 

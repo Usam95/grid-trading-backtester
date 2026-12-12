@@ -28254,6 +28254,130 @@
         "summary": "Get Research Candidate Evidence"
       }
     },
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/export": {
+      "get": {
+        "description": "Download one identity-bound, bounded portable evidence bundle.",
+        "operationId": "export_research_selected_result_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Result Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Canonical, digest-checked portable evidence bundle."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          }
+        },
+        "summary": "Export Research Selected Result"
+      }
+    },
     "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/robustness-job": {
       "post": {
         "operationId": "submit_research_candidate_robustness_job_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__robustness_job_post",

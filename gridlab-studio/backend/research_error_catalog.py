@@ -32,7 +32,8 @@ _ERRORS: dict[ResearchApiErrorCode, _ResearchError] = {
         400,
         "Search cannot start because its current plan is invalid.",
         False,
-        "Review the Search preview, correct its listed issues, then preview Search again.",
+        "Review the Search preview. If capacity is unqualified, have the current "
+        "workload qualified on this workstation before retrying.",
     ),
     "research_temporarily_unavailable": _ResearchError(
         503,

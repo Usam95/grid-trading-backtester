@@ -1358,6 +1358,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Research Selected Result
+         * @description Download one identity-bound, bounded portable evidence bundle.
+         */
+        get: operations["export_research_selected_result_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/robustness-job": {
         parameters: {
             query?: never;
@@ -12843,6 +12863,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchCandidateEvidence"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+        };
+    };
+    export_research_selected_result_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__export_get: {
+        parameters: {
+            query: {
+                result_id: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+                ordinal: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Canonical, digest-checked portable evidence bundle. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
                 };
             };
             /** @description Stable, safe Research API error with recovery guidance. */

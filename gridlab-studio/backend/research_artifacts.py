@@ -878,6 +878,7 @@ def iter_partition_payloads(
                     "final_equity",
                     "fees_paid",
                     "metrics",
+                    "rejections",
                     "benchmarks",
                     "execution_provenance",
                     "equity_curve",

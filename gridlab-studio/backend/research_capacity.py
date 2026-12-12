@@ -12,16 +12,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from backend.schemas import ResearchCapacityCalibration, ResearchCapacityLimit
 from gridlab.canonical._identity import content_identity
+from gridlab.research.development_holdout import (
+    CONTRACT_SCHEMA as DEVELOPMENT_CALENDAR_SCHEMA,
+    HOLDOUT_MONTHS,
+    ROLLING_FOLDS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
+    derive_window_contract,
+)
 
 
 CAPACITY_QUALIFICATION_SCHEMA_VERSION = "research-capacity-qualification/v1"
@@ -29,6 +38,29 @@ CAPACITY_CALIBRATION_SCHEMA_VERSION = "research-capacity-calibration/v1"
 CAPACITY_WORKLOAD_VERSION = "research-capacity-workloads/v1"
 CAPACITY_REPORT_RELATIVE_PATH = Path(
     "analysis-reports/research-capacity-qualification.json"
+)
+SELECTED_CAPACITY_RECEIPT_SCHEMA_VERSION = "selected-search-capacity-receipt/v1"
+SELECTED_CAPACITY_RECEIPT_IDENTITY_SCHEMA = "selected-search-capacity-receipt-identity/v1"
+SELECTED_CAPACITY_RECEIPT_RELATIVE_PATH = Path(
+    "gridlab-studio/.studio/research/selected-search-capacity-qualification.json"
+)
+MAX_SELECTED_CAPACITY_RECEIPT_BYTES = 256_000
+TICKET118_SOURCE_START = datetime(2023, 4, 1, tzinfo=timezone.utc)
+TICKET118_DEVELOPMENT_CALENDAR = derive_window_contract(
+    TICKET118_SOURCE_START,
+    training_months=TRAIN_MONTHS,
+    rolling_folds=ROLLING_FOLDS,
+    test_months=TEST_MONTHS,
+    holdout_months=HOLDOUT_MONTHS,
+)
+TICKET118_DEVELOPMENT_START = datetime.fromisoformat(
+    TICKET118_DEVELOPMENT_CALENDAR["development"]["start"]
+)
+TICKET118_DEVELOPMENT_END = datetime.fromisoformat(
+    TICKET118_DEVELOPMENT_CALENDAR["development"]["end_exclusive"]
+)
+TICKET118_DEVELOPMENT_CALENDAR_IDENTITY = content_identity(
+    DEVELOPMENT_CALENDAR_SCHEMA, TICKET118_DEVELOPMENT_CALENDAR
 )
 
 REPRESENTATIVE_BAR_COUNTS = (1_000, 4_000, 93_000, 525_600)
@@ -742,6 +774,327 @@ def _limit_for(
     )
 
 
+def selected_configuration_capacity_scope(
+    *,
+    dataset_identity: str,
+    range_identity: str,
+    benchmark_artifact_ids: Sequence[str],
+    requested_start: datetime,
+    requested_end: datetime,
+    planned_engine_configuration_identity: str,
+    effective_configuration_identity: str,
+    execution_policy_identity: str,
+    engine_identity: str,
+    range_length_bars: int,
+    source_revision: str | None = None,
+) -> dict[str, Any]:
+    """Build the exact scope a selected-only receipt is allowed to admit."""
+    if requested_start.tzinfo is None or requested_end.tzinfo is None:
+        raise ValueError("selected capacity range timestamps must be timezone aware")
+    start = requested_start.astimezone(timezone.utc)
+    end = requested_end.astimezone(timezone.utc)
+    development_range = ticket118_development_range(start, end)
+    if development_range is None:
+        raise ValueError("selected capacity range is outside Ticket 118 development")
+    current_source_revision = _current_source_revision() or ""
+    measured_source_revision = source_revision or ""
+    scope = {
+        "execution_mode": "selected_configuration",
+        "trial_count": 1,
+        "strict_replay": True,
+        "data_scope": "verified_development_only",
+        "adaptive_execution": False,
+        "diagnostic_mode": False,
+        "automatic_retries": 0,
+        "max_workers": 1,
+        "dataset_identity": dataset_identity,
+        "range_identity": range_identity,
+        "benchmark_artifact_ids": sorted(str(item) for item in benchmark_artifact_ids),
+        "requested_start": development_range["start"],
+        "requested_end_exclusive": development_range["end_exclusive"],
+        "development_calendar_identity": TICKET118_DEVELOPMENT_CALENDAR_IDENTITY,
+        "planned_engine_configuration_identity": planned_engine_configuration_identity,
+        "effective_configuration_identity": effective_configuration_identity,
+        "execution_policy_identity": execution_policy_identity,
+        "engine_identity": engine_identity,
+        "range_length_bars": max(0, int(range_length_bars)),
+        "source_revision": (
+            measured_source_revision
+            if measured_source_revision == current_source_revision
+            else ""
+        ),
+        "source_implementation_identity": capacity_implementation_identity() or "",
+        "dependency_identity": dependency_identity() or "",
+        "workstation_identity": workstation_identity(),
+    }
+    scope["scope_identity"] = content_identity(
+        "selected-search-capacity-scope/v1", scope
+    )
+    return scope
+
+
+def ticket118_development_range(
+    start: datetime, end_exclusive: datetime
+) -> dict[str, str] | None:
+    """Prove a half-open selection lies wholly inside Ticket 118 development."""
+    if start.tzinfo is None or end_exclusive.tzinfo is None:
+        return None
+    start = start.astimezone(timezone.utc)
+    end_exclusive = end_exclusive.astimezone(timezone.utc)
+    if not (
+        TICKET118_DEVELOPMENT_START <= start < end_exclusive
+        and end_exclusive <= TICKET118_DEVELOPMENT_END
+        and start.second == 0
+        and start.microsecond == 0
+        and end_exclusive.second == 0
+        and end_exclusive.microsecond == 0
+        and (end_exclusive - start).total_seconds() % 60 == 0
+    ):
+        return None
+    return {
+        "start": start.isoformat(),
+        "end_exclusive": end_exclusive.isoformat(),
+        "calendar_identity": TICKET118_DEVELOPMENT_CALENDAR_IDENTITY,
+    }
+
+
+def selected_capacity_receipt_identity(payload: dict[str, Any]) -> str:
+    """Digest a selected-capacity receipt without its self-referential field."""
+    core = {key: value for key, value in payload.items() if key != "receipt_identity"}
+    return content_identity(SELECTED_CAPACITY_RECEIPT_IDENTITY_SCHEMA, core)
+
+
+def _finite_nonnegative_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value)) and value >= 0
+    except (OverflowError, ValueError):
+        return False
+
+
+def _aware_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def validate_selected_capacity_receipt(
+    payload: object,
+    expected_scope: dict[str, Any],
+) -> dict[str, Any]:
+    """Validate one exact selected-replay receipt without widening its scope."""
+    result: dict[str, Any] = {
+        "admitted": False,
+        "qualification_identity": None,
+        "reasons": [],
+        "scope_identity": expected_scope.get("scope_identity"),
+    }
+    if not isinstance(payload, dict):
+        result["reasons"].append("selected-configuration capacity receipt is missing")
+        return result
+    if payload.get("schema_version") != SELECTED_CAPACITY_RECEIPT_SCHEMA_VERSION:
+        result["reasons"].append("selected-configuration capacity receipt schema is unsupported")
+    receipt_identity = payload.get("receipt_identity")
+    try:
+        computed_receipt_identity = selected_capacity_receipt_identity(payload)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        computed_receipt_identity = None
+    if not isinstance(receipt_identity, str) or receipt_identity != computed_receipt_identity:
+        result["reasons"].append("selected-configuration capacity receipt digest is invalid")
+    if payload.get("scope") != expected_scope:
+        actual = payload.get("scope")
+        differences = sorted(
+            key
+            for key, value in expected_scope.items()
+            if not isinstance(actual, dict) or actual.get(key) != value
+        )
+        result["reasons"].append(
+            "selected-configuration capacity scope does not match the reviewed plan: "
+            + ", ".join(differences or ["scope"])
+        )
+    if not expected_scope.get("source_revision"):
+        result["reasons"].append("current source revision is unavailable")
+    if not expected_scope.get("source_implementation_identity"):
+        result["reasons"].append("current capacity implementation identity is unavailable")
+    if not expected_scope.get("dependency_identity"):
+        result["reasons"].append("current dependency identity is unavailable")
+
+    caps = payload.get("caps")
+    observed = payload.get("observed")
+    required_caps = {
+        "trial_count": 1,
+        "range_length_bars": expected_scope.get("range_length_bars"),
+        "max_elapsed_seconds": None,
+        "max_retries": None,
+        "max_workers": 1,
+        "max_coordinator_cpu_seconds": None,
+        "max_coordinator_peak_rss_bytes": None,
+        "max_worker_cpu_seconds": None,
+        "max_worker_peak_rss_bytes": None,
+        "max_process_tree_peak_rss_bytes": None,
+        "max_staging_peak_bytes": None,
+        "max_durable_write_bytes": None,
+    }
+    if not isinstance(caps, dict) or not isinstance(observed, dict):
+        result["reasons"].append("selected-configuration capacity caps or observations are missing")
+        caps = caps if isinstance(caps, dict) else {}
+        observed = observed if isinstance(observed, dict) else {}
+    else:
+        for key in required_caps:
+            if key not in caps:
+                result["reasons"].append(f"selected-configuration capacity cap {key} is missing")
+        for key in (
+            "trial_count",
+            "range_length_bars",
+            "elapsed_seconds",
+            "retry_count",
+            "workers_used",
+            "coordinator_cpu_seconds",
+            "coordinator_peak_rss_bytes",
+            "worker_cpu_seconds",
+            "worker_peak_rss_bytes",
+            "process_tree_peak_rss_bytes",
+            "staging_peak_bytes",
+            "durable_write_bytes",
+        ):
+            if key not in observed:
+                result["reasons"].append(f"selected-configuration observation {key} is missing")
+        if (
+            type(caps.get("trial_count")) is not int
+            or caps.get("trial_count") != 1
+            or type(observed.get("trial_count")) is not int
+            or observed.get("trial_count") != 1
+        ):
+            result["reasons"].append("selected-configuration qualification must measure exactly one trial")
+        expected_bars = expected_scope.get("range_length_bars")
+        if (
+            type(expected_bars) is not int
+            or type(caps.get("range_length_bars")) is not int
+            or type(observed.get("range_length_bars")) is not int
+            or caps.get("range_length_bars") != expected_bars
+            or observed.get("range_length_bars") != expected_bars
+        ):
+            result["reasons"].append("selected-configuration observed bars do not match the exact admitted range")
+        pairs = (
+            ("elapsed_seconds", "max_elapsed_seconds"),
+            ("retry_count", "max_retries"),
+            ("workers_used", "max_workers"),
+            ("coordinator_cpu_seconds", "max_coordinator_cpu_seconds"),
+            ("coordinator_peak_rss_bytes", "max_coordinator_peak_rss_bytes"),
+            ("worker_cpu_seconds", "max_worker_cpu_seconds"),
+            ("worker_peak_rss_bytes", "max_worker_peak_rss_bytes"),
+            ("process_tree_peak_rss_bytes", "max_process_tree_peak_rss_bytes"),
+            ("staging_peak_bytes", "max_staging_peak_bytes"),
+            ("durable_write_bytes", "max_durable_write_bytes"),
+        )
+        for observed_key, cap_key in pairs:
+            actual_value = observed.get(observed_key)
+            cap_value = caps.get(cap_key)
+            if not _finite_nonnegative_number(actual_value):
+                result["reasons"].append(f"selected-configuration observation {observed_key} is invalid")
+            elif not _finite_nonnegative_number(cap_value):
+                result["reasons"].append(f"selected-configuration cap {cap_key} is invalid")
+            elif actual_value > cap_value:
+                result["reasons"].append(
+                    f"selected-configuration observation {observed_key} exceeded its approved cap"
+                )
+        if type(caps.get("max_retries")) is not int or caps.get("max_retries") != 0:
+            result["reasons"].append("selected-configuration qualification must authorize zero retries")
+        if (
+            type(caps.get("max_workers")) is not int
+            or caps.get("max_workers") != 1
+            or type(observed.get("workers_used")) is not int
+            or observed.get("workers_used") != 1
+        ):
+            result["reasons"].append("selected-configuration qualification requires one worker")
+
+    approval = payload.get("approval")
+    if not isinstance(approval, dict) or approval.get("status") != "APPROVED":
+        result["reasons"].append("selected-configuration workload and resource caps lack explicit approval")
+    else:
+        if approval.get("scope_identity") != expected_scope.get("scope_identity"):
+            result["reasons"].append("selected-configuration approval is bound to a different workload")
+        try:
+            computed_caps_identity = content_identity(
+                "selected-search-capacity-caps/v1", caps
+            )
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            computed_caps_identity = None
+        if approval.get("caps_identity") != computed_caps_identity:
+            result["reasons"].append("selected-configuration approval does not bind the recorded caps")
+        approved_at = _aware_timestamp(approval.get("approved_at"))
+        measured_at = _aware_timestamp(payload.get("measured_at"))
+        if approved_at is None:
+            result["reasons"].append("selected-configuration approval timestamp is missing")
+        if measured_at is None:
+            result["reasons"].append("selected-configuration measurement timestamp is missing")
+        elif approved_at is not None and approved_at >= measured_at:
+            result["reasons"].append("selected-configuration approval must precede measurement")
+
+    if payload.get("qualification_status") != "QUALIFIED":
+        result["reasons"].append("selected-configuration receipt is not marked qualified")
+
+    integrity = payload.get("result_integrity")
+    required_integrity = {
+        "job_status": "COMPLETED",
+        "trial_status": "COMPLETED",
+        "run_artifact_verified": True,
+        "manifest_verified": True,
+        "digest_verified": True,
+    }
+    if not isinstance(integrity, dict) or any(
+        integrity.get(key) != value for key, value in required_integrity.items()
+    ) or (
+        type(integrity.get("completed_trial_count")) is not int
+        or integrity.get("completed_trial_count") != 1
+        or any(
+            not isinstance(integrity.get(key), str) or not integrity.get(key)
+            for key in ("run_identity", "trial_identity", "artifact_id", "manifest_digest")
+        )
+    ):
+        result["reasons"].append(
+            "selected-configuration measurement lacks one completed, digest-verified immutable trial artifact"
+        )
+
+    if not result["reasons"]:
+        result["admitted"] = True
+        result["qualification_identity"] = receipt_identity
+        result["scope"] = expected_scope
+        result["caps"] = caps
+        result["observed"] = observed
+    return result
+
+
+def load_selected_capacity_receipt(
+    expected_scope: dict[str, Any], path: Path | None = None
+) -> dict[str, Any]:
+    """Load and validate the optional exact selected-configuration receipt."""
+    receipt_path = path or Path(__file__).resolve().parents[2] / SELECTED_CAPACITY_RECEIPT_RELATIVE_PATH
+    try:
+        with receipt_path.open("rb") as receipt_file:
+            raw = receipt_file.read(MAX_SELECTED_CAPACITY_RECEIPT_BYTES + 1)
+        if len(raw) > MAX_SELECTED_CAPACITY_RECEIPT_BYTES:
+            return {
+                "admitted": False,
+                "qualification_identity": None,
+                "scope_identity": expected_scope.get("scope_identity"),
+                "reasons": [
+                    "selected-configuration capacity receipt exceeds the local size limit"
+                ],
+            }
+        payload = json.loads(raw.decode("utf-8"))
+    except (OSError, TypeError, ValueError, UnicodeDecodeError, RecursionError):
+        return validate_selected_capacity_receipt(None, expected_scope)
+    return validate_selected_capacity_receipt(payload, expected_scope)
+
+
 def capacity_admission_for_plan(
     *,
     execution_mode: str,
@@ -753,6 +1106,7 @@ def capacity_admission_for_plan(
     finalist_count: int,
     storage_estimate_bytes: int,
     calibration: ResearchCapacityCalibration,
+    selected_capacity_receipt: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the backend-owned pre-execution capacity decision.
 
@@ -784,8 +1138,53 @@ def capacity_admission_for_plan(
         "reasons": [],
         "warnings": [],
     }
+    if selected_capacity_receipt is not None:
+        result["selected_capacity_scope_identity"] = selected_capacity_receipt.get(
+            "scope_identity"
+        )
 
-    if execution_mode == "selected_configuration" and replayable_trial_count == 1:
+    selected_receipt_admitted = bool(
+        execution_mode == "selected_configuration"
+        and selected_capacity_receipt
+        and selected_capacity_receipt.get("admitted") is True
+    )
+    broad_calibration_available = calibration.status not in {
+        "UNQUALIFIED",
+        "ENVIRONMENT_SPECIFIC",
+    }
+    if (
+        execution_mode == "selected_configuration"
+        and replayable_trial_count == 1
+        and not broad_calibration_available
+        and selected_receipt_admitted
+    ):
+        result.update(
+            {
+                "workload_class": "selected-canonical-replay",
+                "status": "BOUNDED",
+                "stage": "selected_configuration",
+                "qualification_identity": selected_capacity_receipt.get(
+                    "qualification_identity"
+                ),
+                "qualification_scope": "exact_selected_configuration_only",
+                "resource_observations": selected_capacity_receipt.get("observed"),
+                "resource_caps": selected_capacity_receipt.get("caps"),
+            }
+        )
+        if (
+            available_bars > MAX_SUPPORTED_SELECTED_REPLAY_BARS
+            or selected_capacity_receipt.get("scope_identity") is None
+            or not isinstance(selected_capacity_receipt.get("scope"), dict)
+            or selected_capacity_receipt["scope"].get("range_length_bars")
+            != available_bars
+            or selected_capacity_receipt["scope"].get("trial_count") != 1
+        ):
+            result["reasons"].append(
+                "selected replay exceeds its exact measured workload scope"
+            )
+        else:
+            result["admitted"] = True
+    elif execution_mode == "selected_configuration" and replayable_trial_count == 1:
         result.update(
             {
                 "workload_class": "selected-canonical-replay",
@@ -865,11 +1264,17 @@ def capacity_admission_for_plan(
     if not result["admitted"]:
         result["status"] = "UNQUALIFIED"
 
-    if calibration.status in {"UNQUALIFIED", "ENVIRONMENT_SPECIFIC"}:
+    if calibration.status in {"UNQUALIFIED", "ENVIRONMENT_SPECIFIC"} and not selected_receipt_admitted:
         result["admitted"] = False
         result["status"] = "UNQUALIFIED"
-        result["reasons"].append(
-            "capacity evidence is not valid for the current workstation/source identity"
+        reasons = (
+            selected_capacity_receipt.get("reasons", [])
+            if selected_capacity_receipt is not None
+            else []
+        )
+        result["reasons"].extend(
+            reasons
+            or ["capacity evidence is not valid for the current workstation/source identity"]
         )
     elif result["admitted"]:
         result["warnings"].extend(

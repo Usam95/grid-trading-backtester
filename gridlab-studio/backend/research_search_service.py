@@ -102,6 +102,27 @@ SEARCH_PROGRESS_FLUSH_INTERVAL_SECONDS = 0.5
 logger = logging.getLogger(__name__)
 
 
+def _selected_receipt_constrains_execution(preview: Any) -> bool:
+    validation = getattr(preview, "validation_plan", None)
+    boundary = validation.get("capacity_boundary") if isinstance(validation, dict) else None
+    return bool(
+        isinstance(boundary, dict)
+        and boundary.get("qualification_scope") == "exact_selected_configuration_only"
+        and boundary.get("admitted") is True
+    )
+
+
+def _process_pool_kwargs(*, selected_receipt: bool, diagnostic_mode: bool) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {}
+    if diagnostic_mode:
+        kwargs["diagnostic_mode"] = True
+    if selected_receipt:
+        # The receipt scope measures one attempt. BoundedProcessPool otherwise
+        # retries a failed task once by default, outside that approved envelope.
+        kwargs["max_retries"] = 0
+    return kwargs
+
+
 class ResearchSearchServiceError(ValueError):
     """A bounded plan/admission failure suitable for an HTTP 400 response."""
 
@@ -750,6 +771,7 @@ class ResearchSearchApplicationService:
                 stage_remaining=sum(trial.status == "PENDING" for trial in trials),
                 consumed_budget=sum(trial.status != "PENDING" for trial in trials),
                 remaining_budget=sum(trial.status == "PENDING" for trial in trials),
+                max_attempts=(1 if _selected_receipt_constrains_execution(preview) else 3),
                 eta_confidence="low",
                 holdout_exposed=False,
                 invalid_trials=sum(trial.status == "INVALID" for trial in trials),
@@ -785,6 +807,7 @@ class ResearchSearchApplicationService:
         legacy_compatibility: bool,
         diagnostic_mode: bool = False,
         pool: BoundedProcessPool | None = None,
+        max_retries: int | None = None,
     ) -> dict[str, Any]:
         """Coordinate bounded processes while retaining durable ownership here."""
         worker_count = conservative_worker_count(workers)
@@ -1413,6 +1436,8 @@ class ResearchSearchApplicationService:
                 # Keep the default constructor call unchanged for compatibility
                 # injectors; tracing is an explicit opt-in diagnostic boundary.
                 pool_kwargs["diagnostic_mode"] = True
+            if max_retries is not None:
+                pool_kwargs["max_retries"] = max_retries
             pool = BoundedProcessPool(worker_count, **pool_kwargs)
         try:
             pool_started = time.perf_counter() if record_wall_intervals else None
@@ -2200,9 +2225,10 @@ class ResearchSearchApplicationService:
         )
         parallel_pool: BoundedProcessPool | None = None
         if parallel_enabled:
-            pool_kwargs: dict[str, Any] = {}
-            if diagnostic_mode:
-                pool_kwargs["diagnostic_mode"] = True
+            pool_kwargs = _process_pool_kwargs(
+                selected_receipt=_selected_receipt_constrains_execution(claimed.preview),
+                diagnostic_mode=diagnostic_mode,
+            )
             parallel_pool = BoundedProcessPool(workers, **pool_kwargs)
             if hasattr(parallel_pool, "reuse_workers"):
                 parallel_pool.reuse_workers = True
@@ -2545,6 +2571,13 @@ class ResearchSearchApplicationService:
         cache_scope = RESEARCH_CACHE.begin_scope()
         legacy_compatibility = claimed.result_storage != "artifacts"
         try:
+            if _selected_receipt_constrains_execution(claimed.preview):
+                # The exact selected-only receipt admits one worker and zero retries.
+                if diagnostic_mode:
+                    raise ResearchSearchServiceError(
+                        "diagnostic execution is outside the exact selected-configuration capacity receipt"
+                    )
+                workers = 1
             if (
                 claimed.request.execution_mode == "parameter_search"
                 and claimed.preview.deterministic_policy
@@ -2650,6 +2683,11 @@ class ResearchSearchApplicationService:
                     workers=workers,
                     legacy_compatibility=legacy_compatibility,
                     diagnostic_mode=diagnostic_mode,
+                        max_retries=(
+                            0
+                            if _selected_receipt_constrains_execution(claimed.preview)
+                            else None
+                        ),
                 )
             else:
                 if repository_root is None:

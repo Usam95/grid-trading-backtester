@@ -1224,6 +1224,22 @@ describe("ResultsWorkspace", () => {
     expect(getSection).toHaveBeenCalledTimes(1);
   });
 
+  it("offers a download scoped to the exact selected Search result", async () => {
+    const port = resultsPort();
+    render(<ResultsWorkspace port={port} project={PROJECT} selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    const link = await screen.findByRole("link", { name: "Download result evidence" });
+    expect(link.getAttribute("href")).toBe(
+      `/api/studio/research/projects/${encodeURIComponent(PROJECT.id)}/results/search-jobs/search-57/trials/0/export?result_id=research-result%3A57`,
+    );
+    expect(link.hasAttribute("download")).toBe(true);
+  });
+
   it("shows an exact-result failure and never falls back to the latest catalogue item", async () => {
     const port = resultsPort({
       getSelectedSearchResult: vi.fn(async () => {

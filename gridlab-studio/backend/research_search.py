@@ -58,6 +58,9 @@ from backend.research_static_feasibility import review_static_grid_feasibility
 from backend.research_capacity import (
     capacity_admission_for_plan,
     capacity_calibration_for_plan,
+    load_selected_capacity_receipt,
+    selected_configuration_capacity_scope,
+    ticket118_development_range,
 )
 from backend.research_admissibility import evaluate_search_trial_admissibility
 from backend.research_identity import build_research_build_provenance
@@ -1546,6 +1549,89 @@ def build_search_plan(
                 "selection_metric_identity": SEARCH_SELECTION_METRIC_IDENTITY,
             }
         )
+    replayable_count = sum(trial.status == "PENDING" for trial in trials)
+    capacity_calibration = capacity_calibration_for_plan(
+        available_bars=available_bars,
+        trial_count=replayable_count,
+    )
+    storage_estimate_bytes = replayable_count * max(20_000, available_bars * 256)
+    projected_canonical_trial_count = (
+        replayable_count
+        if request.execution_mode == "selected_configuration"
+        else replayable_count
+        + stage_budgets["local_refinement"]
+        + stage_budgets["finalist_replay"]
+    )
+    selected_capacity_receipt = None
+    selected_scope = None
+    if (
+        request.execution_mode == "selected_configuration"
+        and replayable_count == 1
+        and capacity_calibration.status in {"UNQUALIFIED", "ENVIRONMENT_SPECIFIC"}
+        and selection.role == "strict_replay"
+        and selection.strict_replay_readiness == "ready"
+        and ticket118_development_range(
+            selection.requested_start, selection.requested_end
+        ) is not None
+        and trials[0].planned_engine_configuration_identity
+        and trials[0].planned_execution_identity
+    ):
+        effective_execution = {
+            key: configuration.effective.get(key)
+            for key in ("fill", "fees", "slippage", "exchange_rules")
+        }
+        selected_scope = selected_configuration_capacity_scope(
+            dataset_identity=selection.dataset_identity,
+            range_identity=selection.range_identity,
+            benchmark_artifact_ids=benchmark.artifact_ids,
+            requested_start=selection.requested_start,
+            requested_end=selection.requested_end,
+            planned_engine_configuration_identity=trials[0].planned_engine_configuration_identity,
+            effective_configuration_identity=content_identity(
+                "ticket177-effective-configuration/v1", configuration.effective
+            ),
+            execution_policy_identity=content_identity(
+                "ticket177-strict-replay-policy/v1",
+                {
+                    "strict_replay": True,
+                    "execution_mode": request.execution_mode,
+                    "engine_identity": SEARCH_ENGINE_IDENTITY,
+                    "planned_execution_identity": trials[0].planned_execution_identity,
+                    "effective_execution": effective_execution,
+                },
+            ),
+            engine_identity=SEARCH_ENGINE_IDENTITY,
+            range_length_bars=available_bars,
+            source_revision=build_provenance.source_revision,
+        )
+        selected_capacity_receipt = load_selected_capacity_receipt(selected_scope)
+    capacity_boundary = capacity_admission_for_plan(
+        execution_mode=request.execution_mode,
+        available_bars=available_bars,
+        requested_trial_count=generated_count,
+        replayable_trial_count=replayable_count,
+        projected_canonical_trial_count=projected_canonical_trial_count,
+        raw_combination_count=raw_count,
+        finalist_count=stage_budgets["finalist_replay"],
+        storage_estimate_bytes=storage_estimate_bytes,
+        calibration=capacity_calibration,
+        selected_capacity_receipt=selected_capacity_receipt,
+    )
+    if (
+        request.execution_mode == "selected_configuration"
+        and replayable_count == 1
+        and capacity_calibration.status in {"UNQUALIFIED", "ENVIRONMENT_SPECIFIC"}
+        and ticket118_development_range(
+            selection.requested_start, selection.requested_end
+        )
+        is None
+    ):
+        capacity_boundary["admitted"] = False
+        capacity_boundary["status"] = "UNQUALIFIED"
+        capacity_boundary["reasons"].append(
+            "exact selected-configuration capacity receipt supports only verified ranges wholly inside "
+            "the Ticket 118 development interval [2023-04-01, 2026-02-01) UTC"
+        )
     family_payload = {
         "engine_identity": SEARCH_ENGINE_IDENTITY,
         "build_identity": build_provenance.build_identity,
@@ -1563,12 +1649,15 @@ def build_search_plan(
         "seed": seed,
         "trials": [trial.parameters for trial in trials],
     }
+    if capacity_boundary.get("qualification_identity"):
+        family_payload["selected_capacity_qualification_identity"] = capacity_boundary[
+            "qualification_identity"
+        ]
     family_identity = content_identity("research-search-family/v2", family_payload)
     fixed = _flatten(configuration.effective)
     for path in domain_by_path:
         fixed.pop(path, None)
     search_parameters = {domain.path: domain.values for domain in normalized}
-    replayable_count = sum(trial.status == "PENDING" for trial in trials)
     total_work = replayable_count * max(available_bars, 1)
     if total_work <= 100_000:
         estimated_work = "small"
@@ -1598,29 +1687,6 @@ def build_search_plan(
             "Source/build provenance is not portable; completed evidence remains "
             "auditable but cannot qualify as candidate evidence."
         )
-    capacity_calibration = capacity_calibration_for_plan(
-        available_bars=available_bars,
-        trial_count=replayable_count,
-    )
-    storage_estimate_bytes = replayable_count * max(20_000, available_bars * 256)
-    projected_canonical_trial_count = (
-        replayable_count
-        if request.execution_mode == "selected_configuration"
-        else replayable_count
-        + stage_budgets["local_refinement"]
-        + stage_budgets["finalist_replay"]
-    )
-    capacity_boundary = capacity_admission_for_plan(
-        execution_mode=request.execution_mode,
-        available_bars=available_bars,
-        requested_trial_count=generated_count,
-        replayable_trial_count=replayable_count,
-        projected_canonical_trial_count=projected_canonical_trial_count,
-        raw_combination_count=raw_count,
-        finalist_count=stage_budgets["finalist_replay"],
-        storage_estimate_bytes=storage_estimate_bytes,
-        calibration=capacity_calibration,
-    )
     if not capacity_boundary["admitted"]:
         errors.append(
             "capacity boundary rejected this workload: "
