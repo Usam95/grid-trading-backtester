@@ -19,9 +19,10 @@ from gridlab.core.enums import FillMode, MarketType, Side
 from gridlab.core.models import Candle
 from gridlab.data.source import InMemoryDataSource
 from gridlab.engine.engine import BacktestEngine
+from gridlab.research.execution_policy import engine_execution_assumptions
 from gridlab.strategy.base import Strategy
 from gridlab.strategy.grid import GridStrategy
-from gridlab.strategy.policies.sizing import FixedBaseSizing
+from gridlab.strategy.policies.sizing import FixedBaseSizing, FixedQuoteSizing
 
 
 UTC = timezone.utc
@@ -370,3 +371,112 @@ def test_invalid_ohlc_rejected_before_strategy_preparation_or_bootstrap() -> Non
 
     assert not strategy.prepared
     assert not strategy.started
+
+
+@pytest.mark.parametrize("offset", [-1, 0], ids=["reversed", "duplicate"])
+def test_direct_replay_rejects_non_increasing_timestamps_before_strategy_preparation(offset: int) -> None:
+    class TrackingStrategy(Strategy):
+        prepared = False
+
+        def prepare_run(self, candles, config=None):  # type: ignore[no-untyped-def]
+            self.prepared = True
+
+        def on_start(self, ctx):  # type: ignore[no-untyped-def]
+            return []
+
+        def on_bar(self, ctx):  # type: ignore[no-untyped-def]
+            return []
+
+    data = _data([(100, 101, 99, 100, 10), (100, 101, 99, 100, 10)])
+    data._candles[1] = Candle(
+        data._candles[0].timestamp + timedelta(minutes=offset), 100, 101, 99, 100, 10, 1
+    )
+    strategy = TrackingStrategy()
+
+    with pytest.raises(ValueError, match="timestamps"):
+        BacktestEngine(_config(bootstrap=BootstrapConfig(base_fraction=0.5))).run(data, strategy)
+
+    assert not strategy.prepared
+
+
+def test_effective_engine_assumptions_are_versioned_and_bind_cost_and_venue_rules() -> None:
+    base = engine_execution_assumptions(_config())
+    changed = engine_execution_assumptions(
+        _config(fees=FeeConfig(maker=0.001, taker=0.002))
+    )
+    closed = engine_execution_assumptions(
+        _config(), closure_evidence="source_declares_closed_bars"
+    )
+
+    assert base["policy"]["semantics_version"]
+    assert base["policy"]["ordering_policy"]["version"] == "engine-two-leg-trigger-sorted/v1"
+    assert base["policy"]["effective_configuration"]["fees"]["maker"] == 0.0
+    assert changed["policy_identity"] != base["policy_identity"]
+    assert closed["policy_identity"] == base["policy_identity"]
+    assert closed["closure_evidence"] == "source_declares_closed_bars"
+
+
+def test_optimistic_facade_emits_matching_effective_assumption_identity() -> None:
+    from gridlab.api.facade import BacktestSpec, _build_config, run_backtest
+
+    spec = BacktestSpec.from_dict(
+        {
+            "symbol": "BTCUSDT",
+            "initial_cash": 1_000,
+            "fill": {"mode": "optimistic"},
+            "grid": {"levels": 3, "lower": 90, "upper": 110, "direction": "long"},
+            "sizing": {"mode": "fixed_quote", "value": 100},
+            "data": {"kind": "synthetic", "n": 8, "seed": 2},
+        }
+    )
+    result = run_backtest(spec)
+    expected = engine_execution_assumptions(_build_config(spec))
+
+    assert result["execution_assumptions"] == expected
+    assert expected["policy"]["fill_mode"] == "optimistic"
+    assert expected["policy"]["resting_order_eligibility"] == "placement_candle"
+    assert expected["policy"]["fee_asset_policy"]["sell_fee_asset"] == "quote"
+
+
+def test_unfunded_legacy_recenter_retains_old_epoch_and_backed_order() -> None:
+    class ScheduledRecenter:
+        def should_recenter(self, plan, ctx):  # type: ignore[no-untyped-def]
+            return ctx.bar_index >= 2
+
+    class TwoPlanGrid(GridStrategy):
+        def _candidate_plan(self, ctx):  # type: ignore[no-untyped-def]
+            if ctx.bar_index < 2:
+                levels = [80.0, 100.0, 120.0]
+            else:
+                levels = [20.0, 40.0, 60.0, 80.0, 100.0]
+            self._last_candidate_activation_rung_index = 1 if ctx.bar_index < 2 else 2
+            self._last_candidate_logical_levels = tuple(levels)
+            self._last_candidate_buy_prices = tuple(levels)
+            self._last_candidate_sell_prices = tuple(levels)
+            return levels[0], levels[-1], levels
+
+    strategy = TwoPlanGrid.from_config(
+        GridConfig(levels=3, lower=80, upper=120, direction="long"),
+        FixedQuoteSizing(500.0),
+    )
+    strategy.recenter_policy = ScheduledRecenter()
+    result = BacktestEngine(_config()).run(
+        _data(
+            [
+                (100, 101, 99, 100, 100),
+                (100, 101, 79, 80, 100),
+                (90, 91, 89, 90, 100),
+            ]
+        ),
+        strategy,
+    )
+
+    assert len(strategy.epochs) == 1
+    assert strategy.plan is not None and strategy.plan.lower == 80.0
+    assert any(
+        type(event).__name__ == "OrderPlacedEvent"
+        and getattr(event, "client_tag", None) == "grid:1"
+        and getattr(event, "side", None) is Side.SELL
+        for event in result.events
+    )
+    assert not any(type(event).__name__ == "OrderCancelledEvent" for event in result.events)

@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from backend.app import app
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
+from gridlab.api.facade import run_backtest
 
 
 FIXED_SPEC = {
@@ -99,6 +100,7 @@ def test_adaptive_backtest_reports_backend_owned_evidence(tmp_path: Path) -> Non
 
 
 def test_fixed_backtest_reports_no_adaptive_evidence(tmp_path: Path) -> None:
+    direct = run_backtest(FIXED_SPEC, include_trades=False)
     with _client(tmp_path / "studio.sqlite3") as client:
         response = client.post(
             "/api/studio/backtests",
@@ -107,6 +109,8 @@ def test_fixed_backtest_reports_no_adaptive_evidence(tmp_path: Path) -> None:
         assert response.status_code == 201, response.text
         result = response.json()["result"]
         assert result["adaptive_evidence"] is None
+        assert result["execution_assumptions"] == direct["execution_assumptions"]
+        assert result["metrics"] == direct["metrics"]
 
 
 def test_no_recenter_adaptive_result_is_honestly_distinguishable(tmp_path: Path) -> None:

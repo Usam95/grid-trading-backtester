@@ -62,6 +62,10 @@ from gridlab.engine.projection_accounting import (
 from backend.research_identity import build_research_build_provenance
 from gridlab.results.benchmarks import buy_and_hold, dca_benchmark
 from gridlab.results.metrics import compute_metrics
+from gridlab.research.execution_policy import (
+    EXECUTION_SEMANTICS_VERSION,
+    engine_execution_assumptions,
+)
 from gridlab.research.transition_posture import (
     COMPACTION_SCHEMA_VERSION,
 )
@@ -1232,7 +1236,12 @@ def _run_engine(
             fees_paid=result.fees_paid,
             metrics=result_dict["metrics"],
             benchmarks=result_dict["benchmarks"],
-            execution_provenance=execution_provenance,
+            execution_provenance={
+                **execution_provenance,
+                "replay_assumptions": engine_execution_assumptions(
+                    config, closure_evidence="source_declares_closed_bars"
+                ),
+            },
             equity_curve=result_dict["equity_curve"],
             price_curve=result_dict["price_curve"],
             indicator_snapshots=(
@@ -1500,6 +1509,7 @@ def _job_identity(
                 "range_identity": request.range_identity,
                 "effective_identity": evidence.submitted_configuration.effective_identity,
                 "result_schema_version": GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+                "replay_policy_version": EXECUTION_SEMANTICS_VERSION,
                 "transition_posture_schema_version": COMPACTION_SCHEMA_VERSION,
             },
         ),
@@ -1540,6 +1550,7 @@ def build_gridlab_run_job_identity(
                     "gridlab-effective/v1", effective
                 ),
                 "result_schema_version": GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+                "replay_policy_version": EXECUTION_SEMANTICS_VERSION,
                 "transition_posture_schema_version": COMPACTION_SCHEMA_VERSION,
             },
         ),

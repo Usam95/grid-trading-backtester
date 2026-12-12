@@ -32,7 +32,7 @@ from gridlab.canonical.configuration import Spacing
 from gridlab.config.models import GridConfig
 from gridlab.config.config import BacktestConfig
 from gridlab.core.actions import EngineAction, GridOrderIntent, ReplacementSuppressionIntent
-from gridlab.core.enums import Side
+from gridlab.core.enums import MarketType, Side
 from gridlab.core.models import Fill
 from gridlab.execution.exchange_rules import ExchangeQuantizer
 from gridlab.strategy.base import Strategy, StrategyContext
@@ -320,15 +320,21 @@ class GridStrategy(Strategy):
             return self._regime_on_bar(ctx)
         actions: list[EngineAction] = []
 
-        # 1) (Re)build the grid if needed (warmup completion or drift).
-        if self.plan is None or self.recenter_policy.should_recenter(self.plan, ctx):
-            reason = "initial" if self.plan is None else "recenter"
-            cancelled_tags: list[str] = []
-            if self.plan is not None:
-                cancelled_tags = sorted(o.client_tag for o in ctx.open_orders if o.client_tag)
+        # 1) (Re)build only after the replacement ladder has been admitted.
+        # A failed drift replacement must leave the existing plan and its
+        # reservations intact; canceling first could strand the run with no
+        # active epoch or silently discard backed obligations.
+        if self.plan is None:
+            actions += self._maybe_build_and_seed(ctx, reason="initial")
+        elif self.recenter_policy.should_recenter(self.plan, ctx):
+            previous_plan = self.plan
+            cancelled_tags = sorted(o.client_tag for o in ctx.open_orders if o.client_tag)
+            replacement = self._maybe_build_and_seed(
+                ctx, reason="recenter", cancelled_tags=cancelled_tags
+            )
+            if self.plan is not previous_plan:
                 actions.append(EngineAction.cancel_all())
-                self._seeded = False
-            actions += self._maybe_build_and_seed(ctx, reason=reason, cancelled_tags=cancelled_tags)
+                actions += replacement
             # After a rebuild we still process this bar's fills below.
 
         if self.plan is None:
@@ -917,10 +923,16 @@ class GridStrategy(Strategy):
         preview_actions = self._draft_seed_actions(
             preview_plan, ctx, grid_plan_epoch_id=grid_plan_epoch_id
         )
-        if self._regime_mode and not preview_actions:
+        if (self._regime_mode or previous is not None) and not preview_actions:
             return []
-        if self._backtest_config is not None and self._backtest_config.exchange_rules.enabled:
-            ok, reason, details = self._validate_candidate(preview_actions, ctx)
+        cfg = self._backtest_config
+        replacing_spot_orders = (
+            previous is not None and cfg is not None and cfg.market_type is MarketType.SPOT
+        )
+        if cfg is not None and (cfg.exchange_rules.enabled or replacing_spot_orders):
+            ok, reason, details = self._validate_candidate(
+                preview_actions, ctx, replacing_orders=replacing_spot_orders
+            )
             if not ok:
                 self._last_plan_admission_failure = (reason, details)
                 return []
@@ -1037,7 +1049,13 @@ class GridStrategy(Strategy):
         self._seeded = True
         return actions
 
-    def _validate_candidate(self, actions: list[EngineAction], ctx: StrategyContext) -> tuple[bool, str, dict]:
+    def _validate_candidate(
+        self,
+        actions: list[EngineAction],
+        ctx: StrategyContext,
+        *,
+        replacing_orders: bool = False,
+    ) -> tuple[bool, str, dict]:
         cfg = self._backtest_config
         if cfg is None:
             return True, "no runtime config available", {"orders": len(actions)}
@@ -1045,7 +1063,9 @@ class GridStrategy(Strategy):
         buy_cost = 0.0
         sell_qty = 0.0
         order_details: list[dict] = []
-        available_cash = ctx.account.available_cash
+        # A Spot replacement cancels this run's whole order book. The
+        # ledger's owned balances already include reserved assets.
+        available_cash = ctx.account.cash if replacing_orders else ctx.account.available_cash
         available_base = max(ctx.account.base_inventory, 0.0)
         for action in actions:
             if action.price is None:

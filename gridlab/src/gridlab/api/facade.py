@@ -40,6 +40,7 @@ from gridlab.engine.projection_accounting import (
     GridProjectionAccountingContext,
 )
 from gridlab.execution.exchange_rules import preset as exchange_preset
+from gridlab.research.execution_policy import engine_execution_assumptions
 from gridlab.indicators.indicators import atr, ema, adx, rsi
 from gridlab.results.benchmarks import buy_and_hold, dca_benchmark
 from gridlab.results.metrics import compute_metrics
@@ -344,6 +345,7 @@ def result_to_dict(
         "max_concurrent_effective_orders": result.max_concurrent_effective_orders,
         "economic_fingerprint": result.economic_fingerprint,
         "execution_provenance": result.execution_provenance.as_dict(),
+        "execution_assumptions": engine_execution_assumptions(result.config),
     }
     if include_full_equity_observations:
         payload["full_equity_observations"] = [

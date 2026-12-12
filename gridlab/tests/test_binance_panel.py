@@ -19,6 +19,8 @@ from gridlab.data.binance_panel import (
     FROZEN_EUR_BASE_ASSETS,
     FROZEN_EUR_SYMBOLS,
     ProductionArchiveError,
+    _SourcePlan,
+    _read_source_records,
     _source_plans,
     _iter_analysis_snapshot_rows,
     create_production_analysis_snapshot_manifest,
@@ -34,6 +36,31 @@ from gridlab.data.binance_panel import (
 )
 
 NOW = datetime(2025, 2, 4, tzinfo=timezone.utc)
+
+
+def test_official_source_ingress_excludes_an_incomplete_minute():
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    opened = int(start.timestamp() * 1000)
+    name = "BTCEUR-1m-2024-01-01"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            name + ".csv",
+            f"{opened},100,100,100,100,1,{opened + 59_999},100,1,1,100,0\n"
+            f"{opened + 60_000},100,100,100,100,1,{opened + 70_000},100,1,1,100,0\n",
+        )
+    payload = buffer.getvalue()
+    url = f"https://data.binance.vision/data/spot/daily/klines/BTCEUR/1m/{name}.zip"
+    plan = _SourcePlan(
+        "daily_archive", "2024-01-01", url, url + ".CHECKSUM",
+        hashlib.sha256(payload).hexdigest(), len(payload), start,
+        start + timedelta(minutes=2),
+    )
+    records, _, source_rows, invalid, invalid_times = _read_source_records(plan, payload)
+    assert source_rows == 2
+    assert [row["open_time"] for row in records] == [start]
+    assert invalid == 1
+    assert invalid_times == [start + timedelta(minutes=1)]
 
 
 def test_streaming_sequence_identity_matches_legacy_json_list_encoding() -> None:

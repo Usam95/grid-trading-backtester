@@ -236,6 +236,18 @@ class BacktestEngine:
         input_materialization_seconds = perf_counter() - input_started
         n = len(candles)
 
+        # Validate source chronology at the shared replay boundary. This must
+        # precede strategy preparation: adaptive strategies may cache state and
+        # Spot bootstrap may create inventory before the first matching pass.
+        for candle_index in range(1, n):
+            previous = candles[candle_index - 1].timestamp
+            current = candles[candle_index].timestamp
+            if current <= previous:
+                kind = "duplicate" if current == previous else "reversed"
+                raise ValueError(
+                    f"{kind} candle timestamps at indices {candle_index - 1} and {candle_index}"
+                )
+
         for candle_index, candle in enumerate(candles):
             if not (
                 candle.low <= candle.open <= candle.high

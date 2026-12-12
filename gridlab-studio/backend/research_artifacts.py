@@ -879,6 +879,7 @@ def iter_partition_payloads(
                     "fees_paid",
                     "metrics",
                     "benchmarks",
+                    "execution_provenance",
                     "equity_curve",
                     "price_curve",
                 ),

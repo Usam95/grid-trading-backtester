@@ -112,6 +112,7 @@ from gridlab.data.binance_panel import (
 from gridlab.engine.engine import BacktestEngine, EngineResult
 from gridlab.indicators.indicators import atr as atr_ind, ema as ema_ind
 from gridlab.research.grid_search import ParamSpace, grid_search
+from gridlab.research.execution_policy import engine_execution_assumptions
 from gridlab.research.walk_forward import walk_forward, walk_forward_evidence
 from gridlab.research.panel_robustness import panel_regime_adverse_evidence
 from gridlab.research.candidate_selection import select_candidates
@@ -1564,7 +1565,8 @@ def run_manifested_backtest(
         symbol=spec.symbol, _candles=load_manifested_candles(manifest_path)
     )
     return _run_backtest_with_data(
-        spec_dict, spec, data, with_report=False, include_trades=include_trades
+        spec_dict, spec, data, with_report=False, include_trades=include_trades,
+        closure_evidence="source_declares_closed_bars",
     )
 
 
@@ -1619,7 +1621,8 @@ def run_archive_snapshot_backtest(
         _candles=load_production_snapshot_candles(manifest_path),
     )
     return _run_backtest_with_data(
-        spec_dict, spec, data, with_report=False, include_trades=include_trades
+        spec_dict, spec, data, with_report=False, include_trades=include_trades,
+        closure_evidence="source_declares_closed_bars",
     )
 
 
@@ -1630,6 +1633,7 @@ def _run_backtest_with_data(
     *,
     with_report: bool,
     include_trades: bool,
+    closure_evidence: str = "direct_ohlc_closure_unverified",
 ) -> dict:
     config = _build_config(spec)
     gc = GridConfig(**spec.grid)
@@ -1697,6 +1701,9 @@ def _run_backtest_with_data(
         else [],
         "n_closed_trades": len(result.closed_trades),
         "config_summary": _config_summary(spec, config),
+        "execution_assumptions": engine_execution_assumptions(
+            config, closure_evidence=closure_evidence
+        ),
         "simulation": {
             "mode": "candle",
             "canonical_core": uses_canonical_adaptive_core,

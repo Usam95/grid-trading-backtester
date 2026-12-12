@@ -518,6 +518,22 @@ def test_ticket15_inventory_reconciliation_matches_applied_fills() -> None:
     assert transition["reconciled_quote_holdings"] == pytest.approx(expected_cash)
 
 
+def test_ticket176_regime_transition_refuses_unfunded_replacement_epoch() -> None:
+    strat, _candles, activation_ctx, transition = _seed_manual_transition(available_cash=0.0)
+    active_plan = strat.plan
+
+    actions = strat._regime_on_bar(activation_ctx)
+
+    assert actions == []
+    assert strat.plan is active_plan
+    assert len(strat.epochs) == 2
+    assert strat.epochs[0]["active"] is True
+    assert transition["status"] == "failed"
+    assert transition["validation_passed"] is False
+    assert transition["failure_reason"] == "candidate plan exceeds available quote holdings"
+    assert "replacement_order_tags" not in transition
+
+
 def test_ticket15_replacement_validation_failure_blocks_activation_safely() -> None:
     strat, candles, activation_ctx, transition = _seed_manual_transition(available_cash=0.0)
     late_fill = _make_grid_fill(
