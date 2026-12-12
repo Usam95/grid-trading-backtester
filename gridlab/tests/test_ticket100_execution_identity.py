@@ -137,7 +137,7 @@ def test_semantics_version_invalidates_identity(monkeypatch) -> None:
     monkeypatch.setattr(
         execution_policy,
         "EXECUTION_SEMANTICS_VERSION",
-        "gridlab-engine-conservative-d1-t119-t127-t128/v2",
+        execution_policy.EXECUTION_SEMANTICS_VERSION + "-test-revision",
     )
 
     assert _identity(spec) != original
