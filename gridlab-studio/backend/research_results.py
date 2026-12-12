@@ -1229,6 +1229,20 @@ def build_search_trial_result(
         *warnings,
         "Candidate eligibility is backend-owned; this record is only a finalist when its sealed trial says so.",
     ]
+    drawdown_policy = metrics.get("drawdown_policy_identity")
+    if isinstance(drawdown_policy, str):
+        limitations.append(
+            "Maximum drawdown starts from the opening allocation and marks equity at "
+            f"ordered replay prices and fills ({drawdown_policy})."
+        )
+        if metrics.get("intrabar_order_ambiguous") is True:
+            limitations.append(
+                "The replay assumes high before low while inventory is stable. "
+                "During a candle with an intrabar fill, it uses the open, fills and close "
+                "because the extrema cannot be assigned to the inventory before or after the fill."
+            )
+    elif max_drawdown is not None:
+        limitations.append("This historical drawdown has no recorded causal marking policy.")
     interval_evidence = _mapping(result.get("interval_evidence")) or _mapping(
         _mapping(result.get("dataset")).get("interval_evidence")
     )
@@ -1304,6 +1318,11 @@ def build_search_trial_result(
             "net_return": _display_percent(net_return),
             "final_equity": _display_number(final_equity),
             "max_drawdown": _display_percent(max_drawdown),
+            **(
+                {"drawdown_policy_identity": drawdown_policy}
+                if isinstance(drawdown_policy, str)
+                else {}
+            ),
             "fees_paid": _display_number(fees_paid),
             "completed_paired_cycles": (
                 str(completed_cycles) if completed_cycles is not None else "Unavailable"
@@ -1850,6 +1869,7 @@ def _comparison_dimensions(
                 "execution": identities.execution,
                 "execution_identity": provenance.execution_identity,
                 "parameters": execution_parameters,
+                "drawdown_policy": result.overview.display.get("drawdown_policy_identity"),
             }
         )
     allocation_identity = None

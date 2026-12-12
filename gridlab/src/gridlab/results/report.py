@@ -99,7 +99,7 @@ _METRIC_GROUPS = {
         ("realized_pnl", "Realized PnL", False),
     ],
     "Risk": [
-        ("max_drawdown", "Max Drawdown (intrabar)", True),
+        ("max_drawdown", "Max Drawdown (replay marks)", True),
         ("max_drawdown_duration", "Max DD Duration (bars)", False),
         ("volatility_annual", "Volatility (ann.)", True),
         ("calmar", "Calmar", False),
@@ -275,7 +275,7 @@ def render_html_report(
     Final equity <b>{_fmt(metrics.get("final_equity"), money=True)}</b>
     ({_fmt(metrics.get("total_return"), pct=True)} total return) over {result.bars} bars,
     across <b>{_fmt(metrics.get("n_trades"))}</b> closed trades.
-    Max intrabar drawdown <b>{_fmt(metrics.get("max_drawdown"), pct=True)}</b>;
+    Max drawdown from replay marks <b>{_fmt(metrics.get("max_drawdown"), pct=True)}</b>;
     Sharpe <b>{_fmt(metrics.get("sharpe"))}</b>;
     Deflated Sharpe <b>{_fmt(metrics.get("deflated_sharpe"), pct=True)}</b>.
     {"<b style='color:#dc2626'>Position was liquidated during the run.</b>" if metrics.get("liquidated") else ""}

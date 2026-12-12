@@ -16,6 +16,7 @@ from gridlab.research.walk_forward import ROLLING_FOLDS
 class CandidateRankingMetricProjection:
     metrics: dict[str, Decimal | None]
     unavailable: tuple[str, ...]
+    drawdown_policy_identity: str | None = None
 
 
 def project_ticket16_ranking_metrics(
@@ -55,6 +56,11 @@ def project_ticket16_ranking_metrics(
 
     quarterly = [_decimal_at(fold, "results.flow_adjusted_return") for fold in rolling]
     drawdowns = [_decimal_at(fold, "results.drawdown") for fold in rolling]
+    drawdown_policies: set[str | None] = set()
+    for fold in rolling:
+        results = fold.get("results")
+        policy = results.get("drawdown_policy_identity") if isinstance(results, Mapping) else None
+        drawdown_policies.add(policy if isinstance(policy, str) and policy else None)
     orders = [
         _decimal_at(fold, "results.max_concurrent_effective_orders", integer=True)
         for fold in rolling
@@ -67,7 +73,7 @@ def project_ticket16_ranking_metrics(
         values["worst_quarterly_return"] = sorted_returns[0]
     else:
         missing.extend(("median_quarterly_return", "worst_quarterly_return"))
-    if all(value is not None for value in drawdowns):
+    if len(drawdown_policies) == 1 and all(value is not None for value in drawdowns):
         values["max_drawdown"] = max(
             abs(value) for value in drawdowns if value is not None
         )
@@ -86,7 +92,9 @@ def project_ticket16_ranking_metrics(
     else:
         missing.append("turnover")
     return CandidateRankingMetricProjection(
-        values, tuple(name for name in RANKING_METRICS if name in missing)
+        values,
+        tuple(name for name in RANKING_METRICS if name in missing),
+        next(iter(drawdown_policies)) if len(drawdown_policies) == 1 else None,
     )
 
 
@@ -99,6 +107,8 @@ def apply_ticket16_ranking_metrics(
     # This is an ephemeral ranking view. Keep the durable Search summary on the
     # input trial untouched and remove any stale nested metric fallbacks.
     summary = {"metrics": dict(projection.metrics)}
+    if projection.drawdown_policy_identity:
+        summary["drawdown_policy_identity"] = projection.drawdown_policy_identity
     return trial.model_copy(update={"result_summary": summary})
 
 

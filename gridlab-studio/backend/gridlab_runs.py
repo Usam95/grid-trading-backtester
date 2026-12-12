@@ -91,7 +91,7 @@ from backend.research_grid_trade_evidence import (
 )
 
 
-GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION = "gridlab-run-evidence/v4"
+GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION = "gridlab-run-evidence/v5"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1234,7 +1234,11 @@ def _run_engine(
             initial_cash=result.initial_cash,
             final_equity=result.final_equity,
             fees_paid=result.fees_paid,
-            metrics=result_dict["metrics"],
+            metrics={
+                **result_dict["metrics"],
+                "drawdown_policy_identity": result.drawdown_policy_identity,
+                "intrabar_order_ambiguous": result.intrabar_order_ambiguous,
+            },
             benchmarks=result_dict["benchmarks"],
             execution_provenance={
                 **execution_provenance,

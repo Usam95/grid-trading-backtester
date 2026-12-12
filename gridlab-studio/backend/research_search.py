@@ -208,10 +208,10 @@ def generate_scrambled_sobol_points(
     return points
 
 
-def _metric_value(trial: ResearchSearchTrial, *keys: str) -> Decimal | None:
+def _metric_sources(trial: ResearchSearchTrial) -> tuple[dict[str, Any], ...]:
     result = trial.result_summary
     if not isinstance(result, dict):
-        return None
+        return ()
     # Canonical compact artifacts retain engine metrics under ``engine``;
     # synthetic planner tests and older embedded results may expose them at
     # the top level. Keep both representations equivalent while never
@@ -219,14 +219,34 @@ def _metric_value(trial: ResearchSearchTrial, *keys: str) -> Decimal | None:
     engine = result.get("engine")
     engine_metrics = engine.get("metrics") if isinstance(engine, dict) else None
     metrics = result.get("metrics")
-    candidates = [
-        metrics if isinstance(metrics, dict) else None,
-        engine_metrics if isinstance(engine_metrics, dict) else None,
-        result,
-    ]
+    return tuple(
+        candidate
+        for candidate in (metrics, engine_metrics, result)
+        if isinstance(candidate, dict)
+    )
+
+
+def drawdown_policy_identity(trial: ResearchSearchTrial) -> str | None:
+    for candidate in _metric_sources(trial):
+        value = candidate.get("drawdown_policy_identity")
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def has_required_drawdown_policy(trial: ResearchSearchTrial) -> bool:
+    summary = trial.result_summary or {}
+    return (
+        summary.get("schema_version") != GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION
+        or drawdown_policy_identity(trial) is not None
+    )
+
+
+def _metric_value(trial: ResearchSearchTrial, *keys: str) -> Decimal | None:
+    candidates = _metric_sources(trial)
     for key in keys:
         for candidate in candidates:
-            value = candidate.get(key) if isinstance(candidate, dict) else None
+            value = candidate.get(key)
             if value is not None:
                 try:
                     return _number(value, field=f"metric {key}")
@@ -301,7 +321,10 @@ def rank_search_trials(trials: list[ResearchSearchTrial]) -> list[ResearchSearch
         for trial in trials
         if _hard_gate_passes(trial)
         and _metric_value(trial, SEARCH_SELECTION_METRIC) is not None
+        and has_required_drawdown_policy(trial)
     ]
+    if len({drawdown_policy_identity(trial) for trial in eligible}) > 1:
+        return []
 
     def key(trial: ResearchSearchTrial) -> tuple[Any, ...]:
         median_return = _metric_value(trial, SEARCH_SELECTION_METRIC)

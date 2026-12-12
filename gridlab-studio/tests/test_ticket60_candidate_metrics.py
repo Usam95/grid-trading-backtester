@@ -5,6 +5,7 @@ from backend.research_candidate_metrics import (
     project_ticket16_ranking_metrics,
 )
 from backend.research_candidate_ranking import missing_ranking_metrics
+from backend.research_search import drawdown_policy_identity, rank_search_trials
 from backend.schemas import ResearchSearchTrial
 
 
@@ -92,3 +93,37 @@ def test_negative_order_or_turnover_evidence_is_unavailable():
     projection = project_ticket16_ranking_metrics(artifact)
     assert projection.metrics["max_concurrent_effective_orders"] is None
     assert projection.metrics["turnover"] is None
+
+
+def test_drawdown_policy_must_match_across_a_ranking():
+    artifact = _artifact()
+    folds = artifact["evidence"]["folds"]
+    for fold in folds:
+        fold["results"]["drawdown_policy_identity"] = "gridlab-causal-mark-v1"
+    trial = apply_ticket16_ranking_metrics(_trial(), artifact)
+    assert drawdown_policy_identity(trial) == "gridlab-causal-mark-v1"
+    folds[0]["results"].pop("drawdown_policy_identity")
+    assert project_ticket16_ranking_metrics(artifact).metrics["max_drawdown"] is None
+
+    def outcome(ordinal, drawdown, policy):
+        return ResearchSearchTrial(
+            ordinal=ordinal,
+            configuration_identity=f"drawdown-{ordinal}",
+            status="COMPLETED",
+            execution_state="executed",
+            hard_gate_state="PASSED",
+            result_summary={
+                "engine": {"metrics": {
+                    "median_quarterly_return": "0.02",
+                    "max_drawdown": drawdown,
+                    "drawdown_policy_identity": policy,
+                }},
+                "provenance": {"computed": True},
+            },
+        )
+
+    larger = outcome(0, "-0.04", "gridlab-causal-mark-v1")
+    smaller = outcome(1, "-0.01", "gridlab-causal-mark-v1")
+    legacy = outcome(2, "-0.005", None)
+    assert rank_search_trials([larger, smaller]) == [smaller, larger]
+    assert rank_search_trials([larger, smaller, legacy]) == []

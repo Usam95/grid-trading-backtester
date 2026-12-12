@@ -24,7 +24,11 @@ from backend.research_candidate_ranking import (
     missing_ranking_metrics,
 )
 from backend.research_candidate_metrics import apply_ticket16_ranking_metrics
-from backend.research_search import _metric_value
+from backend.research_search import (
+    _metric_value,
+    drawdown_policy_identity,
+    has_required_drawdown_policy,
+)
 from backend.schemas import ResearchSearchJob, ResearchSearchTrial
 from gridlab.canonical._identity import content_identity
 from gridlab.research.candidate_selection import _fold_cycle_provenance_is_valid
@@ -780,6 +784,10 @@ def decide_search_candidates(
         if trial.hard_gate_state != "PASSED" or not trial.ranking_eligible:
             reasons.append("Search trial hard gates did not pass")
         ranking_trial = apply_ticket16_ranking_metrics(trial, evidence.get("ticket16"))
+        if not has_required_drawdown_policy(trial):
+            reasons.append("Current Search evidence has no drawdown policy identity")
+        if drawdown_policy_identity(trial) != drawdown_policy_identity(ranking_trial):
+            reasons.append("Search and rolling-fold drawdown policies do not match")
         missing_metrics = missing_ranking_metrics(ranking_trial)
         if missing_metrics:
             reasons.append(
@@ -834,6 +842,12 @@ def decide_search_candidates(
                 )
             )
 
+    if len({drawdown_policy_identity(trial) for trial in rankable}) > 1:
+        rankable.clear()
+        for item in evaluations:
+            if item["eligible"]:
+                item["eligible"] = False
+                item["reasons"].append("Candidate comparison mixes drawdown policies")
     equivalence_groups = group_candidate_survivors(rankable)
     ranked = [trial for group in equivalence_groups for trial in group]
     rank_by_ordinal = {

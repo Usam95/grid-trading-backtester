@@ -1,8 +1,6 @@
 """Metrics: correctness of the fixes over the old engine."""
 from __future__ import annotations
 
-import math
-
 import numpy as np
 import pytest
 
@@ -55,13 +53,13 @@ def test_avg_trade_pnl_is_mean_of_actual_trades():
     assert avg == pytest.approx((10 - 4 + 6) / 3)
 
 
-def test_intrabar_drawdown_uses_lows():
-    # Close-only would miss the intrabar dip; intrabar must catch it.
+def test_legacy_intrabar_drawdown_uses_lows():
+    # Keep the prior OHLC-envelope calculation available under its declared name.
     equity = [1000, 1000, 1000]
     highs = [1000, 1000, 1000]
     lows = [1000, 800, 1000]   # 20% intrabar dip
     ctx = _ctx(equity, highs=highs, lows=lows)
-    mdd = REGISTRY._fns["max_drawdown"](ctx)
+    mdd = REGISTRY._fns["intrabar_max_drawdown"](ctx)
     assert mdd == pytest.approx(-0.20, abs=1e-9)
 
 

@@ -405,6 +405,10 @@ def _fold_result(
             "flow_adjusted_return": flow_return,
             **({"daily_flow_adjusted_returns": daily_returns} if daily_returns is not None else {}),
             "drawdown": Decimal(str(metrics.get("max_drawdown", 0.0))),
+            **(
+                {"drawdown_policy_identity": result["drawdown_policy_identity"]}
+                if result.get("drawdown_policy_identity") else {}
+            ),
             **({
                 "max_concurrent_effective_orders": result["max_concurrent_effective_orders"],
                 "gross_quote_turnover": Decimal(str(result["executed_quote_notional"])),
