@@ -4482,6 +4482,8 @@ export interface components {
             levels?: number | null;
             /** Lower */
             lower?: number | null;
+            /** Planned Prices */
+            planned_prices?: string[];
             /** Previous Epoch Index */
             previous_epoch_index?: number | null;
             /** Reason */

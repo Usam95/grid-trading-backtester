@@ -18,7 +18,13 @@ import pytest
 from pydantic import TypeAdapter
 
 from gridlab.config.config import BacktestConfig
-from gridlab.config.models import FeeConfig, FillConfig, MarginConfig, SlippageConfig
+from gridlab.config.models import (
+    BootstrapConfig,
+    FeeConfig,
+    FillConfig,
+    MarginConfig,
+    SlippageConfig,
+)
 from gridlab.core.actions import EngineAction
 from gridlab.core.enums import FillMode, Liquidity, MarketType, Side
 from gridlab.core.events import OrderFilledEvent
@@ -306,6 +312,78 @@ def test_zero_completed_cycles_are_computed_from_a_canonical_run() -> None:
     section = build_grid_trade_evidence(_source(result, candles))
     assert section.cycles.status == "computed"
     assert section.cycles.items == []
+
+
+@pytest.mark.parametrize("execution", ["reference", "compiled"])
+def test_bootstrap_fill_is_present_in_canonical_fill_events(execution: str) -> None:
+    candles = _candles([100.0, 100.0, 100.0])
+    config = BacktestConfig(
+        symbol="BTCEUR",
+        base_asset="BTC",
+        quote_currency="EUR",
+        initial_cash=1000.0,
+        bootstrap=BootstrapConfig(base_fraction=0.25),
+        fees=FeeConfig(0.001, 0.001),
+        slippage=SlippageConfig(0.0, 0.0),
+        fill=FillConfig(mode=FillMode.CONSERVATIVE),
+    )
+    strategy = GridStrategy(
+        range_policy=StaticRange(60.0, 120.0),
+        spacing_policy=ArithmeticSpacing(),
+        sizing_policy=FixedBaseSizing(1.0),
+        levels=6,
+        direction="long",
+    )
+    result = BacktestEngine(config).run(
+        InMemoryDataSource(symbol="BTCEUR", _candles=candles),
+        strategy,
+        accounting=GridProjectionAccounting(
+            GridProjectionAccountingContext(
+                run_id="run:ticket58-bootstrap",
+                allocation_id="allocation:ticket58-bootstrap",
+                base_asset="BTC",
+                quote_asset="EUR",
+                venue_quantity_step="0.00000001",
+                venue_minimum_quantity="0.00000001",
+            )
+        ),
+        execution=execution,
+    )
+
+    assert len(result.fills) == 1
+    assert result.fills[0].reason == "bootstrap"
+    fill_events = [
+        event for event in result.events if isinstance(event, OrderFilledEvent)
+    ]
+    assert len(fill_events) == len(result.fills)
+    assert fill_events[0].fill == result.fills[0]
+    source = _source(result, candles)
+    assert result.allocation_projection is not None
+    source = replace(
+        source,
+        allocation_projection=replace(
+            result.allocation_projection, managed_orders=()
+        ),
+        epoch_records=grid_plan_epoch_records(strategy.epochs),
+    )
+    section = build_grid_trade_evidence(source)
+    assert isinstance(section, GridTradeEvidenceSection)
+    assert section.fills.status == "computed"
+    assert len(section.fills.items) == 1
+    assert section.fills.items[0].reason == "bootstrap"
+    assert section.rungs.status == "unavailable"
+    assert section.rungs.reason_code == "not_recorded_by_canonical_source"
+    epoch = grid_plan_epoch_records(strategy.epochs)[0]
+    assert epoch.validation_details is not None
+    assert epoch.validation_details["planned_prices"] == [
+        60.0,
+        72.0,
+        84.0,
+        96.0,
+        108.0,
+        120.0,
+    ]
+    assert epoch.validation_details["requested_seed_intents"]
 
 
 def test_missing_source_identity_returns_explicit_unavailable_not_partial_evidence() -> (
@@ -703,13 +781,17 @@ def test_exact_history_is_chunked_and_range_read_is_identity_bound(
     from backend.research_artifacts import ResultArtifactIntegrityError
 
     result, candles = _engine_run([100.0] * 2_105)
-    source = _source(result, candles)
+    project = _project("project-ticket58-chunks")
+    job = _artifact_job(project.id, "ticket58-chunks-job")
+    source = replace(
+        _source(result, candles),
+        dataset_identity=job.identity.dataset,
+        range_identity=job.identity.range,
+    )
     section = build_grid_trade_evidence(source)
     assert isinstance(section, GridTradeEvidenceSection)
     assert len(section.exact_bars) == len(candles)
 
-    project = _project("project-ticket58-chunks")
-    job = _artifact_job(project.id, "ticket58-chunks-job")
     trial = _completed_trial(0)
     trial_result = copy.deepcopy(trial.result)
     trial_result["grid_trade_evidence"] = section.model_dump(mode="json")
@@ -776,7 +858,7 @@ def test_exact_history_is_chunked_and_range_read_is_identity_bound(
         artifact_id = persisted_trial.artifact_id
         assert artifact_id is not None
         store._connection.execute(
-            "UPDATE studio_research_trial_artifact_exact_chunks SET payload_blob = ? "
+            "UPDATE studio_research_trial_artifact_shared_chunks SET payload_blob = ? "
             "WHERE artifact_id = ? AND chunk_index = 1",
             (b"corrupt", artifact_id),
         )

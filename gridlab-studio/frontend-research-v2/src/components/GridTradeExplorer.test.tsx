@@ -27,6 +27,79 @@ describe("GridTradeEvidence explorer", () => {
     ]);
   });
 
+  it("keeps recorded grid boundaries visible and renders exact order evidence as selectable markers", () => {
+    const section = evidenceFixture();
+    if (section.epochs.status === "computed") section.epochs.items![0].planned_prices = ["92", "98", "102", "108"];
+    const { container } = render(<GridTradeEvidence section={section} />);
+    expect(chart().getByText("E0 upper 110")).toBeTruthy();
+    expect(chart().getByText("E0 lower 90")).toBeTruthy();
+    expect(container.querySelector(".grid-trade-rung--buy")).toBeTruthy();
+    expect(chart().getByText("E0 planned 92")).toBeTruthy();
+    const order = chart().getByRole("button", { name: /Buy order o1 at 96, CANCELLED/ });
+    fireEvent.click(order);
+    expect(screen.getByRole("heading", { name: /Buy order o1 placed/ })).toBeTruthy();
+    expect(screen.getByText("CANCELLED", { selector: "dd" })).toBeTruthy();
+  });
+
+  it("offers grid and first/previous/next/last fill navigation with honest empty/unavailable states", () => {
+    const { rerender } = render(<GridTradeEvidence section={evidenceFixture()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Zoom to grid" }));
+    fireEvent.click(screen.getByRole("button", { name: "First trade" }));
+    expect(screen.getByText("fill-event:1", { selector: "dd" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next trade" }));
+    expect(screen.getByText("fill-event:2", { selector: "dd" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Last trade" }));
+    expect(screen.getByText("fill-event:3", { selector: "dd" })).toBeTruthy();
+
+    const section = evidenceFixture();
+    section.orders = { status: "unavailable", reason_code: "source_identity_mismatch", detail: "Order identity does not match." };
+    section.fills = { status: "unavailable", reason_code: "source_identity_mismatch", detail: "Fill identity does not match." };
+    section.rungs = { status: "computed", coverage: "complete", source_identity: "empty", items: [] };
+    rerender(<GridTradeEvidence section={section} />);
+    expect(screen.getByText(/Order layer unavailable: The canonical source records disagree about identity/)).toBeTruthy();
+    expect(screen.getByText(/No grid rung records were returned/)).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: /Grid rungs/ }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("checkbox", { name: /Fill markers/ }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("switches to the close line and searches events without removing chart markers", () => {
+    const { container } = render(<GridTradeEvidence section={evidenceFixture()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Close line" }));
+    expect(container.querySelector(".grid-trade-candle")).toBeNull();
+    expect(container.querySelector("polyline")).toBeTruthy();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "fill-event:2" } });
+    expect(screen.queryByRole("button", { name: "Inspect Buy fill 1 of order o1" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Inspect Buy fill 2 of order o1" })).toBeTruthy();
+    expect(chart().getAllByRole("button", { name: /fill .* of order/ })).toHaveLength(3);
+  });
+
+  it("zooms to a useful source-bar window when a sparse fill is selected from a full-history view", () => {
+    const section = evidenceFixture();
+    const candles = Array.from({ length: 600 }, (_, bar) => ({
+      point_id: `bar:${bar}`,
+      kind: "exact" as const,
+      start_bar_index: bar,
+      end_bar_index: bar,
+      bar_count: 1,
+      start_timestamp: `2026-01-01T00:${String(bar % 60).padStart(2, "0")}:00Z`,
+      end_timestamp: `2026-01-01T00:${String(bar % 60).padStart(2, "0")}:00Z`,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 1,
+      equity_at_end: 1000,
+      event_anchor_ids: bar === 300 ? ["fill-event:1"] : [],
+    }));
+    if (section.candles.status === "computed") section.candles.items = candles;
+    section.sampling = { ...section.sampling, source_bar_count: 600, retained_point_count: 600, exact_point_count: 600, aggregate_point_count: 0 };
+    if (section.fills.status === "computed") section.fills.items = [section.fills.items![0]];
+    if (section.fills.status === "computed") section.fills.items![0].bar_index = 300;
+    render(<GridTradeEvidence section={section} />);
+    fireEvent.click(screen.getByRole("button", { name: "First trade" }));
+    expect(screen.getByText(/Showing source bars 100 to 500\./)).toBeTruthy();
+  });
+
   it("selects a table row, marks the chart marker, and states that the fee asset is unavailable rather than assumed", () => {
     render(<GridTradeEvidence section={evidenceFixture()} />);
     fireEvent.click(screen.getByRole("button", { name: "Inspect Buy fill 2 of order o1" }));

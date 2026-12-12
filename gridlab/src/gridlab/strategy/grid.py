@@ -121,8 +121,8 @@ class GridStrategy(Strategy):
         self._last_transition_activated_bar: int | None = None
         self._transition_pending: bool = False
         self._transition_record: dict | None = None
-        self._transition_failed_signature: tuple | None = None
         self._last_plan_admission_failure: tuple[str, dict] | None = None
+        self.plan_rejection_counts: dict[str, int] = {}
         self._last_candidate_activation_rung_index: int | None = None
         self._last_candidate_logical_levels: tuple[float, ...] = ()
         self._last_candidate_buy_prices: tuple[float, ...] = ()
@@ -930,11 +930,13 @@ class GridStrategy(Strategy):
             previous is not None and cfg is not None and cfg.market_type is MarketType.SPOT
         )
         if cfg is not None and (cfg.exchange_rules.enabled or replacing_spot_orders):
-            ok, reason, details = self._validate_candidate(
+            ok, validation_reason, details = self._validate_candidate(
                 preview_actions, ctx, replacing_orders=replacing_spot_orders
             )
             if not ok:
-                self._last_plan_admission_failure = (reason, details)
+                self._last_plan_admission_failure = (validation_reason, details)
+                counts = self.plan_rejection_counts
+                counts[validation_reason] = counts.get(validation_reason, 0) + 1
                 return []
         self.plan = preview_plan
         self._stop_price = None
@@ -954,26 +956,27 @@ class GridStrategy(Strategy):
                 "previous_lower": previous.lower if previous is not None else None,
                 "previous_upper": previous.upper if previous is not None else None,
                 "cancelled_order_tags": list(cancelled_tags or []),
+                "validation_details": {
+                    "planned_prices": list(self.plan.levels),
+                    "requested_seed_intents": [
+                        {
+                            "rung_id": action.grid_intent.rung_id,
+                            "paired_rung_id": action.grid_intent.paired_rung_id,
+                            "side": action.side.value,
+                            "price": action.price,
+                            "quantity": action.qty,
+                            "client_tag": action.client_tag,
+                            "role": action.grid_intent.role,
+                        }
+                        for action in preview_actions
+                        if action.grid_intent is not None
+                    ],
+                },
                 "active": True,
             }
         )
         self._seeded = True
         return preview_actions
-
-    def _candidate_signature(self, ctx: StrategyContext) -> tuple | None:
-        candidate = self._candidate_plan(ctx)
-        if candidate is None:
-            return None
-        lower, upper, levels = candidate
-        return (
-            lower,
-            upper,
-            tuple(levels),
-            self._last_candidate_activation_rung_index,
-            self._last_candidate_logical_levels,
-            self._last_candidate_buy_prices,
-            self._last_candidate_sell_prices,
-        )
 
     def _draft_seed_actions(
         self,
@@ -1165,7 +1168,6 @@ class GridStrategy(Strategy):
 
     def _clear_pending_transition(self) -> None:
         self._transition_pending = False
-        self._transition_failed_signature = None
         self._transition_record = None
         self._pending_transition_late_fills.clear()
         self._pending_transition_late_fill_order_ids_seen.clear()
@@ -1202,9 +1204,7 @@ class GridStrategy(Strategy):
                             **self._pending_transition_late_fill_evidence(),
                         }
                     )
-                    failed_signature = self._transition_record["candidate_signature"]
                     self._clear_pending_transition()
-                    self._transition_failed_signature = failed_signature
                 return []
             lower, upper, levels = candidate
             preview_plan = GridPlan(
@@ -1247,9 +1247,7 @@ class GridStrategy(Strategy):
                         **self._pending_transition_late_fill_evidence(),
                     }
                 )
-                failed_signature = self._transition_record["candidate_signature"]
                 self._clear_pending_transition()
-                self._transition_failed_signature = failed_signature
                 return []
             actions = self._maybe_build_and_seed(
                 ctx,
@@ -1289,9 +1287,8 @@ class GridStrategy(Strategy):
             return actions
 
         if self.plan is None:
-            signature = self._candidate_signature(ctx)
-            if signature is not None and signature == self._transition_failed_signature:
-                return []
+            # Re-evaluate affordability and permissions even when geometry
+            # repeats. Build and normalize the candidate only once per bar.
             return self._maybe_build_and_seed(ctx)
 
         epoch_age_bars = max(0, ctx.bar_index - self._current_epoch_started_bar)
@@ -1437,7 +1434,6 @@ class GridStrategy(Strategy):
             }
             self.epochs.append(self._transition_record)
             self._transition_pending = True
-            self._transition_failed_signature = None
             self._pending_transition_late_fills.clear()
             self._pending_transition_late_fill_order_ids_seen.clear()
             # Safe here for the same reason as the polling branch above: the

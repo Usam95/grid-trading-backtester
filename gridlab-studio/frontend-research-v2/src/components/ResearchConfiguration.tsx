@@ -253,7 +253,12 @@ function actionLabel(action: string): string {
 
 function ReviewPanel({ review, onSave, busy }: { review: ResearchConfigurationReview; onSave: () => void; busy: boolean }) {
   const errors = review.errors ?? [];
+  const feasibility = review.derived?.feasibility as { message?: string; status?: string } | undefined;
   return <div className="review-panel" aria-live="polite">
+    {feasibility?.message && <section aria-label="Configuration feasibility">
+      <strong>{feasibility.status === "limited" ? "Allocation may limit trading" : "Runtime checks required"}</strong>
+      <p>{feasibility.message}</p>
+    </section>}
     <div className={`review-status ${review.valid ? "is-valid" : "is-invalid"}`}><strong>{review.valid ? "Configuration valid" : "Configuration needs attention"}</strong><span>{review.valid ? "Backend review is ready for immutable save." : `${errors.length} issue${errors.length === 1 ? "" : "s"} returned by the backend.`}</span></div>
     {errors.length > 0 && <ul className="review-errors">{errors.map((error, index) => <li key={`${error.field}-${index}`}><strong>{error.field}</strong>: {error.message}<small>{error.action}</small></li>)}</ul>}
     <dl className="review-kv"><div><dt>Dataset interval</dt><dd>{review.dataset_interval ?? "Not bound"}</dd></div><div><dt>Warm-up</dt><dd>{review.warmup_bars} bars{review.warmup_duration_seconds ? ` · ${review.warmup_duration_seconds}s` : ""}</dd></div><div><dt>Eligible replay start</dt><dd>{review.estimated_eligible_replay_start ? new Date(review.estimated_eligible_replay_start).toLocaleString(undefined, { timeZone: "UTC" }) : "After data binding"}</dd></div><div><dt>Configuration identity</dt><dd className="tnum">{review.configuration_identity ?? "Only after valid review"}</dd></div></dl>

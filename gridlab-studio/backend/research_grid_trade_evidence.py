@@ -524,9 +524,18 @@ def build_grid_trade_evidence(
                     managed_order_ids=sorted(item.order_id for item in records),
                 )
             )
-        rungs_dimension = _computed(
-            GridTradeRung, source_identity=dimension_identity("rungs"), items=rung_items
-        )
+        if projection.managed_orders:
+            rungs_dimension = _computed(
+                GridTradeRung,
+                source_identity=dimension_identity("rungs"),
+                items=rung_items,
+            )
+        else:
+            rungs_dimension = _unavailable(
+                "not_recorded_by_canonical_source",
+                "No managed rung orders were recorded. Inspect any recorded plan "
+                "prices separately from accepted orders.",
+            )
 
     epochs_dimension: Any
     adaptation_states: Any
@@ -549,6 +558,10 @@ def build_grid_trade_evidence(
                 GridTradeEpochRecord(
                     epoch_record_id=f"epoch-record:{index}",
                     grid_plan_epoch_id=record.grid_plan_epoch_id,
+                    planned_prices=[
+                        _text(price)
+                        for price in (record.validation_details or {}).get("planned_prices", ())
+                    ],
                     epoch_index=record.epoch_index,
                     previous_epoch_index=record.previous_epoch_index,
                     status=record.status,
@@ -598,7 +611,7 @@ def build_grid_trade_evidence(
                     to_epoch_index=record.activated_epoch_index,
                     decision_outcome=record.decision_outcome,
                     status=record.status,
-                    reason=record.reason,
+                    reason=record.failure_reason or record.validation_reason or record.reason,
                     regime_state=record.regime_state,
                     validation_passed=record.validation_passed,
                 )

@@ -15,6 +15,7 @@ import json
 import re
 from dataclasses import asdict
 from datetime import datetime, timedelta
+from decimal import Decimal
 from enum import Enum
 from typing import Any, cast
 
@@ -1265,6 +1266,47 @@ def _normalize_inert(effective: dict[str, Any]) -> tuple[list[str], list[str]]:
     return active, ignored_fields
 
 
+def _feasibility(effective: dict[str, Any]) -> dict[str, Any]:
+    """Compare sizing targets before the causal plan and venue prices exist."""
+    allocation = Decimal(str(effective["initial_cash"]))
+    levels = effective["grid"]["levels"]
+    bootstrap = allocation * Decimal(str(effective["bootstrap"]["base_fraction"]))
+    sizing = effective["sizing"]
+    target = (
+        levels * Decimal(str(sizing["value"]))
+        if sizing["mode"] == "fixed_quote" else None
+    )
+    limited = target is not None and target > allocation
+    rules = effective["exchange_rules"]
+    message = (
+        f"{levels} planned levels share {allocation:f} quote units. "
+        f"Bootstrap targets {bootstrap:f}, leaving {allocation - bootstrap:f} "
+        "before quantity rounding and fees. "
+    )
+    if target is not None:
+        message += (
+            f"At {sizing['value']} per level, targeting every level would use "
+            f"{target:f} quote units before rounding. "
+        )
+    if limited:
+        message += (
+            "This exceeds the allocation. A smaller subset may still trade. "
+            "Review the order size or number of levels. "
+        )
+    if rules.get("enabled"):
+        message += (
+            f"Venue minimums are {rules['min_qty']} base units and "
+            f"{rules['min_notional']} quote units per order. "
+        )
+    return {
+        "status": "limited" if limited else "runtime_checks_required",
+        "planned_levels": levels,
+        "target_principal": format(target.normalize(), "f") if target is not None else None,
+        "message": message + "Executable levels depend on market prices, regime permissions "
+        "and available base and quote holdings at each plan change.",
+    }
+
+
 def build_review(
     request: ResearchConfigurationPreviewRequest,
     *,
@@ -1385,6 +1427,7 @@ def build_review(
         requested=submitted,
         effective=effective,
         derived={
+            "feasibility": _feasibility(effective) if not errors else {"status": "invalid"},
             "strategy_family": "regime_aware",
             "warmup_bars": bars,
             "range_policy": _path_get(effective, "grid.regime.range_policy"),

@@ -1026,7 +1026,7 @@ describe("ResultsWorkspace", () => {
       />,
     );
 
-    expect((await screen.findByRole("link", { name: "Audit UPTREND:HIGH covered months" })).getAttribute("href"))
+    expect((await screen.findByRole("link", { name: "Audit UPTREND:HIGH classified test days" })).getAttribute("href"))
       .toContain("audit=regime_cell_UPTREND_HIGH");
     expect((await screen.findByRole("link", { name: "Review UPTREND:HIGH evidence" })).getAttribute("href"))
       .toContain("audit=regime_cell_UPTREND_HIGH");
@@ -1901,8 +1901,8 @@ describe("ResultsWorkspace", () => {
       resultId: "research-result:57",
     }} />);
 
-    expect(await screen.findByText(/Computed, no observations \(never classified\)/)).toBeTruthy();
-    expect(screen.getByText("Populated")).toBeTruthy();
+    expect(await screen.findByText("Insufficient evidence (never classified)")).toBeTruthy();
+    expect(screen.getByText("Coverage sufficient")).toBeTruthy();
   });
 
   it("does not call an empty regime cell computed when calendar coverage is incomplete", async () => {
@@ -1921,8 +1921,8 @@ describe("ResultsWorkspace", () => {
       resultId: "research-result:57",
     }} />);
 
-    expect(await screen.findByText(/Incomplete calendar coverage; cell status is unverified \(never classified\)/)).toBeTruthy();
-    expect(screen.queryByText(/Computed, no observations/)).toBeNull();
+    expect(await screen.findByText("Incomplete source calendar; coverage status is unverified (never classified)")).toBeTruthy();
+    expect(screen.queryByText("Insufficient evidence (never classified)")).toBeNull();
   });
 
   it("preserves numeric precision and all four coverage outcomes", async () => {

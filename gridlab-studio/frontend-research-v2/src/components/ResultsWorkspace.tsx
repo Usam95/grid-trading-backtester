@@ -1170,6 +1170,14 @@ function SelectedResultView({
             <Metric label="Maximum drawdown" value={display.max_drawdown ?? "Unavailable"} />
             <Metric label="Fees paid" value={display.fees_paid ?? "Unavailable"} />
             <Metric label="Final equity" value={display.final_equity ?? "Unavailable"} />
+            {display.net_pnl && <>
+              <Metric label="Net P&L" value={display.net_pnl} />
+              <Metric label="Realized P&L" value={display.realized_pnl} />
+              <Metric label="Closed trades" value={display.closed_trades} />
+              <Metric label="Average capital utilization" value={display.average_utilization} />
+              <Metric label="Fee-free buy and hold" value={display.fee_free_hold} />
+              <Metric label="Excess over fee-free hold" value={display.excess_over_hold} />
+            </>}
             <Metric label="Completed paired cycles" value={display.completed_paired_cycles ?? "Unavailable"} />
             <Metric label="Terminal result" value={result.overview.terminal_result.status.replaceAll("_", " ")} />
             <Metric label="Evidence level" value={result.evidence_level ?? "Not classified"} />

@@ -4536,6 +4536,8 @@ class GridTradeCandlePoint(_Block):
 
 class GridTradeEpochRecord(_Block):
     epoch_record_id: str
+    # Empty on historical records that retained only the level count.
+    planned_prices: list[str] = Field(default_factory=list, exclude_if=lambda prices: not prices)
     grid_plan_epoch_id: str
     epoch_index: int
     previous_epoch_index: Optional[int] = None

@@ -1305,6 +1305,8 @@ def _run_engine(
         adaptation_policy_present=regime_present,
     )
     warnings: list[str] = []
+    for reason, count in sorted(getattr(strategy, "plan_rejection_counts", {}).items()):
+        warnings.append(f"Grid admission failed on {count} seed attempts because {reason}.")
     if result.liquidated:
         warnings.append("liquidated")
     if result.rejections:

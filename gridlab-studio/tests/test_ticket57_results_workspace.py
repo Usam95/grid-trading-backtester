@@ -489,7 +489,9 @@ def test_results_catalogue_token_tracks_material_project_changes_only(tmp_path: 
 
 def test_results_catalogue_http_refreshes_after_search_lifecycle_transition(
     tmp_path: Path,
+    monkeypatch,
 ):
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "startup.sqlite3"))
     database = tmp_path / "studio.sqlite3"
     project = _project()
     search = _search_job(
@@ -803,6 +805,8 @@ def test_http_deep_link_refuses_wrong_result_identity(tmp_path: Path):
             params={"result_id": "research-result:wrong"},
         )
         assert response.status_code == 409
-        assert "does not match" in response.json()["detail"]
+        detail = response.json()["detail"]
+        assert detail["code"] == "result_identity_mismatch"
+        assert detail["retryable"] is False
     finally:
         app.dependency_overrides.clear()

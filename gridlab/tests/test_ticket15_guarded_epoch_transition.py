@@ -417,7 +417,6 @@ def _seed_manual_transition(
     ]
     strat._transition_pending = True
     strat._transition_record = transition_record
-    strat._transition_failed_signature = None
     strat._pending_transition_late_fills.clear()
     strat._pending_transition_late_fill_order_ids_seen.clear()
     return strat, candles, activation_ctx, transition_record
@@ -532,6 +531,20 @@ def test_ticket176_regime_transition_refuses_unfunded_replacement_epoch() -> Non
     assert transition["validation_passed"] is False
     assert transition["failure_reason"] == "candidate plan exceeds available quote holdings"
     assert "replacement_order_tags" not in transition
+
+
+def test_retry_after_failed_transition_builds_one_candidate_and_can_recover():
+    from unittest.mock import patch
+
+    strat, candles, ctx, transition = _seed_manual_transition(available_cash=0.0)
+    strat.plan = None  # The request already cancelled the outgoing ladder.
+    assert strat._regime_on_bar(ctx) == []
+    assert transition["status"] == "failed"
+    with patch.object(strat, "_candidate_plan", wraps=strat._candidate_plan) as build:
+        actions = strat._regime_on_bar(_make_context(candles, 101, base_inventory=20))
+    assert build.call_count == 1
+    assert actions and strat.plan is not None
+    assert strat.epochs[-1]["bar_index"] == 101
 
 
 def test_ticket15_replacement_validation_failure_blocks_activation_safely() -> None:

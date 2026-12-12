@@ -165,7 +165,8 @@ export function indexEvidence(section: GridTradeSection): Map<string, EvidenceEn
         kind: "transition",
         barIndex: transition.bar_index ?? null,
         timestamp: transition.timestamp ?? null,
-        title: `Adaptation transition ${transition.from_epoch_index ?? "?"} to ${transition.to_epoch_index ?? "?"}`,
+        title: transition.status === "failed" ? "Grid transition failed"
+          : `Adaptation transition ${transition.from_epoch_index ?? "unrecorded"} to ${transition.to_epoch_index ?? "unrecorded"}`,
         side: null,
         transition,
       });

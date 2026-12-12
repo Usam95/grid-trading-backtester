@@ -1019,6 +1019,7 @@ class BacktestEngine:
                 ledger.apply_fill(boot, bar_index=0)
                 risk_equity_curve.append(ledger.equity(c0.open))
                 fills_log.append(boot)
+                events.append(OrderFilledEvent(0, c0.timestamp, boot))
                 if accounting is not None:
                     accounting.bootstrap_fill(boot)
 

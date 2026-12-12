@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import "./GridTradeExplorer.css";
 
 import {
   REASON_EXPLANATIONS,
@@ -30,13 +31,14 @@ import {
   type Viewport,
 } from "../research/gridTradeModel";
 
-type Layer = "candles" | "volume" | "rungs" | "fills" | "connectors" | "bands" | "safety" | "epochs" | "equity";
+type Layer = "candles" | "volume" | "rungs" | "orders" | "fills" | "connectors" | "bands" | "safety" | "epochs" | "equity";
 type EventFilter = "all" | "fills" | "orders" | "safety" | "transitions" | "disposal";
 
 const LAYER_LABELS: Record<Layer, string> = {
   candles: "Price candles",
   volume: "Volume",
   rungs: "Grid rungs",
+  orders: "Placed orders",
   fills: "Fill markers",
   connectors: "Paired-cycle connectors",
   bands: "Adaptation bands",
@@ -49,6 +51,7 @@ const DEFAULT_LAYERS: Record<Layer, boolean> = {
   candles: true,
   volume: true,
   rungs: true,
+  orders: true,
   fills: true,
   connectors: true,
   bands: true,
@@ -144,6 +147,11 @@ export function GridTradeEvidence({
   const [layers, setLayers] = useState<Record<Layer, boolean>>(DEFAULT_LAYERS);
   const [viewport, setViewport] = useState<Viewport>(() => fullViewport(pointCount));
   const [filter, setFilter] = useState<EventFilter>("all");
+  const [query, setQuery] = useState("");
+  const [newest, setNewest] = useState(false);
+  const [page, setPage] = useState(0);
+  const [lineView, setLineView] = useState(false);
+  const explorer = useRef<HTMLDivElement>(null);
   const [inViewOnly, setInViewOnly] = useState(true);
   const [selectedEpoch, setSelectedEpoch] = useState<string>("all");
   const [hovered, setHovered] = useState<number | null>(null);
@@ -175,10 +183,6 @@ export function GridTradeEvidence({
 
   const priceMin = visiblePoints.length ? Math.min(...visiblePoints.map((point) => point.low)) : 0;
   const priceMax = visiblePoints.length ? Math.max(...visiblePoints.map((point) => point.high)) : 1;
-  const padding = (priceMax - priceMin) * 0.04 || 1;
-  const yMin = priceMin - padding;
-  const yMax = priceMax + padding;
-  const yForPrice = (price: number) => PRICE_TOP + ((yMax - price) / (yMax - yMin)) * PRICE_HEIGHT;
   const slot = PLOT_WIDTH / Math.max(1, current.end - current.start + 1);
   const xForPoint = (pointIndex: number) => LEFT + (pointIndex - current.start + 0.5) * slot;
   const candleWidth = Math.max(1, Math.min(18, slot * 0.7));
@@ -218,14 +222,39 @@ export function GridTradeEvidence({
     }
     const sorted = [...byEpoch.values()].sort((left, right) => left.startBar - right.startBar);
     const lastBar = section.sampling.source_bar_count - 1;
-    return sorted.map((epoch, position) => ({
-      ...epoch,
-      endBar: position + 1 < sorted.length ? sorted[position + 1].startBar - 1 : lastBar,
-    }));
+    const transitions = itemsOf(section.adaptation_transitions).filter((item) => {
+      const status = (item.status ?? "").toLowerCase();
+      return item.decision_outcome === "REQUEST_TRANSITION" && (status.includes("failed") || status.includes("activated"));
+    });
+    return sorted.map((epoch, position) => {
+      const nextEpochBar = position + 1 < sorted.length ? sorted[position + 1].startBar - 1 : lastBar;
+      const transitionBar = transitions
+        .filter((item) => (item.from_epoch_index == null || item.from_epoch_index === epoch.index)
+          && item.bar_index != null && item.bar_index > epoch.startBar && item.bar_index <= nextEpochBar)
+        .reduce((earliest, item) => Math.min(earliest, item.bar_index as number), Number.POSITIVE_INFINITY);
+      return { ...epoch, endBar: Math.min(nextEpochBar, Number.isFinite(transitionBar) ? transitionBar - 1 : nextEpochBar) };
+    });
   }, [section]);
 
+  const visibleEpochs = epochRanges.filter((epoch) => selectedEpoch === "all" || epoch.id === selectedEpoch);
+  const gridBounds = visibleEpochs.flatMap((epoch) => {
+    if ((!layers.epochs && !layers.rungs) || epoch.endBar < visibleBarStart || epoch.startBar > visibleBarEnd) return [];
+    const record = itemsOf(section.epochs).find((item) => item.grid_plan_epoch_id === epoch.id && item.lower != null && item.upper != null);
+    return [record?.lower, record?.upper].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  });
+  const plannedLevelCount = visibleEpochs.reduce((total, epoch) => {
+    const record = itemsOf(section.epochs).find((item) => item.grid_plan_epoch_id === epoch.id && item.planned_prices?.length);
+    return total + (record?.planned_prices?.length ?? 0);
+  }, 0);
+  const plottedMin = gridBounds.length ? Math.min(priceMin, ...gridBounds) : priceMin;
+  const plottedMax = gridBounds.length ? Math.max(priceMax, ...gridBounds) : priceMax;
+  const gridPadding = (plottedMax - plottedMin) * 0.04 || 1;
+  const yMin = plottedMin - gridPadding;
+  const yMax = plottedMax + gridPadding;
+  const yForPrice = (price: number) => PRICE_TOP + ((yMax - price) / (yMax - yMin)) * PRICE_HEIGHT;
+
   const rungLines = useMemo(() => {
-    const lines: Array<{ key: string; epochId: string; epochIndex: number; price: number; startBar: number; endBar: number; rung: string }> = [];
+    const lines: Array<{ key: string; epochId: string; epochIndex: number; price: number; startBar: number; endBar: number; rung: string; side: string }> = [];
     for (const rung of itemsOf(section.rungs)) {
       const range = epochRanges.find((epoch) => epoch.id === rung.grid_plan_epoch_id);
       if (!range) continue;
@@ -238,6 +267,7 @@ export function GridTradeEvidence({
           startBar: range.startBar,
           endBar: range.endBar,
           rung: rung.rung_id,
+          side: rung.side,
         });
       }
     }
@@ -262,27 +292,69 @@ export function GridTradeEvidence({
   const selectedFillOrder = selected?.fill ? markers.find((marker) => marker.fill.fill_event_id === selected.id)?.order ?? 0 : 0;
 
   const tableEntries = useMemo(() => {
-    const all = [...index.values()].sort((left, right) => (left.barIndex ?? -1) - (right.barIndex ?? -1));
+    const all = [...index.values()].sort((left, right) => ((left.barIndex ?? -1) - (right.barIndex ?? -1)) * (newest ? -1 : 1));
     return all.filter((entry) => {
+      if (query && ![entry.title, entry.id, entry.timestamp, entry.side, entry.fill?.price, entry.order?.price]
+        .join(" ").toLowerCase().includes(query.trim().toLowerCase())) return false;
       if (!matchesFilter(entry, filter)) return false;
       if (inViewOnly && entry.barIndex != null) return entry.barIndex >= visibleBarStart && entry.barIndex <= visibleBarEnd;
       return true;
     });
-  }, [index, filter, inViewOnly, visibleBarStart, visibleBarEnd]);
-  const renderedEntries = tableEntries.slice(0, TABLE_CAP);
+  }, [index, filter, inViewOnly, visibleBarStart, visibleBarEnd, query, newest]);
+  const pages = Math.max(1, Math.ceil(tableEntries.length / TABLE_CAP));
+  const currentPage = Math.min(page, pages - 1);
+  const renderedEntries = tableEntries.slice(currentPage * TABLE_CAP, (currentPage + 1) * TABLE_CAP);
+  useEffect(() => {
+    const selectedIndex = tableEntries.findIndex(entry => entry.id === selectedId);
+    setPage(selectedIndex < 0 ? 0 : Math.floor(selectedIndex / TABLE_CAP));
+  }, [selectedId, tableEntries]);
 
   const inspect = (id: string) => {
     const entry = index.get(id);
     setSelectedId(id);
+    if (entry && !matchesFilter(entry, filter)) setFilter("all");
+    if (query && !tableEntries.includes(entry!)) setQuery("");
     if (entry?.barIndex != null) {
       const pointIndex = pointIndexForBar(points, entry.barIndex);
-      if (pointIndex >= 0 && (pointIndex < current.start || pointIndex > current.end)) {
-        setViewport(clampViewport({ start: pointIndex - Math.floor(current.end - current.start) / 2, end: pointIndex + Math.ceil((current.end - current.start) / 2) }, pointCount));
+      const sparseRange = current.end - current.start > 512;
+      if (pointIndex >= 0 && (sparseRange || pointIndex < current.start || pointIndex > current.end)) {
+        const start = sparseRange ? pointIndexForBar(points, Math.max(0, entry.barIndex - 200)) : pointIndex - Math.floor((current.end - current.start) / 2);
+        const end = sparseRange ? pointIndexForBar(points, Math.min(section.sampling.source_bar_count - 1, entry.barIndex + 200)) : pointIndex + Math.ceil((current.end - current.start) / 2);
+        setViewport(clampViewport({ start: Math.max(0, start), end: Math.max(start, end) }, pointCount));
       }
       setAnnouncement(`Selected ${entry.title} at source bar ${entry.barIndex}.`);
     } else {
       setAnnouncement(`Selected ${entry?.title ?? id}.`);
     }
+  };
+
+  const navigateTrade = (offset: number) => {
+    const orderedFills = [...fills].sort((left, right) => left.bar_index - right.bar_index || left.sequence_in_order - right.sequence_in_order);
+    if (!orderedFills.length) return;
+    const selectedIndex = orderedFills.findIndex((fill) => fill.fill_event_id === selectedId);
+    const targetIndex = selectedIndex < 0
+      ? offset > 1 ? orderedFills.length - 1 : 0
+      : Math.max(0, Math.min(orderedFills.length - 1, selectedIndex + offset));
+    inspect(orderedFills[targetIndex].fill_event_id);
+  };
+
+  const zoomToGrid = () => {
+    const ranges = visibleEpochs.map((epoch) => ({
+      start: pointIndexForBar(points, epoch.startBar),
+      end: pointIndexForBar(points, epoch.endBar),
+    })).filter((range) => range.start >= 0 && range.end >= range.start);
+    if (!ranges.length) return;
+    const first = Math.min(...ranges.map((range) => range.start));
+    const last = Math.max(...ranges.map((range) => range.end));
+    const start = points[first].start_bar_index;
+    const end = points[last].end_bar_index;
+    if (onExpand && section.exact_source?.status === "computed" &&
+        end - start + 1 <= section.exact_source.max_bars_per_request &&
+        points.slice(first, last + 1).some((point) => point.kind === "aggregate")) {
+      onExpand({ start, end });
+    }
+    setViewport(clampViewport({ start: first, end: last }, pointCount));
+    setAnnouncement("Chart zoomed to the selected grid plan epoch range.");
   };
 
   const applyPreset = (preset: RangePreset) => {
@@ -323,8 +395,9 @@ export function GridTradeEvidence({
 
   const onPointerMove = (event: PointerEvent<SVGSVGElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    setHovered(pointCount ? Math.min(pointCount - 1, Math.max(0, Math.round(current.start + ratio * (current.end - current.start)))) : null);
+    const plotX = (event.clientX - rect.left) * WIDTH / rect.width - LEFT;
+    setHovered(plotX >= 0 && plotX <= PLOT_WIDTH
+      ? Math.min(current.end, current.start + Math.floor(plotX / slot)) : null);
     if (!pointers.current.has(event.pointerId)) return;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.current.size === 2) {
@@ -374,7 +447,18 @@ export function GridTradeEvidence({
   }
 
   return (
-    <div className="grid-trade-explorer">
+    <div className="grid-trade-explorer" ref={explorer}>
+      <section className="grid-activity" aria-label="Strategy activity">
+        <strong>Strategy activity</strong>
+        <span>{section.sampling.source_bar_count.toLocaleString("en-US")} bars</span>
+        <span>Orders placed · {section.orders.status === "computed" ? itemsOf(section.orders).length : "Unavailable"}</span>
+        <span>{section.fills.status === "computed" ? `Buy fills · ${fills.filter(fill => fill.side === "BUY").length}   Sell fills · ${fills.filter(fill => fill.side === "SELL").length}` : section.fills.detail}</span>
+        <span>{section.cycles.status === "computed" ? `${itemsOf(section.cycles).length} completed cycles` : "Cycles unavailable"}</span>
+        {itemsOf(section.adaptation_transitions).filter(item => item.status === "failed").slice(-1).map(item =>
+          <button type="button" className="button button--ghost" key={item.transition_id} onClick={() => inspect(item.transition_id)}>
+            Failed transition at bar {item.bar_index} · {item.reason?.replaceAll("_", " ")}
+          </button>)}
+      </section>
       <p className="grid-trade-explorer__sampling" role="status">{samplingDisclosure(section)}</p>
       {expansion.status !== "idle" && (
         <div className="grid-trade-explorer__expansion" role={expansion.status === "error" ? "alert" : "status"}>
@@ -396,12 +480,37 @@ export function GridTradeEvidence({
             </button>
           ))}
           <button type="button" className="button button--ghost" onClick={() => applyPreset("all")}>Reset view</button>
+          <button type="button" className="button button--ghost" aria-pressed={lineView} onClick={() => setLineView(!lineView)}>Close line</button>
+          {document.fullscreenEnabled && <button type="button" className="button button--ghost" onClick={() => {
+            if (document.fullscreenElement) void document.exitFullscreen();
+            else void explorer.current?.requestFullscreen();
+          }}>Fullscreen</button>}
+        </div>
+        <div className="grid-trade-explorer__navigation" role="group" aria-label="Grid and trade navigation">
+          <button type="button" className="button button--ghost" onClick={zoomToGrid} disabled={visibleEpochs.length === 0} title={visibleEpochs.length === 0 ? "Grid epoch time ranges are unavailable" : "Zoom to the selected grid epoch range"}>Zoom to grid</button>
+          <button type="button" className="button button--ghost" onClick={() => navigateTrade(-fills.length)} disabled={fills.length === 0} aria-label="First trade">First trade</button>
+          <button type="button" className="button button--ghost" onClick={() => navigateTrade(-1)} disabled={fills.length === 0} aria-label="Previous trade">Previous</button>
+          <span className="grid-trade-explorer__count">{section.fills.status === "computed" ? `${fills.length} fills` : "Fills unavailable"}</span>
+          <button type="button" className="button button--ghost" onClick={() => navigateTrade(1)} disabled={fills.length === 0} aria-label="Next trade">Next</button>
+          <button type="button" className="button button--ghost" onClick={() => navigateTrade(fills.length)} disabled={fills.length === 0} aria-label="Last trade">Last trade</button>
         </div>
         <fieldset className="grid-trade-explorer__layers">
           <legend>Layers</legend>
           {(Object.keys(LAYER_LABELS) as Layer[]).map((layer) => (
             <label key={layer}>
-              <input type="checkbox" checked={layers[layer]} onChange={() => toggleLayer(layer)} /> {LAYER_LABELS[layer]}
+              <input
+                type="checkbox"
+                aria-label={LAYER_LABELS[layer]}
+                checked={layers[layer]}
+                onChange={() => toggleLayer(layer)}
+                disabled={(layer === "rungs" && !itemsOf(section.rungs).length && !plannedLevelCount)
+                  || (layer === "orders" && !itemsOf(section.orders).length)
+                  || (layer === "fills" && !fills.length)
+                  || (layer === "connectors" && !connectors.length)
+                  || (layer === "epochs" && !epochRanges.length)
+                  || (layer === "bands" && !bands.length)
+                  || (layer === "safety" && !safetyItems.length)}
+              /> {LAYER_LABELS[layer]} <span className="grid-trade-explorer__count">{layer === "rungs" ? `${section.rungs.status === "computed" ? itemsOf(section.rungs).length + " managed" : "Managed unavailable"} · ${plannedLevelCount} planned` : layer === "fills" ? (section.fills.status === "computed" ? `${fills.length} recorded` : "unavailable") : layer === "connectors" ? (section.cycles.status === "computed" ? `${itemsOf(section.cycles).length} cycles` : "unavailable") : layer === "epochs" ? (section.epochs.status === "computed" ? `${epochRanges.length} recorded` : "unavailable") : ""}</span>
             </label>
           ))}
         </fieldset>
@@ -417,6 +526,13 @@ export function GridTradeEvidence({
           </div>
         )}
       </div>
+      {(section.orders.status === "unavailable" || section.rungs.status === "unavailable" || (section.rungs.status === "computed" && itemsOf(section.rungs).length === 0)) && (
+        <p className="grid-trade-explorer__evidence-note" role="status">
+          {section.orders.status === "unavailable" && <>Order layer unavailable: {explainReason(section.orders.reason_code, section.orders.detail)} </>}
+          {section.rungs.status === "unavailable" && <>Managed rung evidence unavailable: {explainReason(section.rungs.reason_code, section.rungs.detail)} {plannedLevelCount > 0 && "Backend supplied planned levels remain visible with dashed lines."}</>}
+          {section.rungs.status === "computed" && itemsOf(section.rungs).length === 0 && (plannedLevelCount > 0 ? "No managed rung records were returned. Backend supplied planned levels remain visible with dashed lines." : "No grid rung records were returned by the backend. The chart does not infer levels from the epoch configuration.")}
+        </p>
+      )}
 
       <div
         className="grid-trade-explorer__chart"
@@ -472,6 +588,48 @@ export function GridTradeEvidence({
               </g>
             );
           })}
+          {layers.epochs && visibleEpochs.map((epoch) => {
+            const record = itemsOf(section.epochs).find((item) => item.grid_plan_epoch_id === epoch.id && item.lower != null && item.upper != null);
+            if (record?.lower == null || record.upper == null) return null;
+            const startPoint = pointIndexForBar(points, epoch.startBar);
+            const endPoint = pointIndexForBar(points, epoch.endBar);
+            if (startPoint < 0 || endPoint < 0 || endPoint < current.start || startPoint > current.end) return null;
+            const x1 = LEFT + (Math.max(startPoint, current.start) - current.start) * slot;
+            const x2 = LEFT + (Math.min(endPoint, current.end) - current.start + 1) * slot;
+            const upper = yForPrice(record.upper);
+            const lower = yForPrice(record.lower);
+            return <g key={`bounds-${epoch.id}`} className="grid-trade-boundaries">
+              <rect x={x1} y={upper} width={Math.max(0, x2 - x1)} height={lower - upper} />
+              <line x1={x1} x2={x2} y1={upper} y2={upper} />
+              <line x1={x1} x2={x2} y1={lower} y2={lower} />
+              {lower - upper > 24 && <>
+                <text x={x1 + 20} y={upper - 4}>E{epoch.index} upper {record.upper}</text>
+                <text x={x1 + 20} y={lower + 11}>E{epoch.index} lower {record.lower}</text>
+              </>}
+            </g>;
+          })}
+          {layers.rungs && visibleEpochs.flatMap((epoch) => {
+            const record = itemsOf(section.epochs).find((item) => item.grid_plan_epoch_id === epoch.id && item.planned_prices?.length);
+            if (!record?.planned_prices?.length) return [];
+            const startPoint = pointIndexForBar(points, epoch.startBar);
+            const endPoint = pointIndexForBar(points, epoch.endBar);
+            if (startPoint < 0 || endPoint < 0 || endPoint < current.start || startPoint > current.end) return [];
+            const x1 = LEFT + (Math.max(startPoint, current.start) - current.start) * slot;
+            const x2 = LEFT + (Math.min(endPoint, current.end) - current.start + 1) * slot;
+            return record.planned_prices.map((price, position) => {
+              const value = num(price);
+              if (!Number.isFinite(value) || value < yMin || value > yMax) return null;
+              const y = yForPrice(value);
+              const adjacent = record.planned_prices?.[position + 1] ?? record.planned_prices?.[position - 1];
+              const showLabel = (!adjacent || Math.abs(yForPrice(num(adjacent)) - y) >= 12)
+                && value !== record.lower && value !== record.upper;
+              return <g key={`planned-${epoch.id}-${position}`} className="grid-trade-planned-level">
+                <line x1={x1} x2={x2} y1={y} y2={y} />
+                {showLabel && <text x={x1 + 4} y={y - 3}>E{epoch.index} planned {price}</text>}
+                <title>{`Epoch ${epoch.index} planned grid level at ${price}`}</title>
+              </g>;
+            });
+          })}
           {layers.rungs && rungLines.filter((line) => selectedEpoch === "all" || line.epochId === selectedEpoch).map((line) => {
             const startPoint = pointIndexForBar(points, line.startBar);
             const endPoint = pointIndexForBar(points, line.endBar);
@@ -486,13 +644,15 @@ export function GridTradeEvidence({
                 x2={x2}
                 y1={yForPrice(line.price)}
                 y2={yForPrice(line.price)}
-                className={`grid-trade-rung grid-trade-rung--${line.epochIndex % 3}`}
+                className={`grid-trade-rung grid-trade-rung--${line.side.toLowerCase()}`}
               >
                 <title>{`Epoch ${line.epochIndex} rung ${line.rung} at ${line.price}`}</title>
               </line>
             );
           })}
-          {layers.candles && visiblePoints.map((point, offset) => {
+          {layers.candles && lineView && <polyline fill="none" stroke="#155c8b" strokeWidth="1.5"
+            points={visiblePoints.map((point, offset) => `${xForPoint(current.start + offset)},${yForPrice(point.close)}`).join(" ")} />}
+          {layers.candles && !lineView && visiblePoints.map((point, offset) => {
             const x = LEFT + (offset + 0.5) * slot;
             const top = yForPrice(Math.max(point.open, point.close));
             const bottom = yForPrice(Math.min(point.open, point.close));
@@ -576,10 +736,30 @@ export function GridTradeEvidence({
                 onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); inspect(fill.fill_event_id); } }}
               >
                 <path d={path} />
-                <text x={x} y={isBuy ? y + 20 : y - 12} className="grid-trade-marker-label">{isBuy ? "B" : "S"}{fill.fill_kind === "partial" ? "·p" : ""}</text>
+                <text x={x} y={isBuy ? y + 20 : y - 12} className="grid-trade-marker-label">{fill.reason === "bootstrap" ? "B₀" : isBuy ? "B" : "S"}{fill.fill_kind === "partial" ? "·p" : ""}</text>
                 <title>{`${isBuy ? "Buy" : "Sell"} ${fill.base_quantity} at ${fill.price}`}</title>
               </g>
             );
+          })}
+          {layers.orders && section.orders.status === "computed" && itemsOf(section.orders).map((order) => {
+            const pointIndex = pointIndexForBar(points, order.placed_bar_index);
+            if (pointIndex < current.start || pointIndex > current.end || order.price == null) return null;
+            const x = xForPoint(pointIndex);
+            const y = yForPrice(num(order.price));
+            return <g key={`order-${order.placed_event_id}`} role="button" tabIndex={0}
+              aria-pressed={selectedId === order.placed_event_id}
+              aria-label={`${order.side === "BUY" ? "Buy" : "Sell"} order ${order.order_id} at ${order.price}, ${order.final_state ?? "state not recorded"}, source bar ${order.placed_bar_index}`}
+              className={`grid-trade-order-marker grid-trade-order-marker--${order.side.toLowerCase()}`}
+              onClick={() => inspect(order.placed_event_id)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  inspect(order.placed_event_id);
+                }
+              }}>
+              <rect x={x - 5} y={y - 5} width="10" height="10" />
+              <title>{`${order.side} order ${order.order_id} · ${order.final_state ?? "state not recorded"}`}</title>
+            </g>;
           })}
           {layers.safety && safetyItems.filter((item) => item.kind !== "blocked_exposure_interval" && item.bar_index != null).map((item) => {
             const pointIndex = pointIndexForBar(points, item.bar_index as number);
@@ -606,6 +786,13 @@ export function GridTradeEvidence({
             <line x1={xForPoint(hovered as number)} x2={xForPoint(hovered as number)} y1={PRICE_TOP} y2={EQUITY_TOP + EQUITY_HEIGHT} className="grid-trade-crosshair" aria-hidden="true" />
           )}
           <text x={4} y={PRICE_TOP + 10} className="grid-trade-label">{yMax.toFixed(2)}</text>
+          {[0, 0.25, 0.5, 0.75, 1].map((fraction) => {
+            const point = visiblePoints[Math.round(fraction * (visiblePoints.length - 1))];
+            const time = fraction === 1 ? point?.end_timestamp : point?.start_timestamp;
+            return time && <text key={fraction} x={LEFT + PLOT_WIDTH * fraction} y={VOLUME_TOP + VOLUME_HEIGHT + 12}
+              textAnchor={fraction === 0 ? "start" : fraction === 1 ? "end" : "middle"}
+              className="grid-trade-label">{new Date(time).toISOString().slice(0, 16).replace("T", " ")} UTC</text>;
+          })}
           <text x={4} y={PRICE_TOP + PRICE_HEIGHT} className="grid-trade-label">{yMin.toFixed(2)}</text>
           {layers.equity && <text x={4} y={EQUITY_TOP + 10} className="grid-trade-label">equity</text>}
         </svg>
@@ -619,6 +806,15 @@ export function GridTradeEvidence({
         )}
       </div>
       <p className="visually-hidden" aria-live="polite">{announcement}</p>
+      {visibleEpochs.map(epoch => {
+        const record = itemsOf(section.epochs).find(item => item.grid_plan_epoch_id === epoch.id);
+        if (!record?.planned_prices?.length) return null;
+        return <details key={epoch.id} className="grid-price-list">
+          <summary>Epoch {epoch.index} · {record.planned_prices.length} planned levels · bars {epoch.startBar}–{epoch.endBar}</summary>
+          <p>These are plan prices in {section.identity.quote_asset}. An order requires separate execution evidence.</p>
+          <ol start={0}>{record.planned_prices.map((price, i) => <li key={i}>{price}</li>)}</ol>
+        </details>;
+      })}
       <p className="muted">{cycleEvidenceLabel(section)}</p>
       {unavailable.length > 0 && (
         <aside className="grid-trade-explorer__unavailable card" aria-labelledby="grid-trade-unavailable-heading">
@@ -637,6 +833,8 @@ export function GridTradeEvidence({
         <section className="grid-trade-explorer__table-wrap" aria-labelledby="grid-trade-events-heading">
           <div className="grid-trade-explorer__table-head">
             <h4 id="grid-trade-events-heading">Evidence events</h4>
+            <input type="search" aria-label="Search evidence" placeholder="Find event, time or price" value={query} onChange={event => setQuery(event.target.value)} />
+            <button type="button" className="button button--ghost" onClick={() => setNewest(!newest)}>{newest ? "Newest first" : "Oldest first"}</button>
             <div className="field">
               <label htmlFor="grid-trade-filter">Show</label>
               <select id="grid-trade-filter" value={filter} onChange={(event) => setFilter(event.target.value as EventFilter)}>
@@ -649,12 +847,17 @@ export function GridTradeEvidence({
               <input type="checkbox" checked={inViewOnly} onChange={() => setInViewOnly((value) => !value)} /> Only the visible range
             </label>
           </div>
-          <p className="muted">{tableEntries.length} matching events{tableEntries.length > TABLE_CAP ? `; showing the first ${TABLE_CAP}. Narrow the range or filter to see the rest.` : "."}</p>
+          <p className="muted">{tableEntries.length} matching events.</p>
+          {pages > 1 && <div>
+            <button type="button" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>Previous page</button>
+            <span> {currentPage + 1} of {pages} </span>
+            <button type="button" disabled={currentPage === pages - 1} onClick={() => setPage(currentPage + 1)}>Next page</button>
+          </div>}
           <div className="grid-trade-explorer__scroll">
             <table className="grid-trade-explorer__table">
               <caption className="visually-hidden">Backend evidence events with exact identities</caption>
               <thead>
-                <tr><th scope="col">Inspect</th><th scope="col">Bar</th><th scope="col">Event</th><th scope="col">Side</th><th scope="col">Price</th><th scope="col">Identity</th></tr>
+                <tr>{["Inspect", "Bar", "Event", "Side", "Price", "Time (UTC)", "Quantity", "Value", "Fee", "Rung"].map(label => <th key={label} scope="col">{label}</th>)}</tr>
               </thead>
               <tbody>
                 {renderedEntries.map((entry) => {
@@ -670,7 +873,11 @@ export function GridTradeEvidence({
                       <td>{entry.title}</td>
                       <td>{entry.side ? (entry.side === "BUY" ? "Buy" : "Sell") : "—"}</td>
                       <td className="tnum">{price ?? "—"}</td>
-                      <td className="tnum">{entry.id}</td>
+                      <td>{entry.timestamp ? new Date(entry.timestamp).toISOString().slice(0, 19).replace("T", " ") : "—"}</td>
+                      <td>{entry.fill?.base_quantity ?? entry.order?.quantity ?? "—"}</td>
+                      <td>{entry.fill?.quote_quantity ?? "—"}</td>
+                      <td>{entry.fill ? entry.fill.fee.status === "computed" ? `${entry.fill.fee.amount} ${entry.fill.fee.asset}` : "Unavailable" : "—"}</td>
+                      <td>{entry.fill?.rung_id ?? entry.order?.rung_id ?? "—"}</td>
                     </tr>
                   );
                 })}

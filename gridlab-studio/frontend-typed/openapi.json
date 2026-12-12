@@ -8261,6 +8261,13 @@
             ],
             "title": "Lower"
           },
+          "planned_prices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Planned Prices",
+            "type": "array"
+          },
           "previous_epoch_index": {
             "anyOf": [
               {
