@@ -75,10 +75,14 @@ export function ResearchConfiguration({
   port,
   project,
   onProjectChange,
+  onContinue,
+  onSaved,
 }: {
   port: ResearchConfigurationPort;
   project: ResearchProject;
   onProjectChange: (project: ResearchProject) => void;
+  onContinue?: () => void;
+  onSaved?: () => void;
 }) {
   const [catalogue, setCatalogue] = useState<ResearchConfigurationCatalogue>();
   const [values, setValues] = useState<Record<string, unknown>>({});
@@ -90,6 +94,7 @@ export function ResearchConfiguration({
   const [loadError, setLoadError] = useState<string>();
   const [error, setError] = useState<string>();
   const [saveMessage, setSaveMessage] = useState<string>();
+  const [hasDraftChanges, setHasDraftChanges] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setLoadError(undefined); setError(undefined);
@@ -106,6 +111,7 @@ export function ResearchConfiguration({
       setCatalogue(result);
       setCurrent(saved?.review);
       setValues(saved ? editableValues(saved.review.effective, result) : defaultValues(result));
+      setHasDraftChanges(false);
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : "Could not load the configuration catalogue.");
     } finally { setLoading(false); }
@@ -150,7 +156,11 @@ export function ResearchConfiguration({
       onProjectChange(result.project);
       setCurrent(result.configuration.review);
       setReview(result.configuration.review);
-      setSaveMessage(`Saved immutable configuration ${result.configuration.configuration_id}`);
+      setHasDraftChanges(false);
+      setSaveMessage(result.staled_dependencies?.includes("benchmark")
+        ? "Strategy saved. Choose benchmarks for this version before you run it."
+        : "Strategy saved to this project.");
+      if (result.project.references?.configuration === result.configuration.configuration_id) onSaved?.();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The backend rejected this configuration.");
       if (reason instanceof Error && /revision|stale/i.test(reason.message)) void load();
@@ -160,16 +170,18 @@ export function ResearchConfiguration({
   if (loading) return <section className="card research-config" aria-busy="true"><p className="muted" role="status">Loading regime-aware configuration catalogue…</p></section>;
   if (loadError) return <section className="card research-config"><h2>Research configuration</h2><p className="inline-error" role="alert">{loadError}</p><button className="button button--primary" type="button" onClick={() => void load()}>Refresh configuration</button></section>;
   if (!catalogue) return null;
+  const canContinue = Boolean(current && project.references?.configuration && !hasDraftChanges && onContinue);
 
   const setValue = (path: string, value: unknown) => {
     setValues((old) => writePath(old, path, value));
+    setHasDraftChanges(true);
     setReview(undefined);
     setSaveMessage(undefined);
   };
 
   return <section className="research-config" aria-labelledby="research-config-heading">
     <div className="page-head research-config__head">
-      <div><p className="eyebrow">Strategy · backend-owned catalogue</p><h2 id="research-config-heading">Regime-aware configuration</h2><p className="page-head__lede">Start with explained research defaults, then inspect every supported control when you are ready. This is an evidence configuration, not a profitability recommendation.</p></div>
+      <div><h2 id="research-config-heading">Strategy settings</h2><p className="page-head__lede">Set how the grid trades and adapts as the market changes. Start with Guided or open Advanced for all settings.</p></div>
       <div className="config-mode" role="group" aria-label="Configuration presentation">
         <button type="button" className={`button ${mode === "guided" ? "button--primary" : "button--ghost"}`} aria-pressed={mode === "guided"} onClick={() => setMode("guided")}>Guided</button>
         <button type="button" className={`button ${mode === "advanced" ? "button--primary" : "button--ghost"}`} aria-pressed={mode === "advanced"} onClick={() => setMode("advanced")}>Advanced</button>
@@ -199,10 +211,16 @@ export function ResearchConfiguration({
       </div>
       <aside className="card config-review" aria-labelledby="config-review-heading">
         <p className="eyebrow">Before submission</p><h3 id="config-review-heading">Review and save</h3>
-        <p className="config-review__note">The backend validates cross-field rules, warm-up, dataset consequences, and identity. Nothing is saved until you review it.</p>
-        <button type="button" className="button button--primary config-review__preview" disabled={busy} onClick={() => void preview()}>{busy ? "Reviewing…" : "Review effective configuration"}</button>
-        {review && <ReviewPanel review={review} onSave={() => void save()} busy={busy} />}
-        {!review && current && <div className="bound-note" role="status">Bound configuration is available. Edit values and review to create the next immutable revision.</div>}
+        {canContinue && (
+          <div className="workflow-next">
+            <p><strong>Strategy saved.</strong> Next, choose a baseline to compare it with.</p>
+            <button type="button" className="button button--primary" disabled={busy} onClick={onContinue}>Continue to Benchmarks</button>
+          </div>
+        )}
+        {hasDraftChanges && <p className="bound-note">You have unsaved strategy changes. Review and save them before continuing.</p>}
+        <p className="config-review__note">Review how these settings will run on your selected data before you save them.</p>
+        <button type="button" className={`button ${canContinue ? "button--ghost" : "button--primary"} config-review__preview`} disabled={busy} onClick={() => void preview()}>{busy ? "Reviewing…" : "Review effective configuration"}</button>
+        {review && <ReviewPanel review={review} onSave={() => void save()} busy={busy} advancesToBenchmarks={Boolean(onSaved)} />}
         {saveMessage && <p className="save-message" role="status">{saveMessage}</p>}
       </aside>
     </div>
@@ -251,7 +269,7 @@ function actionLabel(action: string): string {
   } as Record<string, string>)[action] ?? action.replaceAll("_", " ");
 }
 
-function ReviewPanel({ review, onSave, busy }: { review: ResearchConfigurationReview; onSave: () => void; busy: boolean }) {
+function ReviewPanel({ review, onSave, busy, advancesToBenchmarks }: { review: ResearchConfigurationReview; onSave: () => void; busy: boolean; advancesToBenchmarks: boolean }) {
   const errors = review.errors ?? [];
   const feasibility = review.derived?.feasibility as { message?: string; status?: string } | undefined;
   return <div className="review-panel" aria-live="polite">
@@ -263,6 +281,6 @@ function ReviewPanel({ review, onSave, busy }: { review: ResearchConfigurationRe
     {errors.length > 0 && <ul className="review-errors">{errors.map((error, index) => <li key={`${error.field}-${index}`}><strong>{error.field}</strong>: {error.message}<small>{error.action}</small></li>)}</ul>}
     <dl className="review-kv"><div><dt>Dataset interval</dt><dd>{review.dataset_interval ?? "Not bound"}</dd></div><div><dt>Warm-up</dt><dd>{review.warmup_bars} bars{review.warmup_duration_seconds ? ` · ${review.warmup_duration_seconds}s` : ""}</dd></div><div><dt>Eligible replay start</dt><dd>{review.estimated_eligible_replay_start ? new Date(review.estimated_eligible_replay_start).toLocaleString(undefined, { timeZone: "UTC" }) : "After data binding"}</dd></div><div><dt>Configuration identity</dt><dd className="tnum">{review.configuration_identity ?? "Only after valid review"}</dd></div></dl>
     <details className="review-values"><summary>Compare requested and effective values</summary><pre>{JSON.stringify({ requested: review.requested, effective: review.effective, derived: review.derived }, null, 2)}</pre></details>
-    <button type="button" className="button button--primary" disabled={!review.valid || busy} onClick={onSave}>{busy ? "Saving…" : "Save and bind configuration"}</button>
+    <button type="button" className="button button--primary" disabled={!review.valid || busy} onClick={onSave}>{busy ? "Saving…" : advancesToBenchmarks ? "Save strategy and continue" : "Save and bind configuration"}</button>
   </div>;
 }

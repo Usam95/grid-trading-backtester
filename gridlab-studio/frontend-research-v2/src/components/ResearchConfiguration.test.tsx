@@ -56,7 +56,7 @@ describe("ResearchConfiguration", () => {
   it("keeps Guided and Advanced on one catalogue and exposes fixed fields", async () => {
     const configPort = port();
     render(<ResearchConfiguration port={configPort} project={project} onProjectChange={vi.fn()} />);
-    expect(await screen.findByRole("heading", { name: "Regime-aware configuration" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Strategy settings" })).toBeTruthy();
     expect(screen.getByText("Core grid")).toBeTruthy();
     expect(screen.getByText("Venue rules")).toBeTruthy();
     expect(screen.getAllByText("Backend-owned").length).toBeGreaterThan(0);
@@ -101,7 +101,7 @@ describe("ResearchConfiguration", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Save and bind configuration" }));
     await waitFor(() => expect(onProjectChange).toHaveBeenCalledWith(expect.objectContaining({ revision: 5 })));
     expect(configPort.saveConfiguration).toHaveBeenCalledWith(project.id, expect.objectContaining({ expected_revision: 4 }));
-    expect(await screen.findByText(/config-1/)).toBeTruthy();
+    expect(await screen.findByText("Strategy saved to this project.")).toBeTruthy();
   });
 
   it("invalidates a prior review when a value changes", async () => {

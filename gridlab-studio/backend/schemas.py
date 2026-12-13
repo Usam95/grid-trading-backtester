@@ -923,6 +923,7 @@ class ResearchSearchDomain(_Block):
 class ResearchSearchRequest(_Block):
     expected_revision: int = Field(ge=1)
     execution_mode: ResearchExecutionMode
+    allow_unqualified_backtest: Optional[bool] = None
     domains: list[ResearchSearchDomain] = Field(default_factory=list)
     trial_budget: int = Field(default=32, ge=1, le=512)
     # The budget is the declared broad-exploration budget.  Refinement and
@@ -3767,6 +3768,15 @@ class ResearchDataWorkspaceSymbol(_Block):
     pending_partition_months: list[str]
 
 
+class ResearchReplayRangeSuggestion(_Block):
+    symbol: str
+    kind: Literal["recent", "longest"]
+    verified_range_identity: str
+    start: datetime
+    end_exclusive: datetime
+    bars: int
+
+
 class ResearchDataWorkspace(_Block):
     """Project-scoped composition backing the Research Studio V2 Data screen.
 
@@ -3784,6 +3794,9 @@ class ResearchDataWorkspace(_Block):
     acquisitions: list[ArchiveSyncJob]
     selection: Optional[ResearchDataSelection] = None
     blocking_reasons: list[str]
+    replay_range_suggestions: list[ResearchReplayRangeSuggestion] = Field(default_factory=list)
+    selected_replay_bar_limit: Optional[int] = None
+    parameter_search_bar_limit: Optional[int] = None
 
 
 class GridLabRunSubmissionSpec(_Block):

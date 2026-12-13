@@ -53,6 +53,7 @@ export function boundReference(
 export function workflowState(project: ResearchProject): Record<WorkflowDestination, StepState> {
   const hasData = boundReference(project, "data") !== undefined;
   const hasResearch = boundReference(project, "research") !== undefined;
+  const hasBenchmark = Boolean(project.references?.benchmark);
   const hasResults = boundReference(project, "results") !== undefined;
   const hasCandidate = boundReference(project, "candidates") !== undefined;
 
@@ -74,11 +75,11 @@ export function workflowState(project: ResearchProject): Record<WorkflowDestinat
         },
     research: hasResearch
       ? {
-          label: "Configured",
-          detail: "A strategy configuration is bound to this project.",
-          tone: "done",
+          label: hasBenchmark ? "Strategy and benchmarks saved" : "Choose benchmarks",
+          detail: hasBenchmark ? "Review a run plan when you are ready." : "Your strategy is saved. Choose a baseline to compare it with.",
+          tone: hasBenchmark ? "done" : "action",
           available: true,
-          action: "Review configuration",
+          action: hasBenchmark ? "Review a run plan" : "Choose benchmarks",
         }
       : hasData
         ? {

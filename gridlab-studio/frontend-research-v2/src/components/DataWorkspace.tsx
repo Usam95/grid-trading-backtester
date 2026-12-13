@@ -59,7 +59,7 @@ function formatBytes(value: number): string {
 function stateLabel(state: string): string {
   return {
     available_locally: "Available locally",
-    partially_downloaded: "Partially downloaded",
+    partially_downloaded: "Incomplete local coverage",
     not_downloaded: "Not downloaded",
     blocked: "Blocked",
   }[state] ?? state;
@@ -91,10 +91,14 @@ export function DataWorkspace({
   port,
   project,
   onProjectChange,
+  onReturnToReview,
+  onContinueToResearch,
 }: {
   port: ResearchDataPort;
   project: ResearchProject;
   onProjectChange: (project: ResearchProject) => void;
+  onReturnToReview?: () => void;
+  onContinueToResearch?: () => void;
 }) {
   const [workspace, setWorkspace] = useState<ResearchDataWorkspace>();
   const [loadState, setLoadState] = useState<LoadState>("loading");
@@ -184,7 +188,19 @@ export function DataWorkspace({
     () => (role === "strict_replay" ? selectedDataset?.verified_ranges : selectedDataset?.analysis_ranges) ?? [],
     [role, selectedDataset],
   );
-  const activeRange = ranges.find((item) => item.identity === rangeIdentity) ?? ranges[0];
+  const bound = currentWorkspace?.selection;
+  const boundRange = bound?.symbol === symbol && bound.role === role
+    ? ranges.find((item) =>
+        Date.parse(item.start) <= Date.parse(bound.requested_start) &&
+        Date.parse(item.end) >= Date.parse(bound.requested_end))
+    : undefined;
+  const activeRange = ranges.find((item) => item.identity === rangeIdentity) ?? boundRange ?? ranges[0];
+  const suggestions = (currentWorkspace?.replay_range_suggestions ?? []).filter((item) => item.symbol === symbol);
+  const pendingSuggestion = useRef<(typeof suggestions)[number]>(undefined);
+  const matchesBoundRange = bound?.symbol === symbol && bound.role === role &&
+    Boolean(bound.requested_start && bound.requested_end) &&
+    start === inputDate(bound.requested_start) && end === inputDate(bound.requested_end);
+  const unchangedRecoveryRange = Boolean(onReturnToReview && matchesBoundRange);
   const selectionLocked = confirmBind || reviewingBind;
   const analysisIdentity = useRef<Omit<AnalysisRequestIdentity, "generation"> | undefined>(undefined);
   useLayoutEffect(() => {
@@ -208,6 +224,8 @@ export function DataWorkspace({
   }, [project.id, symbol, selectedDataset?.dataset_id, activeRange?.identity, start, end]);
 
   useEffect(() => {
+    const suggested = pendingSuggestion.current;
+    pendingSuggestion.current = undefined;
     if (!activeRange) {
       setRangeIdentity("");
       setStart("");
@@ -215,8 +233,17 @@ export function DataWorkspace({
       return;
     }
     setRangeIdentity(activeRange.identity);
-    setStart(inputDate(activeRange.start));
-    setEnd(inputDate(activeRange.end));
+    if (suggested?.verified_range_identity === activeRange.identity && suggested.symbol === symbol) {
+      setStart(inputDate(suggested.start));
+      setEnd(inputDate(suggested.end_exclusive));
+      return;
+    }
+    const bound = currentWorkspace?.selection;
+    const preserveBound = bound?.symbol === symbol && bound.role === role &&
+      Date.parse(bound.requested_start) >= Date.parse(activeRange.start) &&
+      Date.parse(bound.requested_end) <= Date.parse(activeRange.end);
+    setStart(inputDate(preserveBound ? bound.requested_start : activeRange.start));
+    setEnd(inputDate(preserveBound ? bound.requested_end : activeRange.end));
   }, [activeRange?.identity, activeRange?.start, activeRange?.end]);
 
   const filteredSymbols = (workspace?.symbols ?? []).filter((item) =>
@@ -400,7 +427,7 @@ export function DataWorkspace({
       .filter((reference) => Boolean(projectReferences[reference]))
     : [];
   const requestBind = async () => {
-    if (!selectedDataset || !activeRange || !strictReady) return;
+    if (!selectedDataset || !activeRange || !strictReady || unchangedRecoveryRange) return;
     setBindStatus(undefined);
     setBusy(true);
     setReviewingBind(true);
@@ -494,19 +521,23 @@ export function DataWorkspace({
           {selectedDataset && selectedSymbol ? (
             <section className="card data-details" aria-labelledby="coverage-heading">
               <div className="section-heading">
-                <div><h3 id="coverage-heading">{symbol} coverage</h3><p className="muted">{stateLabel(selectedSymbol.state)} · {selectedDataset.interval} · {selectedDataset.quote_asset}</p></div>
-                <span className={`badge data-state-${selectedSymbol.state}`}>{stateLabel(selectedSymbol.state)}</span>
+                <div><h3 id="coverage-heading">{symbol} coverage</h3><p className="muted">{selectedDataset.interval} · {selectedDataset.quote_asset}</p></div>
               </div>
               <div className="coverage-grid">
+                <div><span className="data-label">Archive files</span><strong>{selectedDataset.pending_partition_months.length ? `${selectedDataset.pending_partition_months.length} months pending` : selectedDataset.partition_count > 0 ? "No months pending" : "No local files"}</strong></div>
+                <div><span className="data-label">Gaps in history</span><strong>{selectedDataset.validation.gaps.toLocaleString()}</strong></div>
                 <div><span className="data-label">Official availability</span><strong>{formatDate(selectedDataset.coverage.first_date)} – {formatDate(selectedDataset.coverage.last_date)}</strong></div>
                 <div><span className="data-label">Local analysis coverage</span><strong>{localRange ? `${formatDate(localRange.first_date)} – ${formatDate(localRange.last_date)}` : "None reported"}</strong></div>
                 <div><span className="data-label">Analysis ranges</span><strong>{selectedDataset.analysis_ranges.length || "None"}</strong></div>
                 <div><span className="data-label">Strict replay ranges</span><strong>{selectedDataset.verified_ranges.length || "None"}</strong></div>
               </div>
 
-              {selectedSymbol.state !== "available_locally" && !activeJob && (
+              {selectedSymbol.state === "partially_downloaded" && selectedDataset.pending_partition_months.length === 0 && selectedDataset.verified_ranges.length > 0 && (
+                <p className="bound-note">Verified replay ranges are available. Choose one below to replay continuously.</p>
+              )}
+              {(selectedSymbol.state === "not_downloaded" || selectedSymbol.state === "blocked" || selectedDataset.pending_partition_months.length > 0) && !activeJob && (
                 <div className="context-action">
-                  <div><strong>{selectedSymbol.state === "partially_downloaded" || selectedSymbol.state === "blocked" ? "Repair missing data" : "Download available history"}</strong><p>{selectedSymbol.state === "not_downloaded" ? `No local history for ${symbol}. Download available history to inspect and use this symbol.` : "Local coverage is incomplete or has findings. Repair the affected partitions before strict replay."}</p></div>
+                  <div><strong>{selectedSymbol.state === "partially_downloaded" || selectedSymbol.state === "blocked" ? "Repair missing data" : "Download available history"}</strong><p>{selectedSymbol.state === "not_downloaded" ? `No local history for ${symbol}. Download available history to inspect and use this symbol.` : "Review the affected partitions before downloading. You can already use any verified ranges shown below."}</p></div>
                   <button type="button" className="button button--primary" onClick={() => setAcquisitionPreview(true)}>{selectedSymbol.state === "partially_downloaded" || selectedSymbol.state === "blocked" ? "Repair missing data" : "Download available history"}</button>
                 </div>
               )}
@@ -548,17 +579,63 @@ export function DataWorkspace({
 
           {selectedDataset && (
             <section className="card range-card" aria-labelledby="range-heading">
-              <h3 id="range-heading">Choose intended use and range</h3>
+              <h3 id="range-heading" tabIndex={onReturnToReview ? -1 : undefined} ref={onReturnToReview ? focusRangeHeading : undefined}>{onReturnToReview ? "Edit the replay range" : "Choose intended use and range"}</h3>
+              {onReturnToReview && <p>Use a suggested development range or enter your own dates, then bind the range. Changing it may require saving the strategy and benchmarks again.</p>}
               <fieldset className="role-choice"><legend>Intended use</legend><label><input type="radio" name="data-role" checked={role === "descriptive"} onChange={() => setRole("descriptive")} disabled={selectionLocked} /> Analyze data</label><label><input type="radio" name="data-role" checked={role === "strict_replay"} onChange={() => setRole("strict_replay")} disabled={selectionLocked} /> Use for strict replay</label></fieldset>
+              {role === "strict_replay" && currentWorkspace?.selected_replay_bar_limit != null && (
+                <div className="range-guidance">
+                  <h4>Suggested replay ranges</h4>
+                  {suggestions.length ? (
+                    <ul>
+                      {suggestions.map((item) => (
+                        <li key={item.kind}>
+                          <button type="button" className="button button--ghost" disabled={selectionLocked} onClick={() => {
+                            if (activeRange?.identity !== item.verified_range_identity) pendingSuggestion.current = item;
+                            setRangeIdentity(item.verified_range_identity);
+                            setStart(inputDate(item.start));
+                            setEnd(inputDate(item.end_exclusive));
+                          }}>{item.kind === "recent" ? "Use recent verified range" : "Use longest suggested range"}</button>
+                          <span>{formatDate(item.start)} to {formatDate(item.end_exclusive)} UTC · {item.bars.toLocaleString()} bars</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p>No continuous verified range is available inside the development period for this symbol.</p>}
+                  <p className="muted">These ranges pass the data and single-run length checks. Studio checks the strategy, benchmarks, and workstation qualification separately.</p>
+                  <details>
+                    <summary>Why is there a range limit?</summary>
+                    <p>The historical capacity measurement covered up to {currentWorkspace.selected_replay_bar_limit.toLocaleString()} one-minute bars for one backtest (365 days). Parameter search has a separate {currentWorkspace.parameter_search_bar_limit?.toLocaleString()}-bar limit. The current build still needs matching workstation qualification.</p>
+                  </details>
+                </div>
+              )}
               <div className="field"><label htmlFor="range-identity">Backend-reported range</label><select id="range-identity" value={activeRange?.identity ?? ""} onChange={(event) => setRangeIdentity(event.currentTarget.value)} disabled={!ranges.length || selectionLocked}><option value="">No admissible range reported</option>{ranges.map((range) => <option value={range.identity} key={range.identity}>{formatDate(range.start)} – {formatDate(range.end)}</option>)}</select></div>
-              <div className="control-row"><div className="field"><label htmlFor="range-start">Start</label><input id="range-start" type="datetime-local" value={start} min={activeRange ? inputDate(activeRange.start) : undefined} max={activeRange ? inputDate(activeRange.end) : undefined} onChange={(event) => setStart(event.currentTarget.value)} disabled={selectionLocked} /></div><div className="field"><label htmlFor="range-end">End</label><input id="range-end" type="datetime-local" value={end} min={activeRange ? inputDate(activeRange.start) : undefined} max={activeRange ? inputDate(activeRange.end) : undefined} onChange={(event) => setEnd(event.currentTarget.value)} disabled={selectionLocked} /></div></div>
+              <div className="control-row">
+                <div className="field">
+                  <label htmlFor="range-start">Start</label>
+                  <input id="range-start" type="datetime-local" value={start}
+                    min={activeRange ? inputDate(activeRange.start) : undefined}
+                    max={activeRange ? inputDate(activeRange.end) : undefined}
+                    onInput={(event) => setStart(event.currentTarget.value)}
+                    onChange={(event) => setStart(event.currentTarget.value)}
+                    disabled={selectionLocked} />
+                </div>
+                <div className="field">
+                  <label htmlFor="range-end">End</label>
+                  <input id="range-end" type="datetime-local" value={end}
+                    min={activeRange ? inputDate(activeRange.start) : undefined}
+                    max={activeRange ? inputDate(activeRange.end) : undefined}
+                    onInput={(event) => setEnd(event.currentTarget.value)}
+                    onChange={(event) => setEnd(event.currentTarget.value)}
+                    disabled={selectionLocked} />
+                </div>
+              </div>
               <p className="muted range-time-note">Range times are shown and submitted in UTC.</p>
+              {unchangedRecoveryRange && <p className="muted">Change the start or end time to review a different range.</p>}
               {!validDates && activeRange && <p className="inline-error" role="alert">Start and end must stay inside the selected backend range.</p>}
               {role === "strict_replay" && !strictReady && <p className="blocker" role="note"><strong>Strict replay blocked:</strong> {strictBlockedReason}</p>}
               {role === "descriptive" && selectedSymbol?.analysis_readiness !== "ready" && <p className="blocker" role="note"><strong>Analysis blocked:</strong> {analysisBlockedReason}</p>}
               {role === "descriptive" && selectedSymbol?.analysis_readiness === "ready" && selectedSymbol.strict_replay_readiness !== "ready" && <p className="blocker" role="note">This range contains gaps and can be analyzed, but it cannot be used for strict replay. Choose a verified range or repair the missing data.</p>}
               <div className="range-actions">
-                {role === "descriptive" ? <button type="button" className="button button--primary" disabled={!validDates || analysisState === "busy"} onClick={() => void analyze()}>{analysisState === "busy" ? "Analyzing…" : "Analyze selected range"}</button> : <button type="button" className="button button--primary" disabled={!strictReady || busy || confirmBind} onClick={requestBind}>{busy ? (confirmBind ? "Attaching…" : "Reviewing…") : "Use in Research"}</button>}
+                {role === "descriptive" ? <button type="button" className="button button--primary" disabled={!validDates || analysisState === "busy"} onClick={() => void analyze()}>{analysisState === "busy" ? "Analyzing…" : "Analyze selected range"}</button> : <button type="button" className="button button--primary" disabled={!strictReady || busy || confirmBind || unchangedRecoveryRange} onClick={requestBind}>{busy ? (confirmBind ? "Attaching…" : "Reviewing…") : "Use in Research"}</button>}
               </div>
               {confirmBind && bindReview && <div className="estimate-panel" role="group" aria-labelledby="bind-confirm-heading"><h4 id="bind-confirm-heading">Review data selection</h4><p>Symbol: {bindReview.symbol}</p><p>Dataset identity: <code>{bindReview.dataset_identity}</code></p><p>Range: {formatDate(bindReview.start)} – {formatDate(bindReview.end)}</p><p>Range identity: <code>{bindReview.range_identity}</code></p>{referencesToDetach.length > 0 && <p>Binding this data will detach these references: {formatList(referencesToDetach.map(dependencyLabel))}. Their immutable records remain available.</p>}<div className="estimate-panel__actions"><button type="button" className="button button--primary" disabled={busy} onClick={() => void bind()}>Confirm and bind</button><button type="button" className="button button--ghost" disabled={busy} onClick={() => { setConfirmBind(false); setBindReview(undefined); }}>Cancel</button></div></div>}
               {analysis && <AnalysisResult result={analysis} />}
@@ -566,12 +643,23 @@ export function DataWorkspace({
           )}
           {actionError && <p className="inline-error" role="alert">{actionError}</p>}
           <p className="bound-note" role="status" aria-live="polite" aria-label="Data selection status">{bindStatus ?? ""}</p>
+          {onReturnToReview && bindStatus && <button type="button" className="button button--primary" onClick={onReturnToReview}>Continue to run review</button>}
+          {!onReturnToReview && onContinueToResearch && matchesBoundRange && role === "strict_replay" && !selectionLocked && (
+            <div className="workflow-next">
+              <p><strong>Replay range saved.</strong> {project.references?.configuration ? "Continue with your saved strategy." : "Next, configure the strategy that will trade this range."}</p>
+              <button type="button" className="button button--primary" onClick={onContinueToResearch}>Continue to Research</button>
+            </div>
+          )}
         </div>
 
         <SelectionSummary workspace={currentWorkspace} dataset={selectedDataset} selectedSymbol={selectedSymbol} symbol={symbol} role={role} range={activeRange} strictReady={strictReady} blocker={role === "descriptive" ? analysisBlockedReason : strictBlockedReason} />
       </div>
     </section>
   );
+}
+
+function focusRangeHeading(heading: HTMLHeadingElement | null) {
+  heading?.focus();
 }
 
 function SelectionSummary({ workspace, dataset, selectedSymbol, symbol, role, range, strictReady, blocker }: { workspace: ResearchDataWorkspace; dataset?: ResearchDataWorkspace["datasets"][number]; selectedSymbol?: ResearchDataWorkspace["symbols"][number]; symbol: string; role: DataRole; range?: ResearchDataWorkspace["datasets"][number]["verified_ranges"][number]; strictReady: boolean; blocker: string }) {

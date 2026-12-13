@@ -215,6 +215,7 @@ export function ProjectWorkspace({
     },
     [port, project],
   );
+  const [rangeRecoveryProject, setRangeRecoveryProject] = useState<string>();
 
   const openManage = useCallback(() => {
     setActionError(undefined);
@@ -330,9 +331,25 @@ export function ProjectWorkspace({
 
       <div className="project-body">
         {activeDestination === "data" && isResearchDataPort(port) ? (
-          <DataWorkspace port={port} project={project} onProjectChange={applyLoaded} />
+          <DataWorkspace
+            port={port}
+            project={project}
+            onProjectChange={applyLoaded}
+            onContinueToResearch={isResearchConfigurationPort(port) ? () => goTo("research") : undefined}
+            onReturnToReview={rangeRecoveryProject === project.id ? () => goTo("research") : undefined}
+          />
         ) : activeDestination === "research" && isResearchConfigurationPort(port) && project.references?.data ? (
-          <ResearchWorkspace port={port} project={project} onProjectChange={applyLoaded} context={research} />
+          <ResearchWorkspace
+            port={port}
+            project={project}
+            onProjectChange={applyLoaded}
+            context={research}
+            recoveringRange={rangeRecoveryProject === project.id}
+            onEditRange={isResearchDataPort(port) ? () => {
+              setRangeRecoveryProject(project.id);
+              goTo("data");
+            } : undefined}
+          />
         ) : activeDestination === "results" && isResearchResultsPort(port) ? (
           <ResultsWorkspace
             port={port}

@@ -82,6 +82,67 @@ function makePort(listSearchJobs: ResearchSearchPort["listSearchJobs"], catalogu
 }
 
 describe("ResearchExecution", () => {
+  it("reviews and starts the explicitly selected manual backtest", async () => {
+    const port = makePort(vi.fn(async () => []));
+    vi.mocked(port.previewSearch)
+      .mockResolvedValueOnce({
+        ...validPreview, valid: false,
+        validation_plan: { capacity_boundary: { issues: [{ code: "capacity_unqualified" }] } },
+      } as unknown as ResearchSearchPreview)
+      .mockResolvedValueOnce({
+        ...validPreview,
+        validation_plan: { capacity_boundary: { qualification_scope: "manual_single_backtest" } },
+      } as unknown as ResearchSearchPreview);
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review without capacity qualification" }));
+    expect(port.startSearch).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Start backtest without qualification" }));
+    expect(port.startSearch).toHaveBeenCalledWith(project.id, expect.objectContaining({
+      allow_unqualified_backtest: true,
+      reviewed_plan_identity: validPreview.family_identity,
+      trial_budget: 1,
+    }));
+    await screen.findByText(/started and is listed below/);
+  });
+  it("shows separate blockers and rechecks without offering Start", async () => {
+    const range = { code: "range_too_long", actual_bars: 1493280, limit_bars: 525600 };
+    const capacity = { code: "capacity_unqualified" };
+    const blocked = (issues: object[]) => ({
+      ...validPreview,
+      valid: false,
+      validation_plan: { capacity_boundary: { issues } },
+    } as unknown as ResearchSearchPreview);
+    const port = makePort(vi.fn(async () => []));
+    vi.mocked(port.previewSearch)
+      .mockResolvedValueOnce(blocked([range, capacity]))
+      .mockResolvedValueOnce(blocked([capacity]))
+      .mockResolvedValueOnce(blocked([capacity, {
+        code: "outside_development_range",
+        start: "2023-04-01T00:00:00Z",
+        end_exclusive: "2026-02-01T00:00:00Z",
+      }]));
+    const edit = vi.fn();
+    const { unmount } = render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} onEditRange={edit} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
+    expect(await screen.findByRole("heading", { name: "Run blocked" })).toBe(document.activeElement);
+    expect(screen.getByRole("heading", { name: "Choose a shorter data range" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "This workstation needs a capacity check" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit data range" }));
+    expect(edit).toHaveBeenCalledOnce();
+    unmount();
+    render(<ResearchExecution port={port} project={{ ...project, revision: 2 }} onProjectChange={vi.fn()} onEditRange={edit} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
+    expect(await screen.findByRole("heading", { name: "This workstation needs a capacity check" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Choose a shorter data range" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "See suggested development ranges" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start research run" })).toBeNull();
+    expect(port.previewSearch).toHaveBeenLastCalledWith(project.id, expect.objectContaining({ expected_revision: 2 }));
+    expect(port.startSearch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
+    expect(await screen.findByRole("heading", { name: "Choose dates within the development period" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Use suggested development ranges" })).toBeTruthy();
+  });
   it("labels selected-configuration evidence as exploratory only", async () => {
     const port = makePort(vi.fn(async () => []));
     render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
@@ -265,7 +326,7 @@ describe("ResearchExecution", () => {
     render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
     fireEvent.click(screen.getByRole("radio", { name: /Run parameter search/ }));
     fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
-    expect(await screen.findByText("Plan needs attention")).toBeTruthy();
+    expect(await screen.findByText("Run blocked")).toBeTruthy();
     expect(screen.getByText("1 trial rejected before replay")).toBeTruthy();
     expect(screen.getByText(new RegExp("insufficient_declared_principal"))).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Start research run" })).toBeNull();

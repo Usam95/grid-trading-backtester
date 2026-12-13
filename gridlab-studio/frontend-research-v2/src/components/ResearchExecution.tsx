@@ -11,6 +11,7 @@ import {
   type ResearchSearchPreview,
 } from "../research/port";
 import { isResearchSearchJobActive } from "../research/jobLifecycle";
+import { projectHref } from "../routing";
 
 type Mode = "selected_configuration" | "parameter_search";
 
@@ -72,17 +73,20 @@ export function ResearchExecution({
   project,
   onProjectChange,
   focusJobId,
+  onEditRange,
 }: {
   port: ResearchProjectPort & ResearchSearchPort;
   project: ResearchProject;
   onProjectChange: (project: ResearchProject) => void;
   focusJobId?: string;
+  onEditRange?: () => void;
 }) {
   const [mode, setMode] = useState<Mode>("selected_configuration");
   const [catalogue, setCatalogue] = useState<ResearchConfigurationCatalogue>();
   const [domains, setDomains] = useState<DomainDraft[]>([emptyDomain()]);
   const [budget, setBudget] = useState("32");
   const [preview, setPreview] = useState<ResearchSearchPreview>();
+  const [manualReview, setManualReview] = useState(false);
   const [jobs, setJobs] = useState<ResearchSearchJob[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -173,11 +177,16 @@ export function ResearchExecution({
     updateDraft(setDomains, index, patch);
   };
 
-  const review = async () => {
+  const review = async (manual = false) => {
     setBusy(true);
     setError(undefined);
     try {
-      const next = await port.previewSearch(project.id, { expected_revision: project.revision, ...requestFor() });
+      const next = await port.previewSearch(project.id, {
+        expected_revision: project.revision,
+        ...requestFor(),
+        ...(manual ? { allow_unqualified_backtest: true, trial_budget: 1 } : {}),
+      });
+      setManualReview(manual);
       setPreview(next);
     } catch (reason) {
       setPreview(undefined);
@@ -197,6 +206,7 @@ export function ResearchExecution({
         expected_revision: project.revision,
         reviewed_plan_identity: preview.family_identity,
         ...requestFor(),
+        ...(manualReview ? { allow_unqualified_backtest: true, trial_budget: 1 } : {}),
       };
       let job: ResearchSearchJob;
       try {
@@ -327,10 +337,17 @@ export function ResearchExecution({
       {statusMessage && <p className="benchmark-message" role="status">{statusMessage}</p>}
       <div className="execution-actions">
         <button type="button" className="button button--primary" onClick={() => void review()} disabled={busy}>{busy ? "Reviewing…" : "Review execution plan"}</button>
-        {preview?.valid && <button type="button" className="button button--primary" onClick={() => void start()} disabled={busy}>Start research run</button>}
+        {preview?.valid && <button type="button" className="button button--primary" onClick={() => void start()} disabled={busy}>{manualReview ? "Start backtest without qualification" : "Start research run"}</button>}
       </div>
 
-      {preview && <PlanReview preview={preview} />}
+      {preview && <PlanReview preview={preview} onEditRange={onEditRange}
+        onReviewWithoutQualification={busy ? undefined : () => void review(true)} />}
+      {jobs.some((job) => job.status === "COMPLETED" && job.completed_trials > 0) && (
+        <div className="workflow-next">
+          <p>At least one trial finished. Open Results to inspect its performance and evidence.</p>
+          <a className="button button--primary" href={projectHref(project.id, "results")}>Continue to Results</a>
+        </div>
+      )}
       <JobList
         jobs={jobs}
         cancellingJobs={cancellingJobs}
@@ -340,7 +357,20 @@ export function ResearchExecution({
   );
 }
 
-function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
+type CapacityIssue =
+  | { code: "range_too_long"; actual_bars: number; limit_bars: number }
+  | { code: "outside_development_range"; start: string; end_exclusive: string }
+  | { code: "capacity_unqualified" };
+
+function PlanReview({ preview, onEditRange, onReviewWithoutQualification }: { preview: ResearchSearchPreview; onEditRange?: () => void; onReviewWithoutQualification?: () => void }) {
+  const boundary = preview.validation_plan?.capacity_boundary as
+    | { issues?: CapacityIssue[]; qualification_scope?: string }
+    | undefined;
+  const issues = boundary?.issues ?? [];
+  const additionalBlockers = preview.validation_plan?.additional_blockers as string[] | undefined;
+  const range = preview.validation_plan?.selected_range as
+    | { symbol: string; start: string; end_exclusive: string }
+    | undefined;
   const rejectionReasons = Object.entries(preview.rejected_trial_reasons ?? {});
   const rejectedLabel = `${preview.rejected_trials} ${preview.rejected_trials === 1 ? "trial" : "trials"} rejected before replay`;
   const capacity = preview.capacity_calibration;
@@ -349,8 +379,53 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
     : "Not qualified on this workstation";
   const finalistReachable = preview.finalist_stage_reachable === true;
   return (
-    <div className={`execution-plan${preview.valid ? " is-valid" : " is-invalid"}`} aria-live="polite">
-      <div className="section-heading section-heading--compact"><div><h4>{preview.valid ? "Plan ready" : "Plan needs attention"}</h4><p>{preview.errors?.length ? preview.errors.join(" ") : "All inputs are backend-validated before execution."}</p></div><span className="badge">{preview.execution_mode === "selected_configuration" ? "1 selected trial" : `${preview.evaluated_trial_budget} trials`}</span></div>
+    <section className={`execution-plan${preview.valid ? " is-valid" : " is-invalid"}`} aria-labelledby="run-plan-heading">
+      <div className="section-heading section-heading--compact">
+        <div>
+          <h4 id="run-plan-heading" tabIndex={preview.valid ? undefined : -1} ref={preview.valid ? undefined : focusBlockedPlan}>{preview.valid ? "Plan ready" : "Run blocked"}</h4>
+          <p role="status">{preview.valid ? "All inputs are backend-validated before execution." : "No run started."}</p>
+        </div>
+        <span className="badge">{preview.execution_mode === "selected_configuration" ? "1 saved configuration" : `${preview.evaluated_trial_budget} trials`}</span>
+      </div>
+      {range && <p><strong>{range.symbol}</strong> · {range.start.slice(0, 16).replace("T", " ")} to {range.end_exclusive.slice(0, 16).replace("T", " ")} UTC (end excluded)</p>}
+      {boundary?.qualification_scope === "manual_single_backtest" && (
+        <p className="bound-note">Manual backtest · One worker, zero retries. Runtime and resource use have not been qualified for this workload.</p>
+      )}
+      {!preview.valid && issues.length > 0 && (
+        <ul className="execution-blockers">
+          {issues.map((issue) => (
+            <li key={issue.code}>
+              {issue.code === "range_too_long" ? (
+                <>
+                  <h5>Choose a shorter data range</h5>
+                  <p>This range contains {issue.actual_bars.toLocaleString()} one-minute bars. This mode supports up to {issue.limit_bars.toLocaleString()}.</p>
+                  <p className="muted">That cap comes from the longest measured single backtest. The Data editor can suggest verified development ranges within it.</p>
+                  {onEditRange && <button className="button button--primary" type="button" onClick={onEditRange}>Edit data range</button>}
+                </>
+              ) : issue.code === "outside_development_range" ? (
+                <>
+                  <h5>Choose dates within the development period</h5>
+                  <p>This workload needs a verified range within {issue.start.slice(0, 10)} to {issue.end_exclusive.slice(0, 10)} UTC (end excluded).</p>
+                  {onEditRange && <button className="button button--primary" type="button" onClick={onEditRange}>Use suggested development ranges</button>}
+                </>
+              ) : (
+                <>
+                  <h5>This workstation needs a capacity check</h5>
+                  <p>The current build has no matching qualification for this workload. Shortening the range alone cannot qualify it.</p>
+                  <details><summary>What does the capacity check require?</summary><p>A separately approved measurement must match the development data, configuration, build, and workstation before Studio can admit this run.</p></details>
+                  {preview.execution_mode === "selected_configuration" && issues.length === 1 && !additionalBlockers?.length && onReviewWithoutQualification && (
+                    <button className="button button--ghost" type="button" onClick={onReviewWithoutQualification}>Review without capacity qualification</button>
+                  )}
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!preview.valid && issues.length === 0 && <ul>{preview.errors?.map((error) => <li key={error}>{error}</li>)}</ul>}
+      {!preview.valid && issues.length > 0 && additionalBlockers?.length ? (
+        <ul>{additionalBlockers.map((error) => <li key={error}>{error}</li>)}</ul>
+      ) : null}
       <div className="execution-plan__reachability">
         <strong>{finalistReachable ? "Finalist replay is structurally reachable" : "Exploratory only"}</strong>
         <p>{finalistReachable
@@ -362,6 +437,9 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
         {rejectionReasons.length > 0 && <ul>{rejectionReasons.map(([reason, count]) => <li key={reason}>{count}× {reason}</li>)}</ul>}
         <p className="muted">Rejected points remain in the deterministic family and do not consume replay work.</p>
       </div>}
+      <details>
+      <summary>Reproducibility details</summary>
+      {!preview.valid && issues.length > 0 && <ul>{preview.errors?.map((error) => <li key={error}>{error}</li>)}</ul>}
       <dl className="execution-facts">
         <div><dt>Execution mode</dt><dd>{preview.execution_mode === "selected_configuration" ? "Run selected configuration" : "Run parameter search"}</dd></div>
         <div><dt>Dataset / range</dt><dd className="tnum">{preview.dataset_identity.slice(0, 18)}… / {preview.range_identity.slice(0, 18)}…</dd></div>
@@ -385,8 +463,13 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
       </dl>
       {capacity && <details><summary>Capacity qualification</summary><p className="muted">Limits are measured on the declared workstation and do not transfer to another host.</p>{capacity.warnings?.length ? <ul>{capacity.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}</details>}
       <details><summary>Fixed assumptions and normalized domains</summary><pre>{JSON.stringify({ fixed: preview.fixed_parameters, search: preview.search_parameters, domains: preview.normalized_domains, warnings: preview.warnings }, null, 2)}</pre></details>
-    </div>
+      </details>
+    </section>
   );
+}
+
+function focusBlockedPlan(heading: HTMLHeadingElement | null) {
+  heading?.focus();
 }
 
 function formatReviewFact(effective: Record<string, unknown>, keys: string[]): string {

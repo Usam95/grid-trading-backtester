@@ -188,9 +188,8 @@ from backend.benchmark_registry import (
 from gridlab.canonical._identity import content_identity
 from gridlab.research.holdout_package import SQLiteHoldoutPackageStore
 from gridlab.data.binance_panel import (
-    create_production_snapshot_manifest,
     load_production_activation_observation,
-    load_production_snapshot_candles,
+    create_production_snapshot_with_candles,
 )
 from backend.experiments_jobs import (
     ResolvedExperimentsExecution,
@@ -245,9 +244,14 @@ from backend.research_evidence_export import (
     EvidenceExportError,
     build_search_trial_evidence_export,
 )
+from backend.research_capacity import (
+    MAX_SUPPORTED_SEARCH_BARS,
+    MAX_SUPPORTED_SELECTED_REPLAY_BARS,
+)
 from backend.research_data_selection import (
     bind_data_selection,
     build_data_selection,
+    replay_range_suggestions,
 )
 from backend.research_configurations import (
     bind_configuration,
@@ -1829,17 +1833,13 @@ def _resolve_benchmark_request_data(
     repository_root = getattr(
         studio_production_panel_repository(), "root", DEFAULT_ARCHIVE
     )
-    snapshot = create_production_snapshot_manifest(
+    _, candles = create_production_snapshot_with_candles(
         repository_root,
         selection.dataset_id,
         selection.requested_start,
         selection.requested_end,
         retrieved_at=datetime.now(timezone.utc),
     )
-    manifest_path = snapshot.get("manifest_path")
-    if not isinstance(manifest_path, str):
-        raise ValueError("benchmark snapshot manifest is unavailable")
-    candles = load_production_snapshot_candles(Path(manifest_path))
     records = [
         {
             "timestamp": candle.timestamp.isoformat(),
@@ -1895,16 +1895,29 @@ def _execute_benchmark_job(
                     "started_at": current.started_at or now,
                     "updated_at": now,
                     "progress": 10,
-                    "phase": "REPLAYING",
-                    "checkpoint": "benchmark-inputs-bound",
+                    "phase": "LOADING_DATA",
+                    "checkpoint": "benchmark-data-verification-started",
                     "worker_history": [
                         *current.worker_history,
-                        {"phase": "REPLAYING", "checkpoint": "benchmark-inputs-bound"},
+                        {"phase": "LOADING_DATA", "checkpoint": "benchmark-data-verification-started"},
                     ],
                 }
             )
             store.save_benchmark_job(current)
         records, base_spec = _resolve_benchmark_request_data(request, database)
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_benchmark_job(job_id)
+            if current is None or current.status == "CANCELLED":
+                return
+            if current.status == "CANCELLING":
+                store.save_benchmark_job(_finalize_benchmark_cancellation(current))
+                return
+            phase = {"phase": "REPLAYING", "checkpoint": "benchmark-data-verified"}
+            store.save_benchmark_job(current.model_copy(update={
+                **phase,
+                "updated_at": datetime.now(timezone.utc),
+                "worker_history": [*current.worker_history, phase],
+            }))
         metrics = benchmark_registry.run_benchmark(
             request, records=records, base_spec=base_spec
         )
@@ -5612,6 +5625,11 @@ def get_project_data_workspace(
         acquisitions=acquisitions,
         selection=selection,
         blocking_reasons=selected_blockers,
+        replay_range_suggestions=[
+            suggestion for dataset in visible_datasets for suggestion in replay_range_suggestions(dataset)
+        ],
+        selected_replay_bar_limit=MAX_SUPPORTED_SELECTED_REPLAY_BARS,
+        parameter_search_bar_limit=MAX_SUPPORTED_SEARCH_BARS,
     )
 
 

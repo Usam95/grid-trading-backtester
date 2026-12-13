@@ -107,7 +107,9 @@ def _selected_receipt_constrains_execution(preview: Any) -> bool:
     boundary = validation.get("capacity_boundary") if isinstance(validation, dict) else None
     return bool(
         isinstance(boundary, dict)
-        and boundary.get("qualification_scope") == "exact_selected_configuration_only"
+        and boundary.get("qualification_scope") in {
+            "exact_selected_configuration_only", "manual_single_backtest"
+        }
         and boundary.get("admitted") is True
     )
 
@@ -652,6 +654,8 @@ class ResearchSearchApplicationService:
                 raise ResearchSearchServiceError(
                     f"Invalid research execution plan: {'; '.join(preview.errors)}"
                 )
+            if body.allow_unqualified_backtest and not body.reviewed_plan_identity:
+                raise ResearchSearchServiceError("Review the manual backtest plan before starting it.")
             if (
                 body.reviewed_plan_identity
                 and body.reviewed_plan_identity != preview.family_identity

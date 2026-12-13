@@ -273,7 +273,7 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
   await expect(workflow.getByText("Ready to configure")).toBeVisible({ timeout: 30_000 });
   await workflow.getByRole("link", { name: /Research/ }).click();
 
-  await expect(page.getByRole("heading", { name: "Regime-aware configuration" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Strategy settings" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Guided" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("group", { name: /Allowed actions for Trend Down actions/i })).toBeVisible();
   await expect(page.getByLabel("Range lookback")).toBeVisible();
@@ -286,11 +286,14 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
   await page.getByRole("button", { name: "Review effective configuration" }).click();
   await expect(page.getByText("Configuration valid")).toBeVisible();
   await expect(page.getByText("1m", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Save and bind configuration" }).click();
-  await expect(page.getByText(/Saved immutable configuration/)).toBeVisible();
+  await page.getByRole("button", { name: "Save strategy and continue" }).click();
+  await expect(page.getByRole("heading", { name: "Choose comparison evidence" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Benchmarks/ })).toBeFocused();
 
   await page.reload();
-  await expect(page.getByText("Bound configuration is available.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Choose comparison evidence" })).toBeVisible();
+  await page.getByRole("button", { name: /^Strategy/ }).click();
+  await expect(page.getByRole("button", { name: "Continue to Benchmarks" })).toBeEnabled();
   await page.setViewportSize({ width: 390, height: 780 });
   await page.getByRole("button", { name: "Advanced" }).click();
   await expect(page.getByRole("heading", { name: "Venue rules" })).toBeVisible();

@@ -7175,6 +7175,9 @@ class SqliteStudioRunStore:
                 identity_digest, identity_length = artifact_manifest_identity(
                     {
                         "schema_version": artifact_schema_version,
+                        "storage_schema_version": shared_market_storage_version(
+                            artifact_schema_version
+                        ),
                         "result_id": artifact_result_id,
                         "result_schema_identity": artifact_result_schema_identity,
                         "result_digest": artifact_result_digest,
@@ -8474,6 +8477,7 @@ class SqliteStudioRunStore:
         ).fetchall()
         return json.dumps(
             {
+                "projection_version": 2,
                 "project": project_id,
                 "search": search_rows,
                 "benchmarks": benchmark_rows,

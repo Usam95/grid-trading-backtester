@@ -335,12 +335,23 @@ function BenchmarkDefinitionCard({ definition, checked, disabled, onToggle }: { 
 function BenchmarkJobRow({ job, onReattach, onCancel }: { job: ResearchBenchmarkJob; onReattach: () => void; onCancel: () => void }) {
   const label = job.request.kind.replaceAll("_", " ");
   const terminal = !isResearchBenchmarkJobActive(job.status);
+  const running = job.status === "RUNNING";
+  const phaseLabel = job.phase === "LOADING_DATA"
+    ? "Loading and verifying your candles"
+    : job.checkpoint === "benchmark-data-verified"
+      ? "Calculating benchmark performance"
+      : "Preparing or calculating the benchmark";
   return (
       <article id={`benchmark-job-${job.id}`} className="benchmark-job">
       <div className="benchmark-job__head"><strong>{label}</strong><span className="badge">{job.status}</span></div>
-      <p className="benchmark-job__meta tnum">Job {job.id} · {job.phase} · updated {formatDate(job.updated_at)}</p>
-      <progress value={job.progress} max={100} aria-label={`${label} progress`}>{job.progress}%</progress>
-      <p className="benchmark-job__meta">{job.progress}% complete{job.checkpoint ? ` · checkpoint ${job.checkpoint}` : ""}{job.cache_hit ? " · cache hit" : ""}</p>
+      <p className="benchmark-job__meta tnum">Last update {formatDate(job.updated_at)}</p>
+      {running ? (
+        <>
+          <progress aria-label={`${label} progress`} />
+          <p className="benchmark-job__meta">{phaseLabel}. A percentage is unavailable for this phase.</p>
+        </>
+      ) : job.status === "COMPLETED" && <p className="benchmark-job__meta">Benchmark complete{job.cache_hit ? " · reused saved result" : ""}.</p>}
+      <details><summary>Job details</summary><p className="benchmark-job__meta tnum">Job {job.id} · {job.phase}{job.checkpoint ? ` · ${job.checkpoint}` : ""}</p></details>
       {job.error && <p className="inline-error" role="alert">{job.error}</p>}
       <div className="benchmark-job__actions">
         <button type="button" className="button button--ghost" onClick={onReattach}>Reattach</button>

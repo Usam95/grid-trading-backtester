@@ -548,7 +548,7 @@ describe("ResultsWorkspace", () => {
       render(<ResultsWorkspace port={port} project={PROJECT} />);
 
       await act(async () => { await Promise.resolve(); });
-      expect(screen.getByRole("heading", { name: "search-57" })).toBeTruthy();
+      expect(screen.getByText("search-57", { selector: "dd > code" })).toBeTruthy();
       expect(load).toHaveBeenCalledTimes(1);
 
       await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
@@ -578,11 +578,11 @@ describe("ResultsWorkspace", () => {
       render(<ResultsWorkspace port={resultsPort({ loadResultsCatalogue: load })} project={PROJECT} />);
 
       await act(async () => { await Promise.resolve(); });
-      expect(screen.getByRole("heading", { name: "search-57" })).toBeTruthy();
+      expect(screen.getByText("search-57", { selector: "dd > code" })).toBeTruthy();
       await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
 
       expect(load).toHaveBeenCalledTimes(2);
-      expect(screen.getByRole("heading", { name: "search-57" })).toBeTruthy();
+      expect(screen.getByText("search-57", { selector: "dd > code" })).toBeTruthy();
       expect(screen.getByText(/Showing the last loaded Results/)).toBeTruthy();
       expect(screen.queryByText("Loading project results…")).toBeNull();
 
@@ -643,12 +643,12 @@ describe("ResultsWorkspace", () => {
 
     await act(async () => { resolveFirst(catalogue()); await first; });
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
-    expect(screen.queryByRole("heading", { name: "search-57" })).toBeNull();
+    expect(screen.queryByText("search-57", { selector: "dd > code" })).toBeNull();
     const emptyCurrentProject = { ...catalogue(), project_id: otherProject.id, items: [] };
     await act(async () => { resolveSecond(emptyCurrentProject); await second; });
 
     expect(await screen.findByRole("heading", { name: "No project results yet" })).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "search-57" })).toBeNull();
+    expect(screen.queryByText("search-57", { selector: "dd > code" })).toBeNull();
   });
 
   it("hides a loaded prior project's catalogue while the new project loads", async () => {
@@ -662,10 +662,10 @@ describe("ResultsWorkspace", () => {
     const rendered = render(<ResultsWorkspace port={port} project={PROJECT} />);
 
     await act(async () => { await Promise.resolve(); });
-    expect(screen.getByRole("heading", { name: "search-57" })).toBeTruthy();
+    expect(screen.getByText("search-57", { selector: "dd > code" })).toBeTruthy();
 
     rendered.rerender(<ResultsWorkspace port={port} project={otherProject} />);
-    expect(screen.queryByRole("heading", { name: "search-57" })).toBeNull();
+    expect(screen.queryByText("search-57", { selector: "dd > code" })).toBeNull();
     expect(screen.getByText("Loading project results…")).toBeTruthy();
 
     const emptyCurrentProject = { ...catalogue(), project_id: otherProject.id, items: [] };
@@ -694,15 +694,15 @@ describe("ResultsWorkspace", () => {
 
   it("filters typed lifecycle fields and keeps failure and stale reasons actionable", async () => {
     render(<ResultsWorkspace port={resultsPort()} project={PROJECT} />);
-    expect(await screen.findByRole("heading", { name: "search-57" })).toBeTruthy();
+    expect(await screen.findByText("search-57", { selector: "dd > code" })).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("Lifecycle"), { target: { value: "failed" } });
-    expect(screen.getByRole("heading", { name: "benchmark-failed" })).toBeTruthy();
+    expect(screen.getByText("benchmark-failed", { selector: "dd > code" })).toBeTruthy();
     expect(screen.getByText("Dataset checksum changed.")).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "search-57" })).toBeNull();
+    expect(screen.queryByText("search-57", { selector: "dd > code" })).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Lifecycle"), { target: { value: "stale" } });
-    expect(screen.getByRole("heading", { name: "search-stale" })).toBeTruthy();
+    expect(screen.getByText("search-stale", { selector: "dd > code" })).toBeTruthy();
     expect(screen.getByText(/missing from its immutable trial record/i)).toBeTruthy();
     expect(screen.queryByRole("link", { name: /Open search-stale/i })).toBeNull();
   });

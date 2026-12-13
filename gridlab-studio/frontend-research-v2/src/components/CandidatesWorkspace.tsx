@@ -8,6 +8,7 @@ import type {
   ResearchCandidatesPort,
 } from "../research/candidates";
 import { ProjectError } from "../research/port";
+import { projectHref } from "../routing";
 
 type ViewState = "loading" | "ready" | "error";
 
@@ -44,13 +45,16 @@ export function CandidatesWorkspace({
   const [busy, setBusy] = useState(false);
   const [qualificationTrack, setQualificationTrack] = useState<QualificationTrack>("symbol_specific");
   const draftProjectId = useRef(projectId);
+  const loadGeneration = useRef(0);
 
   const load = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     setState("loading");
     setLoadError(undefined);
     setActionError(undefined);
     try {
       const current = await port.getCandidateDecisionView(projectId, qualificationTrack);
+      if (generation !== loadGeneration.current) return false;
       if (current.project_id !== projectId) {
         throw new Error("The backend returned a candidate decision for a different project.");
       }
@@ -61,6 +65,7 @@ export function CandidatesWorkspace({
       setState("ready");
       return true;
     } catch (reason) {
+      if (generation !== loadGeneration.current) return false;
       setLoadError(errorText(reason));
       setState("error");
       return false;
@@ -77,6 +82,7 @@ export function CandidatesWorkspace({
 
   useEffect(() => {
     void load();
+    return () => { loadGeneration.current += 1; };
   }, [load]);
 
   const submitDecision = async () => {
@@ -151,6 +157,16 @@ export function CandidatesWorkspace({
     );
   }
 
+  if (!view.search_family_identity && !view.selection && view.candidates.length === 0) {
+    return (
+      <section className="card message-card" aria-labelledby="candidate-empty-heading">
+        <h2 id="candidate-empty-heading">No candidate results yet</h2>
+        <p>Run a parameter search in Research to produce candidates. After the run, review its evidence in Results before deciding which strategy to prepare for handoff.</p>
+        <a className="button button--primary" href={projectHref(projectId, "research")}>Go to Research</a>
+      </section>
+    );
+  }
+
   const selectedKey = view.selection ? referenceKey(view.selection.candidate) : "";
 
   return (
@@ -180,7 +196,7 @@ export function CandidatesWorkspace({
       {actionError && <p className="status-callout tone-blocked" role="alert">{actionError}</p>}
 
       <section className="card" aria-labelledby="candidate-list-heading">
-        <h2 id="candidate-list-heading">Candidate outcomes</h2>
+        <h2 id="candidate-list-heading">{view.candidates.length > 0 && !view.candidates.some((candidate) => candidate.eligibility === "eligible") ? "No eligible candidates" : "Candidate outcomes"}</h2>
         {view.candidates.length === 0 ? (
           <p>No candidate decisions are available for this search family yet.</p>
         ) : (

@@ -113,6 +113,9 @@ def test_durable_worker_completes_and_reuses_artifact(tmp_path, monkeypatch):
     with SqliteStudioRunStore(tmp_path / "studio.sqlite") as store:
         completed = store.get_benchmark_job(job.id)
         assert completed.status == "COMPLETED"
+        assert [step["phase"] for step in completed.worker_history][-3:] == [
+            "LOADING_DATA", "REPLAYING", "SEALED",
+        ]
         assert completed.error is None
         assert completed.artifact is not None
         assert store.latest_benchmark_artifact_by_cache_key(identity.cache_key) is not None

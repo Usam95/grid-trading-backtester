@@ -56,6 +56,9 @@ from backend.schemas import (
 from backend.research_error_catalog import research_api_error_detail
 from backend.research_static_feasibility import review_static_grid_feasibility
 from backend.research_capacity import (
+    MAX_SUPPORTED_SELECTED_REPLAY_BARS,
+    TICKET118_DEVELOPMENT_END,
+    TICKET118_DEVELOPMENT_START,
     capacity_admission_for_plan,
     capacity_calibration_for_plan,
     load_selected_capacity_receipt,
@@ -1628,6 +1631,11 @@ def build_search_plan(
     ):
         capacity_boundary["admitted"] = False
         capacity_boundary["status"] = "UNQUALIFIED"
+        capacity_boundary["issues"].append({
+            "code": "outside_development_range",
+            "start": TICKET118_DEVELOPMENT_START.isoformat(),
+            "end_exclusive": TICKET118_DEVELOPMENT_END.isoformat(),
+        })
         capacity_boundary["reasons"].append(
             "exact selected-configuration capacity receipt supports only verified ranges wholly inside "
             "the Ticket 118 development interval [2023-04-01, 2026-02-01) UTC"
@@ -1649,6 +1657,26 @@ def build_search_plan(
         "seed": seed,
         "trials": [trial.parameters for trial in trials],
     }
+    if request.allow_unqualified_backtest:
+        manual_allowed = (
+            request.execution_mode == "selected_configuration"
+            and generated_count == replayable_count == 1
+            and 0 < available_bars <= MAX_SUPPORTED_SELECTED_REPLAY_BARS
+            and ticket118_development_range(selection.requested_start, selection.requested_end)
+            is not None
+        )
+        if not manual_allowed:
+            errors.append("Manual admission requires one selected backtest within the verified development range and single-run bar limit.")
+        elif not capacity_boundary["admitted"]:
+            capacity_boundary.update(
+                admitted=True,
+                status="UNQUALIFIED",
+                qualification_scope="manual_single_backtest",
+                issues=[],
+                reasons=[],
+                warnings=["Operator chose to run one exploratory backtest without workstation qualification."],
+            )
+        family_payload["allow_unqualified_backtest"] = True
     if capacity_boundary.get("qualification_identity"):
         family_payload["selected_capacity_qualification_identity"] = capacity_boundary[
             "qualification_identity"
@@ -1687,6 +1715,7 @@ def build_search_plan(
             "Source/build provenance is not portable; completed evidence remains "
             "auditable but cannot qualify as candidate evidence."
         )
+    additional_blockers = list(errors)
     if not capacity_boundary["admitted"]:
         errors.append(
             "capacity boundary rejected this workload: "
@@ -1793,6 +1822,12 @@ def build_search_plan(
             ),
             "capacity_calibration": capacity_calibration.model_dump(mode="json"),
             "capacity_boundary": capacity_boundary,
+            "additional_blockers": additional_blockers,
+            "selected_range": {
+                "symbol": selection.symbol,
+                "start": selection.requested_start.isoformat(),
+                "end_exclusive": selection.requested_end.isoformat(),
+            },
         },
         seed=seed,
         holdout_exposed=False,

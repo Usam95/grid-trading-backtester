@@ -16,6 +16,33 @@ from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 from test_ticket177_selected_capacity_receipt import _receipt, _unqualified_calibration
 
 
+def test_manual_backtest_requires_a_fresh_plan_and_admits_one_attempt(tmp_path, monkeypatch):
+    project, selection, configuration, benchmark = fixtures._inputs()
+    selection = selection.model_copy(update={"requested_end": selection.requested_start + timedelta(days=1)})
+    monkeypatch.setattr(fixtures, "_inputs", lambda: (project, selection, configuration, benchmark))
+    client, fields, database = fixtures._persisted_client(tmp_path)
+    client.close()
+    monkeypatch.delitem(app.dependency_overrides, studio_run_store)
+    monkeypatch.setattr(search, "capacity_calibration_for_plan", lambda **_: _unqualified_calibration())
+    monkeypatch.setattr(search, "load_selected_capacity_receipt", lambda scope: validate_selected_capacity_receipt(None, scope))
+    service = ResearchSearchApplicationService()
+    request = ResearchSearchRequest(expected_revision=fields["revision"], execution_mode="selected_configuration", trial_budget=1)
+    manual = request.model_copy(update={"allow_unqualified_backtest": True})
+
+    with SqliteStudioRunStore(database) as store:
+        assert not service.preview(project.id, request, store).valid
+        preview = service.preview(project.id, manual, store)
+        assert preview.valid, preview.errors
+        assert preview.validation_plan["capacity_boundary"]["qualification_scope"] == "manual_single_backtest"
+        assert preview.evidence_scope == "exploratory_only"
+        with pytest.raises(ResearchSearchServiceError, match="Review the manual backtest"):
+            service.create(project.id, manual, store)
+        reviewed = manual.model_copy(update={"reviewed_plan_identity": preview.family_identity})
+        job = service.create(project.id, reviewed, store)
+        assert job.status == "QUEUED"
+        assert job.max_attempts == 1
+
+
 def test_exact_receipt_binds_durable_job_and_denies_when_replaced(tmp_path, monkeypatch):
     project, selection, configuration, benchmark = fixtures._inputs()
     selection = selection.model_copy(

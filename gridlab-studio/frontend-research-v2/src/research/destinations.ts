@@ -17,22 +17,22 @@ export const DESTINATION_META: Record<WorkflowDestination, DestinationMeta> = {
   data: {
     label: "Data",
     summary:
-      "Choose the backend-verified market data this project will replay. Availability, gaps, and admissibility stay backend-owned.",
+      "Choose a market and historical period.",
   },
   research: {
     label: "Research",
     summary:
-      "Configure the regime-aware strategy with guided defaults or inspect the complete backend catalogue before research runs.",
+      "Set up a strategy, choose benchmarks, and plan a run.",
   },
   results: {
     label: "Results",
     summary:
-      "Review completed runs, evidence, and robustness. V2 renders backend results; it never recomputes a metric.",
+      "Review runs, compare performance, and inspect evidence.",
   },
   candidates: {
     label: "Candidates",
     summary:
-      "Record candidate decisions and prepare handoff. No Paper, Testnet, or live authority is granted anywhere in Research Studio.",
+      "Review eligible strategies and prepare a handoff.",
   },
 };
 

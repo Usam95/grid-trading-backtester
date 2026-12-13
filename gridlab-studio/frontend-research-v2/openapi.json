@@ -17190,13 +17190,42 @@
             "title": "Datasets",
             "type": "array"
           },
+          "parameter_search_bar_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parameter Search Bar Limit"
+          },
           "project": {
             "$ref": "#/components/schemas/ResearchProject"
+          },
+          "replay_range_suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchReplayRangeSuggestion"
+            },
+            "title": "Replay Range Suggestions",
+            "type": "array"
           },
           "retrieved_at": {
             "format": "date-time",
             "title": "Retrieved At",
             "type": "string"
+          },
+          "selected_replay_bar_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Replay Bar Limit"
           },
           "selection": {
             "anyOf": [
@@ -18587,6 +18616,50 @@
           "expected_revision"
         ],
         "title": "ResearchProjectUpdateRequest",
+        "type": "object"
+      },
+      "ResearchReplayRangeSuggestion": {
+        "properties": {
+          "bars": {
+            "title": "Bars",
+            "type": "integer"
+          },
+          "end_exclusive": {
+            "format": "date-time",
+            "title": "End Exclusive",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "recent",
+              "longest"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "verified_range_identity": {
+            "title": "Verified Range Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "kind",
+          "verified_range_identity",
+          "start",
+          "end_exclusive",
+          "bars"
+        ],
+        "title": "ResearchReplayRangeSuggestion",
         "type": "object"
       },
       "ResearchResultBenchmarkComparison": {
@@ -20934,6 +21007,17 @@
       },
       "ResearchSearchRequest": {
         "properties": {
+          "allow_unqualified_backtest": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Unqualified Backtest"
+          },
           "domains": {
             "items": {
               "$ref": "#/components/schemas/ResearchSearchDomain"

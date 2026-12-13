@@ -10,7 +10,7 @@ import { projectHref } from "../routing";
  * Each step exposes its exact backend-derived state (e.g. "Action required",
  * "Waiting for data") in text with a non-colour glyph, so the current and
  * blocked steps are distinguishable without relying on colour. At narrow widths
- * the strip scrolls horizontally without hiding the active destination.
+ * the cards wrap so every destination stays visible.
  */
 export function WorkflowNav({
   projectId,
@@ -40,6 +40,7 @@ export function WorkflowNav({
                 <span className="workflow-step__index" aria-hidden="true">{index + 1}</span>
                 <span className="workflow-step__body">
                   <span className="workflow-step__label">{DESTINATION_META[destination].label}</span>
+                  <span className="workflow-step__purpose">{DESTINATION_META[destination].summary}</span>
                   <span className="workflow-step__state">
                     <span className="workflow-step__glyph" aria-hidden="true">
                       {STEP_TONE_ICON[step.tone]}

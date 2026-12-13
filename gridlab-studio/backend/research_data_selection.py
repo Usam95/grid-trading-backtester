@@ -16,13 +16,21 @@ already-decided facts are recorded.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from backend.research_capacity import (
+    MAX_SUPPORTED_SELECTED_REPLAY_BARS,
+    TICKET118_DEVELOPMENT_END,
+    TICKET118_DEVELOPMENT_START,
+    ticket118_development_range,
+)
 
 from backend.schemas import (
     GridLabDatasetSelectionResponse,
     ResearchDataSelection,
     ResearchDataSelectionRole,
     ResearchProject,
+    ResearchReplayRangeSuggestion,
     StudioDatasetBrowserEntry,
 )
 
@@ -32,6 +40,41 @@ from backend.schemas import (
 # silently carried forward against a different dataset. Completed, immutable
 # results/candidate references are never touched by a rebind.
 _DEPENDENT_DRAFT_REFERENCES = ("configuration", "benchmark", "search")
+
+
+def replay_range_suggestions(
+    dataset: StudioDatasetBrowserEntry,
+) -> list[ResearchReplayRangeSuggestion]:
+    """Recommend continuous development windows within the single-run bar cap."""
+    if dataset.interval != "1m" or dataset.validation.status == "blocked" or dataset.readiness == "blocked":
+        return []
+    windows = [
+        (max(interval.start, TICKET118_DEVELOPMENT_START),
+         min(interval.end, TICKET118_DEVELOPMENT_END), interval.identity)
+        for interval in dataset.verified_ranges
+    ]
+    windows = [(start, end, identity) for start, end, identity in windows
+               if ticket118_development_range(start, end) is not None]
+    if not windows:
+        return []
+    suggestions: list[ResearchReplayRangeSuggestion] = []
+    recent = max(windows, key=lambda window: window[1])
+    cap = timedelta(minutes=MAX_SUPPORTED_SELECTED_REPLAY_BARS)
+    longest = max(windows, key=lambda window: (min(window[1] - window[0], cap), window[1]))
+    for kind, window, duration in (("recent", recent, timedelta(days=30)), ("longest", longest, cap)):
+        start, end, identity = window
+        start = max(start, end - duration)
+        if any(item.start == start and item.end_exclusive == end for item in suggestions):
+            continue
+        suggestions.append(ResearchReplayRangeSuggestion(
+            symbol=dataset.symbol,
+            kind=kind,
+            verified_range_identity=identity,
+            start=start,
+            end_exclusive=end,
+            bars=int((end - start).total_seconds() // 60),
+        ))
+    return suggestions
 
 
 def selection_identity(

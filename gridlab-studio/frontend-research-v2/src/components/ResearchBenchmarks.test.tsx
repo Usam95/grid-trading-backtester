@@ -100,7 +100,10 @@ describe("ResearchBenchmarks", () => {
     const port = makePort();
     render(<ResearchBenchmarks port={port} project={project} onProjectChange={vi.fn()} onContinue={vi.fn()} />);
     const jobs = await screen.findByRole("heading", { name: "Durable benchmark jobs" });
-    expect(within(jobs.closest("section")!).getByText(/42% complete/)).toBeTruthy();
+    const jobSection = within(jobs.closest("section")!);
+    expect(jobSection.getByText(/Preparing or calculating the benchmark/)).toBeTruthy();
+    expect(jobSection.getByRole("progressbar").hasAttribute("value")).toBe(false);
+    expect(jobSection.queryByText(/42% complete/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reattach" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
     await waitFor(() => {

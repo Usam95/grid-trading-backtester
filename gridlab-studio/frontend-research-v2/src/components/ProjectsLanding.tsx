@@ -71,11 +71,9 @@ export function ProjectsLanding({ port }: { port: ResearchProjectPort }) {
     <div className="workspace" aria-labelledby="projects-heading">
       <div className="page-head">
         <div>
-          <p className="eyebrow">Projects</p>
           <h1 id="projects-heading">Research projects</h1>
           <p className="page-head__lede">
-            Create a durable project, then move through Data, Research, Results, and Candidates.
-            The backend owns each record; this list only reflects it.
+            Pick up an existing project or start a new backtest.
           </p>
         </div>
         {lastProject && (
@@ -88,7 +86,7 @@ export function ProjectsLanding({ port }: { port: ResearchProjectPort }) {
       <div className="projects-grid">
         <section className="card create-project" aria-labelledby="create-heading">
           <h2 id="create-heading">Create a project</h2>
-          <p className="card__lede">A project is an orchestration record. Only a name is required to begin.</p>
+          <p className="card__lede">Give your project a name. You’ll choose the market and dates next.</p>
           <form onSubmit={create} noValidate>
             <div className="field">
               <label htmlFor="project-name">Project name</label>
@@ -126,7 +124,7 @@ export function ProjectsLanding({ port }: { port: ResearchProjectPort }) {
           )}
           {projects === undefined && <p className="muted">Loading projects…</p>}
           {projects && projects.length === 0 && !loadError && (
-            <p className="muted">No projects yet. Create one to begin — nothing is assumed to exist.</p>
+            <p className="muted">Your projects will appear here after you create one.</p>
           )}
           {projects && projects.length > 0 && (
             <ul className="project-list" aria-label="Existing projects">

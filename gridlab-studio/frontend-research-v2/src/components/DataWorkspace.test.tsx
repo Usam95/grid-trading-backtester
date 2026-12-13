@@ -106,6 +106,28 @@ function analysisResult(
 }
 
 describe("Research Data destination", () => {
+  it("opens the bound replay range for editing and returns after the corrected range is bound", async () => {
+    const { port, current } = fakePort();
+    const original = await port.bindDataSelection(
+      project.id, {} as Parameters<ResearchDataPort["bindDataSelection"]>[1],
+    );
+    vi.mocked(port.bindDataSelection).mockClear();
+    current.selection = { ...original.selection, requested_start: "2026-01-03T00:00:00Z" };
+    const returnToReview = vi.fn();
+    render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} onReturnToReview={returnToReview} />);
+    expect(await screen.findByRole("heading", { name: "Edit the replay range" })).toBe(document.activeElement);
+    await waitFor(() => expect((screen.getByLabelText("Start") as HTMLInputElement).value).toBe("2026-01-03T00:00"));
+    expect((screen.getByRole("button", { name: "Use in Research" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.input(screen.getByLabelText("End"), { target: { value: "2026-01-05T00:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use in Research" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm and bind" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue to run review" }));
+    expect(port.bindDataSelection).toHaveBeenLastCalledWith(project.id, expect.objectContaining({
+      start: "2026-01-03T00:00:00.000Z",
+      end: "2026-01-05T00:00:00.000Z",
+    }));
+    expect(returnToReview).toHaveBeenCalledOnce();
+  });
   it("ignores an older workspace response after the selected symbol changes", async () => {
     const { port, current } = fakePort();
     const olderSymbolResponse = deferred<ResearchDataWorkspace>();

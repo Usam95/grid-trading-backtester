@@ -54,7 +54,11 @@ def _trial_with_market_bars(ordinal: int, equity_offset: float, base_evidence):
     engine["price_curve"] = [bar["close"] for bar in evidence["exact_bars"]]
     engine["equity_curve"] = [bar["equity_at_end"] for bar in evidence["exact_bars"]]
     engine["final_equity"] = evidence["exact_bars"][-1]["equity_at_end"]
-    return trial.model_copy(update={"result": result, "result_id": None})
+    return trial.model_copy(update={
+        "result": result,
+        "result_id": None,
+        "execution_identity": "execution:ticket160",
+    })
 
 
 def _two_trial_job(project_id: str, job_id: str, trials):
@@ -124,6 +128,7 @@ def test_shared_market_bars_are_stored_once_and_trials_reexpand_exactly(tmp_path
             "FROM studio_research_trial_artifact_shared_chunks"
         ).fetchall()
         assert storage_versions == [(SHARED_MARKET_BARS_STORAGE_VERSION,)]
+        assert store.get_research_search_trial_artifact_reachability(job.id) == {0, 1}
 
         persisted = store.get_research_search_job(job.id)
         assert persisted is not None

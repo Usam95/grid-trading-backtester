@@ -1142,6 +1142,18 @@ def capacity_admission_for_plan(
         result["selected_capacity_scope_identity"] = selected_capacity_receipt.get(
             "scope_identity"
         )
+    issues = []
+    result["issues"] = issues
+    if (
+        execution_mode == "selected_configuration"
+        and replayable_trial_count == 1
+        and available_bars > MAX_SUPPORTED_SELECTED_REPLAY_BARS
+    ):
+        issues.append({
+            "code": "range_too_long",
+            "actual_bars": available_bars,
+            "limit_bars": MAX_SUPPORTED_SELECTED_REPLAY_BARS,
+        })
 
     selected_receipt_admitted = bool(
         execution_mode == "selected_configuration"
@@ -1265,6 +1277,7 @@ def capacity_admission_for_plan(
         result["status"] = "UNQUALIFIED"
 
     if calibration.status in {"UNQUALIFIED", "ENVIRONMENT_SPECIFIC"} and not selected_receipt_admitted:
+        issues.append({"code": "capacity_unqualified"})
         result["admitted"] = False
         result["status"] = "UNQUALIFIED"
         reasons = (

@@ -7683,12 +7683,18 @@ export interface components {
             blocking_reasons: string[];
             /** Datasets */
             datasets: components["schemas"]["StudioDatasetBrowserEntry"][];
+            /** Parameter Search Bar Limit */
+            parameter_search_bar_limit?: number | null;
             project: components["schemas"]["ResearchProject"];
+            /** Replay Range Suggestions */
+            replay_range_suggestions?: components["schemas"]["ResearchReplayRangeSuggestion"][];
             /**
              * Retrieved At
              * Format: date-time
              */
             retrieved_at: string;
+            /** Selected Replay Bar Limit */
+            selected_replay_bar_limit?: number | null;
             selection?: components["schemas"]["ResearchDataSelection"] | null;
             /** Symbols */
             symbols: components["schemas"]["ResearchDataWorkspaceSymbol"][];
@@ -8226,6 +8232,30 @@ export interface components {
             references?: components["schemas"]["ResearchProjectReferences"] | null;
             /** Resume Step */
             resume_step?: ("data" | "research" | "results" | "candidates") | null;
+        };
+        /** ResearchReplayRangeSuggestion */
+        ResearchReplayRangeSuggestion: {
+            /** Bars */
+            bars: number;
+            /**
+             * End Exclusive
+             * Format: date-time
+             */
+            end_exclusive: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "recent" | "longest";
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /** Symbol */
+            symbol: string;
+            /** Verified Range Identity */
+            verified_range_identity: string;
         };
         /** ResearchResultBenchmarkComparison */
         ResearchResultBenchmarkComparison: {
@@ -9107,6 +9137,8 @@ export interface components {
         };
         /** ResearchSearchRequest */
         ResearchSearchRequest: {
+            /** Allow Unqualified Backtest */
+            allow_unqualified_backtest?: boolean | null;
             /** Domains */
             domains?: components["schemas"]["ResearchSearchDomain"][];
             /**

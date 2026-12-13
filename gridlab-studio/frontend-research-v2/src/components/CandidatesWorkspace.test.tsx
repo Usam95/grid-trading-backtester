@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { CandidatesWorkspace } from "./CandidatesWorkspace";
@@ -233,6 +233,30 @@ describe("CandidatesWorkspace", () => {
     await screen.findByRole("list", { name: /candidate outcomes/i });
     expect((screen.getByRole("radio", { name: "Select candidate 3, BTCEUR" }) as HTMLInputElement).checked).toBe(false);
     expect((screen.getByLabelText("Decision rationale") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("keeps the current project visible if a previous request fails late", async () => {
+    const port = mockPort();
+    let rejectOld!: (reason: Error) => void;
+    const oldRequest = new Promise<ResearchCandidateDecisionView>((_, reject) => { rejectOld = reject; });
+    port.getCandidateDecisionView = vi.fn((id: string) => id === "project-60"
+      ? oldRequest
+      : Promise.resolve({ ...initialView, project_id: id }));
+    const { rerender } = render(<CandidatesWorkspace port={port} projectId="project-60" />);
+    rerender(<CandidatesWorkspace port={port} projectId="project-61" />);
+    await screen.findByRole("list", { name: "Candidate outcomes" });
+    await act(async () => rejectOld(new Error("Expired request")));
+    expect(screen.getByRole("list", { name: "Candidate outcomes" })).toBeTruthy();
+    expect(screen.queryByText("Expired request")).toBeNull();
+  });
+
+  it("explains how to produce candidates when the project has no Search family", async () => {
+    const port = mockPort();
+    port.getCandidateDecisionView = vi.fn(async () => ({ ...initialView, search_family_identity: "", candidates: [] }));
+    render(<CandidatesWorkspace port={port} projectId="project-60" />);
+    expect(await screen.findByRole("heading", { name: "No candidate results yet" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Go to Research" }).getAttribute("href")).toBe("#/projects/project-60/research");
+    expect(screen.queryByRole("button", { name: "Record candidate decision" })).toBeNull();
   });
 
   it("restores the recorded decision and rationale after remount when returned by the backend", async () => {

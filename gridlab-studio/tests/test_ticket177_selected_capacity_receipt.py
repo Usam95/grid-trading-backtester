@@ -223,6 +223,29 @@ def test_receipt_is_required_only_for_selected_fallback_and_admits_exact_plan() 
     assert denied["admitted"] is False
 
 
+@pytest.mark.parametrize(("bars", "codes"), [
+    (525_601, ["range_too_long", "capacity_unqualified"]),
+    (1_440, ["capacity_unqualified"]),
+])
+def test_preview_preserves_independent_capacity_blockers(bars, codes) -> None:
+    boundary = capacity_admission_for_plan(
+        execution_mode="selected_configuration",
+        available_bars=bars,
+        requested_trial_count=1,
+        replayable_trial_count=1,
+        projected_canonical_trial_count=1,
+        raw_combination_count=1,
+        finalist_count=0,
+        storage_estimate_bytes=20_000,
+        calibration=_unqualified_calibration(),
+    )
+    assert not boundary["admitted"]
+    assert [issue["code"] for issue in boundary["issues"]] == codes
+    if "range_too_long" in codes:
+        assert boundary["issues"][0]["actual_bars"] == bars
+        assert boundary["issues"][0]["limit_bars"] == 525_600
+
+
 def test_selected_receipt_execution_disables_pool_retries_and_extra_workers() -> None:
     kwargs = _process_pool_kwargs(selected_receipt=True, diagnostic_mode=False)
     assert kwargs == {"max_retries": 0}

@@ -136,7 +136,7 @@ export function ProductHeader({
         <span className="app-header__mark" aria-hidden="true">◆</span>
         <div>
           <p className="app-header__title">GridLab Research Studio</p>
-          <p className="app-header__context">Research authority · read-only evidence workspace</p>
+          <p className="app-header__context">Historical data, backtests, and strategy evidence</p>
         </div>
       </div>
       <div className="app-header__meta">

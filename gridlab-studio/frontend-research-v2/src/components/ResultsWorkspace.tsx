@@ -858,6 +858,10 @@ function ResultsCatalogueView({
   const supportedJobFamilies = catalogue.supported_job_families ?? [];
   const lifecycleValues = catalogue.lifecycle_values ?? [];
   const unsupportedJobFamilies = catalogue.unsupported_job_families ?? [];
+  const canReviewSearch = catalogueItems.some((item) =>
+    item.job_id === project.references?.search &&
+    item.search_summary?.execution_mode === "parameter_search" &&
+    item.lifecycle === "completed");
   const items = useMemo(
     () => filterAndSortResults(catalogueItems, query),
     [catalogueItems, query],
@@ -880,16 +884,21 @@ function ResultsCatalogueView({
     <section className="results-screen" aria-labelledby="results-heading">
       <header className="results-screen__head">
         <div>
-          <p className="eyebrow">Project catalogue</p>
           <h2 id="results-heading">Results</h2>
           <p>
-            Open immutable project work across its real job families. Metrics, gates, ranking, compatibility, and provenance remain backend-owned.
+            Open a run or benchmark to review its performance and evidence.
           </p>
         </div>
         <button type="button" className="button button--ghost" onClick={() => void onRefresh()}>
           Refresh Results
         </button>
       </header>
+      {canReviewSearch && (
+        <div className="workflow-next">
+          <p>The current parameter search has finished. Check which strategies are eligible for a candidate decision.</p>
+          <a className="button button--primary" href={projectHref(project.id, "candidates")}>Continue to Candidates</a>
+        </div>
+      )}
 
       {refreshError && <p className="inline-error" role="status">{refreshError}</p>}
 
@@ -969,16 +978,14 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
     <article className={`result-card card result-state-${item.lifecycle}`}>
       <header className="result-card__head">
         <div>
-          <p className="eyebrow">{JOB_LABELS[item.job_type]}</p>
-          <h3 className="tnum">{item.job_id}</h3>
+          <h3>{JOB_LABELS[item.job_type]}</h3>
+          <p className="muted tnum">{dateTime(item.created_at)}</p>
         </div>
         <span className={`badge result-badge result-badge--${item.lifecycle}`}>
           {LIFECYCLE_LABELS[item.lifecycle]}
         </span>
       </header>
       <dl className="result-card__facts">
-        <div><dt>Source status</dt><dd>{item.source_status}</dd></div>
-        <div><dt>Created</dt><dd>{dateTime(item.created_at)}</dd></div>
         <div><dt>Started</dt><dd>{dateTime(item.started_at)}</dd></div>
         <div><dt>Updated</dt><dd>{dateTime(item.updated_at)}</dd></div>
         <div><dt>Completed</dt><dd>{dateTime(item.completed_at)}</dd></div>
@@ -990,6 +997,8 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
       <details>
         <summary>Immutable identities</summary>
         <dl className="result-card__facts">
+          <div><dt>Job ID</dt><dd><code>{item.job_id}</code></dd></div>
+          <div><dt>Source status</dt><dd>{item.source_status}</dd></div>
           {Object.entries(item.identities).map(([key, value]) => value ? (
             <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd className="tnum">{value}</dd></div>
           ) : null)}
