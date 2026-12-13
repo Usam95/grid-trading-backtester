@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 from pathlib import Path
 
-from gridlab.canonical.quote_grid import QuoteGrid
+from gridlab.canonical.quote_grid import GridBudget, QuoteGrid
 from gridlab.canonical.events import DomainTime
 from gridlab.runtime.market_data import MarketKline
 from gridlab.runtime.testnet import parse_execution_report
@@ -66,14 +66,16 @@ def candles(path):
 
 
 class Replay:
-    def __init__(self, variant):
-        self.grid = QuoteGrid(variant)
-        self.peak = D(250)
+    def __init__(self, variant, budget=GridBudget()):
+        self.grid = QuoteGrid(variant, budget)
+        self.peak = budget.allocation
         self.drawdown = D(0)
 
     def bar(self, i, bar):
         if i == 0:
-            self.session = QuoteGridSession(self.grid.variant, bar.open_time_ms)
+            self.session = QuoteGridSession(
+                self.grid.variant, bar.open_time_ms, self.grid.budget
+            )
         opening, high, low, close = map(D, (bar.open, bar.high, bar.low, bar.close))
         g = self.grid
 
@@ -89,7 +91,7 @@ class Replay:
                     l=str(qty),
                     z=str(qty),
                     N="EUR",
-                    n=format(qty * (price or 0) * D(".001"), "f"),
+                    n=format(qty * (price or 0) * g.budget.fee, "f"),
                     E=bar.close_time_ms,
                     t=i,
                 )
@@ -104,7 +106,7 @@ class Replay:
                 price = max(opening, o.price)
             else:
                 continue
-            g.fill(o.key, o.qty, price, price * o.qty * D(".001"))
+            g.fill(o.key, o.qty, price, price * o.qty * g.budget.fee)
             report(o.key, o.qty, price)
         g.close(i, high, low, close)
         self.session.candle(bar)
@@ -119,7 +121,9 @@ class Replay:
 
 
 if __name__ == "__main__":
-    runs = [Replay(v) for v in "CD"]
+    runs = [
+        Replay(v, GridBudget(bootstrap=seed)) for seed in (False, True) for v in "CD"
+    ]
     for bar in candles(sys.argv[1]):
         for run in runs:
             run.bar(*bar)
@@ -128,8 +132,9 @@ if __name__ == "__main__":
         equity = g.quote + g.base * g.last
         print(
             g.variant,
+            g.budget.bootstrap,
             equity,
-            (equity / 250 - 1) * 100,
+            (equity / g.budget.allocation - 1) * 100,
             run.drawdown * 100,
             g.buys,
             g.cycles,
@@ -137,4 +142,5 @@ if __name__ == "__main__":
             g.base,
             g.quote,
             g.last,
+            sum(g.lot_cost.values()) / g.base if g.base else None,
         )

@@ -843,6 +843,51 @@ class TestnetApplicationStartupSession:
     latest_strategy_state: str | None = None
     latest_strategy_reason: str | None = None
 
+    def start_quote_grid_preview(self, variant: str, *, bootstrap: bool = False):
+        """Create a decision-only stream from admitted history, without START authority."""
+        from gridlab.canonical.quote_grid import GridBudget
+        from gridlab.runtime.testnet_quote_grid import QuoteGridSession
+
+        config, rules = self.config, self.venue_rules
+        allocation = config.initial_quote_allocation_usdt
+        if (
+            config.mode is not TestnetMode.STRATEGY
+            or config.initial_base_allocation != 0
+            or allocation is None
+            or allocation > config.max_managed_capital_usdt
+            or self.market_gap_open
+            or self.private_gap_open.is_set()
+            or rules.environment != "testnet"
+            or rules.contradictory
+            or rules.foreign_open_orders
+            or rules.symbol_status != "TRADING"
+            or not rules.spot_trading_allowed
+        ):
+            raise ValueError("quote grid needs uninterrupted, quote-only Testnet inputs")
+        slots = min(8, config.max_open_managed_orders, rules.max_open_orders
+                    if rules.max_open_orders is not None else 8)
+        budget = GridBudget(
+            allocation=allocation,
+            reserve=max(config.fee_headroom_usdt, allocation * Decimal("0.20")),
+            target=min(config.max_order_notional_usdt, config.grid_quote_principal_usdt),
+            slots=slots,
+            active_buys=min(3, slots),
+            bootstrap=bootstrap,
+            tick=rules.tick_size.decimal,
+            step=rules.step_size.decimal,
+            minimum=rules.minimum_notional.decimal,
+        )
+        history = self.runtime.testnet_latest_closed_klines(limit=60)
+        if len(history) != 60:
+            raise ValueError("quote grid needs sixty admitted minutes")
+        session = QuoteGridSession(
+            variant, history[0].open_time_ms, budget,
+            symbol=config.symbol, quote_asset=config.quote_asset,
+        )
+        for candle in history:
+            session.candle(candle)
+        return session
+
     def current_safety_evaluation(self, *, control_path_observed_at: DomainTime) -> object:
         """Evaluate current safety from the retained, typed Testnet evidence."""
         if getattr(getattr(self.seed, "active_epoch", None), "epoch_id", None) is None:

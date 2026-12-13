@@ -68,3 +68,77 @@ def test_partial_execution_and_duplicate_rejection():
     session.report(parse_execution_report(data), last_price=bid.price)
     sell = next(o for o in g.orders.values() if o.side == "SELL")
     assert sell.qty == bid.qty and sell.price == g.levels[bid.rung + 1]
+
+
+def test_budget_bootstrap_and_dust():
+    from gridlab.canonical.quote_grid import GridBudget
+
+    for allocation in (D(100), D(51)):
+        g = QuoteGrid("C", GridBudget(allocation=allocation, bootstrap=True, active_buys=2))
+        for i in range(60):
+            g.close(i, D(100), D(100), D(100))
+        if allocation == 51:
+            assert not g.orders
+            continue
+        assert len(g.orders) == 2 and not g.base
+        seed = next(iter(g.orders.values()))
+        assert seed.price == 100 and seed.qty * seed.price * D("1.001") <= D("6.25")
+        g.fill(seed.key, seed.qty, D(99), D(".01"))
+        assert g.lot_cost[seed.rung] == seed.qty * 99
+        assert any(o.side == "SELL" and o.price == D("100.5") for o in g.orders.values())
+
+
+def test_testnet_preview_uses_admitted_market_and_limits():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace as NS
+    from threading import Event
+    from gridlab.runtime.testnet_application import (
+        TestnetApplicationStartupSession,
+        TestnetApplicationConfig,
+    )
+    from gridlab.runtime.market_data import MarketKline
+    from gridlab.canonical.events import DomainTime
+
+    time = DomainTime(datetime.now(timezone.utc))
+    bars = [
+        MarketKline(
+            "market-kline/v1",
+            f"binance-spot:BTCUSDT:kline:1m:{ms}",
+            ms,
+            "BTCUSDT",
+            "1m",
+            ms,
+            ms + 59999,
+            time,
+            time,
+            "80000",
+            "80000",
+            "80000",
+            "80000",
+            "1",
+        )
+        for ms in range(60000, 3660000, 60000)
+    ]
+    source = NS(
+        config=TestnetApplicationConfig(initial_quote_allocation_usdt=D(90)),
+        runtime=NS(testnet_latest_closed_klines=lambda limit: bars[-limit:]),
+        market_gap_open=False,
+        private_gap_open=Event(),
+        venue_rules=NS(
+            environment="testnet",
+            contradictory=False,
+            foreign_open_orders=0,
+            symbol_status="TRADING",
+            spot_trading_allowed=True,
+            max_open_orders=2,
+            tick_size=NS(decimal=D(".01")),
+            step_size=NS(decimal=D(".00001")),
+            minimum_notional=NS(decimal=D(5)),
+        ),
+    )
+    preview = TestnetApplicationStartupSession.start_quote_grid_preview(source, "C")
+    assert preview.grid.quote == 90 and len(preview.grid.orders) == 2
+    assert all(o.qty * o.price <= 10 for o in preview.grid.orders.values())
+    source.market_gap_open = True
+    with pytest.raises(ValueError):
+        TestnetApplicationStartupSession.start_quote_grid_preview(source, "C")
