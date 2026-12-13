@@ -2,6 +2,8 @@
 
 ## Global ticket allocation
 
+- [178 — Share quote-only grid variants across historical and Testnet decisions](178-quote-grid.md) — resolved (offline)
+
 Ticket numbers are globally unique across the Backtester and
 backtester-azure-infra repositories. Azure occupies Tickets 108–111 and 117; this
 Backtester follow-up uses 112–114, 116, and 118. Ticket 115 is occupied by the active
