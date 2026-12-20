@@ -403,7 +403,7 @@ def test_child_exits_when_coordinator_pipe_is_closed() -> None:
     process.start()
     child_end.close()
     try:
-        assert coordinator_end.poll(5)
+        assert coordinator_end.poll(parallel_module.WORKER_STARTUP_TIMEOUT_SECONDS)
         assert coordinator_end.recv()["kind"] == "ready"
         coordinator_end.close()
         process.join(timeout=5)

@@ -139,14 +139,21 @@ def _write_json(path: Path, value: object) -> None:
         handle.write(_wire_json(value) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
-    for delay in (0.01, 0.02, 0.04, 0.08, 0.1, 0.1, 0.1):
+    retry_until = time.monotonic() + 0.9
+    retry_delays = (0.01, 0.02, 0.04, 0.08) + (0.1,) * 8
+    for attempt, delay in enumerate(retry_delays):
         try:
             temporary.replace(path)
             break
-        except PermissionError:
+        except PermissionError as exc:
+            windows_sharing_error = getattr(exc, "winerror", None) in (5, 32, 33)
+            if attempt >= 7 and (
+                not windows_sharing_error
+                or attempt == len(retry_delays) - 1
+                or time.monotonic() + delay > retry_until
+            ):
+                raise
             time.sleep(delay)
-    else:
-        temporary.replace(path)
     _sync_control_parent(path)
 
 

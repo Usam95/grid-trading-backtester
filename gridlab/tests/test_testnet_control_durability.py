@@ -100,6 +100,44 @@ def test_parent_sync_permission_failure_is_not_a_rename_retry(tmp_path, monkeypa
     assert json.loads(path.read_text()) == {"value": 7}
 
 
+@pytest.mark.parametrize(
+    ("blocked_attempts", "winerror", "published"),
+    [(8, 32, True), (99, 32, False), (8, None, False)],
+)
+def test_control_replace_bounds_windows_sharing_retries(
+    tmp_path, monkeypatch, blocked_attempts, winerror, published
+):
+    path = tmp_path / "status.json"
+    path.write_text('{"value":1}', encoding="utf-8")
+    original_replace = type(path).replace
+    waits = []
+    attempts = 0
+
+    def replace(source, target):
+        nonlocal attempts
+        attempts += 1
+        assert json.loads(path.read_text(encoding="utf-8")) == {"value": 1}
+        if attempts <= blocked_attempts:
+            error = PermissionError("fixture status held by a reader")
+            error.winerror = winerror
+            raise error
+        return original_replace(source, target)
+
+    monkeypatch.setattr(type(path), "replace", replace)
+    monkeypatch.setattr(
+        observation, "time", SimpleNamespace(monotonic=lambda: sum(waits), sleep=waits.append)
+    )
+    if published:
+        observation._write_json(path, {"value": 2})
+        assert attempts == 9
+    else:
+        with pytest.raises(PermissionError, match="held by a reader"):
+            observation._write_json(path, {"value": 2})
+        assert attempts <= (12 if winerror == 32 else 8)
+    assert sum(waits) <= 0.9
+    assert json.loads(path.read_text(encoding="utf-8")) == {"value": 2 if published else 1}
+
+
 @pytest.mark.skipif(os.name != "posix", reason="requires native directory file descriptors")
 def test_real_posix_control_directory(tmp_path):
     path = tmp_path / "control.json"
