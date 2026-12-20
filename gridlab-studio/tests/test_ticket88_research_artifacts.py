@@ -270,6 +270,7 @@ def test_identity_migration_backfills_without_rewriting_legacy_artifact(tmp_path
         assert section["artifact_id"] == artifact_id
 
 
+@pytest.mark.performance_budget
 def test_section_first_93000_bar_shape_has_bounded_peak_and_shorter_finalization():
     project = _project()
     trial = _completed_trial(0)

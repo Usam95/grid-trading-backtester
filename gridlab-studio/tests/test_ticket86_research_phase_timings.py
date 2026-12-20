@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from statistics import median
+
+import pytest
 
 from backend.research_search_parallel import (
     BoundedProcessPool,
@@ -111,10 +114,11 @@ def test_93000_bar_bounded_fixture_reports_expensive_phases(tmp_path: Path) -> N
     )
 
 
+@pytest.mark.performance_budget
 def test_timing_recorder_overhead_is_bounded() -> None:
     fixture_bars = 93_000
     data = _normalise_bars(_raw_bars(fixture_bars, seed=86))
-    replay_passes = 1_000
+    replay_passes = 200
 
     def run_plain() -> float:
         return sum(
@@ -134,33 +138,36 @@ def test_timing_recorder_overhead_is_bounded() -> None:
 
     run_plain()
     run_timed()
-    plain_results: list[float] = []
-    timed_results: list[float] = []
-    plain_seconds = 0.0
-    timed_seconds = 0.0
-    for repetition in range(4):
+    plain_samples: list[float] = []
+    timed_samples: list[float] = []
+    paired_overheads: list[float] = []
+
+    def measure(replay):
+        started = time.perf_counter()
+        result = replay()
+        return result, time.perf_counter() - started
+
+    # Pair adjacent runs in alternating order so a scheduling interruption in
+    # one replay does not determine the comparison for the entire benchmark.
+    for repetition in range(20):
         if repetition % 2 == 0:
-            plain_started = time.perf_counter()
-            plain_results.append(run_plain())
-            plain_seconds += time.perf_counter() - plain_started
-            timed_started = time.perf_counter()
-            timed_results.append(run_timed())
-            timed_seconds += time.perf_counter() - timed_started
+            plain_result, plain_seconds = measure(run_plain)
+            timed_result, timed_seconds = measure(run_timed)
         else:
-            timed_started = time.perf_counter()
-            timed_results.append(run_timed())
-            timed_seconds += time.perf_counter() - timed_started
-            plain_started = time.perf_counter()
-            plain_results.append(run_plain())
-            plain_seconds += time.perf_counter() - plain_started
-    assert timed_results == plain_results
-    assert timed_seconds <= plain_seconds * 1.02
-    overhead = (timed_seconds / plain_seconds - 1.0) if plain_seconds else 0.0
+            timed_result, timed_seconds = measure(run_timed)
+            plain_result, plain_seconds = measure(run_plain)
+        assert timed_result == plain_result
+        plain_samples.append(plain_seconds)
+        timed_samples.append(timed_seconds)
+        paired_overheads.append(timed_seconds / plain_seconds - 1.0)
+    overhead = median(paired_overheads)
     print(
         "Ticket 86 recorder overhead: "
-        f"plain={plain_seconds:.6f}s timed={timed_seconds:.6f}s "
-        f"relative={overhead:.2%}"
+        f"plain_median={median(plain_samples):.6f}s "
+        f"timed_median={median(timed_samples):.6f}s "
+        f"paired_median_relative={overhead:.2%}"
     )
+    assert overhead <= 0.02, paired_overheads
 
 
 def test_timing_diagnostics_survive_sqlite_restart_and_do_not_change_identity(

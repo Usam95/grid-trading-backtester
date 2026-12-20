@@ -15,6 +15,11 @@ Verification is routed by cost and evidence role. The fast pass is the edit-feed
 
 The historical `python tools/verify_baseline.py` command remains the complete gate. It must not be replaced by the fast selection.
 
+The full gate runs tests marked `performance_budget` serially without coverage
+instrumentation, then runs the remaining Python suite with branch coverage.
+Both steps are required. The serial step keeps concurrent test work and
+coverage tracing out of the elapsed-time measurements.
+
 ## Commands
 
 Typical commands from the repository root are:

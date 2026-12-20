@@ -32,6 +32,7 @@ pythonpath = [
 addopts = "-q"
 markers = [
     "research_integrity: expensive real research-evidence or production-loader verification",
+    "performance_budget: wall-clock measurements that require serial execution without coverage instrumentation",
 ]
 
 [tool.coverage.run]
