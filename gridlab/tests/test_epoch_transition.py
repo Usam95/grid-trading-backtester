@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 
@@ -20,6 +21,7 @@ from gridlab.canonical.epoch_transition import (
     TransitionProgressStep,
     TransitionStepStatus,
     evaluate_epoch_transition,
+    evaluate_flat_transition,
 )
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.initial_epoch import BootstrapEvidence, PlanAdmissionContext
@@ -243,6 +245,290 @@ def facts(**changes: object) -> EpochTransitionFacts:
     return EpochTransitionFacts(**payload)
 
 
+def _recenter_facts(price: str) -> EpochTransitionFacts:
+    source = facts()
+    plan = evaluate_epoch_transition(source).proposed_epoch.plan
+    active = replace(source.active_epoch, schema_version="grid-plan-epoch/v2", plan=plan)
+    closes = tuple(
+        (DomainTime(BOUNDARY - timedelta(minutes=offset)), Decimal(price)) for offset in (1, 0)
+    )
+    observation = replace(
+        source.observation,
+        volatility=exact("0.010", "ratio"),
+        reference_price=exact(price, "price"),
+        prior_decision=replace(
+            source.observation.prior_decision, decision_time=active.decision.decision_time
+        ),
+        confirmations=tuple(
+            replace(c, decision_time=at, state=active.decision.state)
+            for c, (at, _) in zip(source.observation.confirmations, closes, strict=True)
+        ),
+    )
+    return replace(
+        source,
+        active_epoch=active,
+        observation=observation,
+        late_fill_postings=(),
+        old_orders=tuple(replace(o, epoch_id=active.epoch_id) for o in source.old_orders),
+        inventory_basis=replace(source.inventory_basis, quantity=exact("0", "base_quantity")),
+        recenter_closes=closes,
+    )
+
+
+@pytest.mark.parametrize("price", ["100.10", "99.90"])
+def test_same_regime_recenter_is_bounded_and_directional(price):
+    source = _recenter_facts(price)
+    legacy = replace(source, recenter_closes=())
+    assert evaluate_epoch_transition(source) == evaluate_epoch_transition(legacy)
+    assert (
+        evaluate_flat_transition(legacy, available_quote=Decimal(500)).refusal_reason
+        == "no_change_confirmed"
+    )
+    result = evaluate_flat_transition(source, available_quote=Decimal(500))
+    assert result.refusal_reason is None
+    assert result.proposed_epoch.plan.reference_price.decimal == Decimal(price)
+    assert result.proposed_epoch.predecessor_epoch_id == source.active_epoch.epoch_id
+    assert result.decision.state == source.active_epoch.decision.state
+    assert result.gates[0].reason == (
+        "recenter_confirmed_up" if Decimal(price) > 100 else "recenter_confirmed_down"
+    )
+
+
+def test_recenter_inclusive_exchange_closes_never_override_a_downtrend():
+    source = _recenter_facts("99.80")
+    closes = tuple(
+        (DomainTime(at.value - timedelta(milliseconds=1)), price)
+        for at, price in source.recenter_closes
+    )
+    observation = replace(
+        source.observation,
+        event_time=closes[-1][0],
+        window_end=closes[-1][0],
+        window_start=DomainTime(source.observation.window_start.value - timedelta(milliseconds=1)),
+        confirmations=tuple(
+            replace(c, decision_time=at)
+            for c, (at, _) in zip(source.observation.confirmations, closes, strict=True)
+        ),
+    )
+    admitted = replace(source, observation=observation, recenter_closes=closes)
+    assert (
+        evaluate_flat_transition(admitted, available_quote=Decimal(500)).proposed_epoch is not None
+    )
+    downtrend = replace(
+        observation,
+        trend=exact("-0.02", "ratio"),
+        confirmations=tuple(
+            replace(c, state=AdaptationState.TREND_DOWN) for c in observation.confirmations
+        ),
+    )
+    refused = evaluate_flat_transition(
+        replace(admitted, observation=downtrend), available_quote=Decimal(500)
+    )
+    assert refused.refusal_reason == "downtrend_recovery_only"
+    assert refused.proposed_epoch is None
+
+
+def test_recenter_requires_exact_fresh_matching_closed_minutes_and_existing_timing_gates():
+    source = _recenter_facts("100.10")
+    (first, high), (last, _) = source.recenter_closes
+    for closes in (
+        ((last, high),),
+        ((first, Decimal("100.09999999")), (last, high)),
+        ((first, Decimal("99.8")), (last, high)),
+        ((first, high), (last, Decimal("100.11"))),
+        ((last, high), (last, high)),
+        ((first, high), (DomainTime(BOUNDARY + timedelta(minutes=1)), high)),
+        ((DomainTime(BOUNDARY - timedelta(minutes=2)), high), (last, high)),
+        ((first, Decimal("NaN")), (last, high)),
+        ((first, Decimal("Infinity")), (last, high)),
+    ):
+        refused = evaluate_flat_transition(
+            replace(source, recenter_closes=closes), available_quote=Decimal(500)
+        )
+        assert refused.refusal_reason == "no_change_confirmed"
+        assert refused.proposed_epoch is None
+    for change, reason in (
+        (
+            dict(active_epoch_started_at=DomainTime(BOUNDARY - timedelta(hours=1))),
+            "minimum_residence_unsatisfied",
+        ),
+        (
+            dict(last_transition_completed_at=DomainTime(BOUNDARY - timedelta(hours=1))),
+            "transition_cooldown_unsatisfied",
+        ),
+        (dict(transitions_in_current_day=3), "transition_frequency_exceeded"),
+        (dict(operator_preempted=True), "operator_preempted"),
+        (dict(decision_time=DomainTime(BOUNDARY + timedelta(seconds=76))), "no_change_confirmed"),
+        (
+            dict(observation=replace(source.observation, complete=False)),
+            "uncertain_transition_frozen",
+        ),
+    ):
+        candidate = replace(source, **change)
+        candidate = replace(
+            candidate,
+            inventory_basis=replace(
+                candidate.inventory_basis, reconciled_at=candidate.decision_time
+            ),
+        )
+        refused = evaluate_flat_transition(candidate, available_quote=Decimal(500))
+        assert refused.refusal_reason == reason
+        assert refused.proposed_epoch is None
+
+
+def test_flat_transition_requires_reconciliation_and_a_funded_buy_only_plan() -> None:
+    from decimal import Decimal
+    from gridlab.canonical.epoch_transition import evaluate_flat_transition
+
+    source = facts()
+    plan = evaluate_epoch_transition(source).proposed_epoch.plan
+    prior = replace(source.active_epoch, schema_version="grid-plan-epoch/v2", plan=plan)
+    flat = replace(
+        source,
+        active_epoch=prior,
+        late_fill_postings=(),
+        old_orders=tuple(replace(order, epoch_id=prior.epoch_id) for order in source.old_orders),
+        inventory_basis=replace(source.inventory_basis, quantity=exact("0", "base_quantity")),
+    )
+    result = evaluate_flat_transition(flat, available_quote=Decimal(500))
+    assert result.proposed_epoch.predecessor_epoch_id == prior.epoch_id
+    assert {order.role for order in result.proposed_epoch.plan.obligations} == {"BUY"}
+    assert result.replacement_activation.bootstrap_obligation.gross_base_required.decimal == 0
+    for invalid in (
+        replace(flat, inventory_basis=source.inventory_basis),
+        replace(flat, reconciliation_complete=False),
+        replace(
+            flat,
+            inventory_basis=replace(flat.inventory_basis, authoritative=False, reconciled_at=None),
+        ),
+        replace(flat, old_orders=(replace(flat.old_orders[0], state=ManagedOrderState.OPEN),)),
+        replace(flat, old_orders=flat.old_orders * 2),
+    ):
+        with pytest.raises(ValueError):
+            evaluate_flat_transition(invalid, available_quote=Decimal(500))
+    for amount in ("NaN", "Infinity", "0", "-1"):
+        with pytest.raises(ValueError):
+            evaluate_flat_transition(flat, available_quote=Decimal(amount))
+
+
+def test_working_sell_requires_exact_reserved_custody_for_buy_only_successor() -> None:
+    from decimal import Decimal
+    from gridlab.canonical.epoch_transition import ReservedExit, evaluate_reserved_transition
+
+    source = facts()
+    plan = evaluate_epoch_transition(source).proposed_epoch.plan
+    prior = replace(source.active_epoch, schema_version="grid-plan-epoch/v2", plan=plan)
+    buy, sell = (replace(order, epoch_id=prior.epoch_id) for order in source.old_orders)
+    working = replace(sell, terminal_proven=False, state=ManagedOrderState.OPEN)
+    source = replace(
+        source,
+        old_orders=(buy, working),
+        late_fill_postings=(),
+        active_epoch=prior,
+        inventory_basis=replace(source.inventory_basis, quantity=exact("0.001", "base_quantity")),
+        admission_context=replace(
+            source.admission_context,
+            still_effective_inventory_commitment=exact("0.001", "base_quantity"),
+        ),
+    )
+    proof = ReservedExit(
+        sell.order_id,
+        sell.epoch_id,
+        "lot-1",
+        "reservation-1",
+        "BTC",
+        Decimal("0.001"),
+        Decimal("0.001"),
+        Decimal("0.001"),
+    )
+    assert evaluate_epoch_transition(source).proposed_epoch is None
+    same = _recenter_facts("105.00")
+    recentered = evaluate_reserved_transition(
+        replace(source, observation=same.observation, recenter_closes=same.recenter_closes),
+        (proof,),
+        available_quote=Decimal(500),
+    )
+    assert recentered.proposed_epoch is not None
+    assert recentered.gates[0].reason == "recenter_confirmed_up"
+    assert recentered.old_orders == source.old_orders
+    excess = replace(
+        source,
+        admission_context=replace(
+            source.admission_context,
+            still_effective_inventory_commitment=exact("1.0", "base_quantity"),
+        ),
+    )
+    assert evaluate_reserved_transition(
+        excess, (proof,), available_quote=Decimal(500)
+    ).refusal_reason
+    source = replace(
+        source, observation=replace(source.observation, reference_price=exact("105.00", "price"))
+    )
+    result = evaluate_reserved_transition(source, (proof,), available_quote=Decimal(500))
+    assert result.proposed_epoch is not None
+    assert {order.role for order in result.proposed_epoch.plan.obligations} == {"BUY"}
+    assert result.proposed_epoch.plan.bootstrap_obligation.net_base_required.decimal == 0
+    assert (
+        result.proposed_epoch.plan.maximum_planned_inventory
+        == result.replacement_activation.maximum_planned_inventory
+    )
+    with pytest.raises(ValueError):
+        evaluate_reserved_transition(source, (proof,), available_quote=Decimal(0))
+    with pytest.raises(ValueError):
+        evaluate_reserved_transition(
+            replace(source, inventory_basis=replace(source.inventory_basis, base_asset="ETH")),
+            (replace(proof, asset="ETH"),),
+            available_quote=Decimal(500),
+        )
+    assert result.old_orders == (buy, working)
+    child = replace(prior, predecessor_epoch_id=prior.epoch_id)
+    grandchild = replace(child, predecessor_epoch_id=child.epoch_id)
+    carried = replace(
+        source,
+        active_epoch=grandchild,
+        previous_epochs=(child, prior),
+        old_orders=(replace(buy, epoch_id=grandchild.epoch_id), working),
+    )
+    repeated = evaluate_reserved_transition(carried, (proof,), available_quote=Decimal(500))
+    assert repeated.proposed_epoch.predecessor_epoch_id == grandchild.epoch_id
+    assert repeated.old_orders[-1].epoch_id == prior.epoch_id
+    for chain in ((prior,), (prior, child), (child,), (child, prior, prior)):
+        with pytest.raises(ValueError):
+            replace(carried, previous_epochs=chain)
+    with pytest.raises(ValueError):
+        replace(carried, old_orders=(buy, working))
+    with pytest.raises(ValueError):
+        replace(
+            carried,
+            late_fill_postings=(
+                LateFillPosting("sha256:" + "6" * 64, buy.order_id, prior.epoch_id, prior.epoch_id),
+            ),
+        )
+    for invalid in (
+        (),
+        (proof, proof),
+        (replace(proof, reserved=Decimal("0.0009")),),
+        (replace(proof, lot_balance=Decimal("99")),),
+        (replace(proof, lot_balance=Decimal("0.0009")),),
+        (replace(proof, asset="ETH"),),
+        (replace(proof, epoch_id="wrong"),),
+    ):
+        with pytest.raises(ValueError):
+            evaluate_reserved_transition(source, invalid, available_quote=Decimal(500))
+    with pytest.raises(ValueError):
+        evaluate_reserved_transition(
+            replace(
+                source,
+                old_orders=(
+                    replace(buy, terminal_proven=False, state=ManagedOrderState.OPEN),
+                    working,
+                ),
+            ),
+            (proof,),
+            available_quote=Decimal(500),
+        )
+
+
 def test_transition_progresses_through_guarded_bootstrap_without_old_new_overlap() -> None:
     evaluation = evaluate_epoch_transition(facts())
 
@@ -268,12 +554,12 @@ def test_transition_progresses_through_guarded_bootstrap_without_old_new_overlap
         and posting.posting_epoch_id == evaluation.active_epoch_id
         for posting in evaluation.late_fill_postings
     )
-    assert {
-        step.phase: step.status for step in evaluation.progress
-    }[TransitionPhase.OLD_EXPOSURE_BLOCKED] is TransitionStepStatus.COMPLETED
-    assert {
-        step.phase: step.status for step in evaluation.progress
-    }[TransitionPhase.BOOTSTRAPPING] is TransitionStepStatus.CURRENT
+    assert {step.phase: step.status for step in evaluation.progress}[
+        TransitionPhase.OLD_EXPOSURE_BLOCKED
+    ] is TransitionStepStatus.COMPLETED
+    assert {step.phase: step.status for step in evaluation.progress}[
+        TransitionPhase.BOOTSTRAPPING
+    ] is TransitionStepStatus.CURRENT
     assert evaluation.crash_safe is False
 
 
@@ -392,9 +678,7 @@ def test_unknown_cancel_outcomes_hold_transition_in_reconciling_fail_closed() ->
 
 
 def test_managed_identity_reuse_is_refused_before_replacement_activation() -> None:
-    evaluation = evaluate_epoch_transition(
-        facts(replacement_order_ids=("sha256:" + "4" * 64,))
-    )
+    evaluation = evaluate_epoch_transition(facts(replacement_order_ids=("sha256:" + "4" * 64,)))
 
     assert evaluation.current_phase is TransitionPhase.ACTIVE
     assert evaluation.refusal_reason == "managed_identity_reuse_forbidden"
@@ -553,7 +837,9 @@ def test_transition_value_objects_reject_invalid_inputs(factory, message: str) -
         ),
     ],
 )
-def test_transition_facts_reject_invalid_sequences(changes: dict[str, object], message: str) -> None:
+def test_transition_facts_reject_invalid_sequences(
+    changes: dict[str, object], message: str
+) -> None:
     with pytest.raises(ValueError, match=message):
         facts(**changes)
 
@@ -583,8 +869,19 @@ def test_operator_preemption_rebuilds_fail_closed_and_marks_crash_safe() -> None
 @pytest.mark.parametrize(
     ("changes", "phase"),
     [
-        ({"request_submitted": False, "cancellation_submitted": False, "reconciliation_complete": False, "transition_requested_at": None}, TransitionPhase.CHANGE_CONFIRMED),
-        ({"cancellation_submitted": False, "reconciliation_complete": False}, TransitionPhase.OLD_EXPOSURE_BLOCKED),
+        (
+            {
+                "request_submitted": False,
+                "cancellation_submitted": False,
+                "reconciliation_complete": False,
+                "transition_requested_at": None,
+            },
+            TransitionPhase.CHANGE_CONFIRMED,
+        ),
+        (
+            {"cancellation_submitted": False, "reconciliation_complete": False},
+            TransitionPhase.OLD_EXPOSURE_BLOCKED,
+        ),
         (
             {
                 "old_orders": (
@@ -670,7 +967,9 @@ def test_direct_persistence_and_fake_runtime_harnesses_match(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("boundary", list(TransitionCrashBoundary))
-def test_transition_crash_injection_rebuilds_fail_closed(tmp_path, boundary: TransitionCrashBoundary) -> None:
+def test_transition_crash_injection_rebuilds_fail_closed(
+    tmp_path, boundary: TransitionCrashBoundary
+) -> None:
     journal = SQLiteTransitionJournal(tmp_path / "transition.db")
 
     with pytest.raises(RuntimeError, match=boundary.value):

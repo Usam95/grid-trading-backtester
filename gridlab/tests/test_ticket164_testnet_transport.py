@@ -12,6 +12,7 @@ from gridlab.canonical.events import DomainTime, EventSource
 from gridlab.canonical.order_decisions import ExactOrderIntent
 from gridlab.canonical.plan import VenueRuleEvidence
 from gridlab.canonical.values import ExactDecimal
+from gridlab.runtime.testnet_campaign_ingress import decode_campaign_private_frames
 from gridlab.runtime.testnet import (
     BinanceTestnetAdapter,
     BinanceTestnetCredential,
@@ -34,6 +35,7 @@ from gridlab.runtime.testnet_private_api import (
 )
 from gridlab.runtime.testnet_reconciliation import (
     UnknownSubmissionState,
+    collect_rest_campaign_overlap,
     collect_rest_overlap_evidence,
     execution_coverage,
     merge_testnet_executions,
@@ -54,6 +56,7 @@ from gridlab.runtime.testnet_transport import (
 )
 from gridlab.runtime.testnet_user_stream import (
     BinanceSpotTestnetUserDataStreamClient,
+    TestnetUserDataFrame as PrivateFrame,
     TestnetUserDataStreamConfig as UserDataStreamConfig,
     TestnetUserStreamInterrupted as UserStreamInterrupted,
     TestnetUserDataStreamSupervisor as UserDataStreamSupervisor,
@@ -1402,6 +1405,85 @@ def test_signed_user_stream_subscription_reconnects_only_after_rest_overlap() ->
         timestamp_ms=BASE_TIME_MS,
     )
     assert params["recvWindow"] == 5000
+
+
+@pytest.mark.parametrize("eth_cursor", [42, 41])
+def test_campaign_overlap_reads_each_symbol_then_one_account_snapshot(eth_cursor: int) -> None:
+    credential = BinanceTestnetCredential(
+        api_key="fixture-key", api_secret="fixture-secret", key_vault_version="campaign-fixture",
+    )
+    account_payload = {
+        "updateTime": BASE_TIME_MS,
+        "balances": [{"asset": "USDT", "free": "120", "locked": "24"}],
+    }
+    transport = RecordedTestnetTransport([
+        RecordedExchange("GET", "/api/v3/openOrders", response=response(200, [])),
+        RecordedExchange(
+            "GET", "/api/v3/myTrades",
+            response=response(200, [rest_trade(symbol="BTCUSDT", id=42)]),
+        ),
+        RecordedExchange("GET", "/api/v3/openOrders", response=response(200, [])),
+        RecordedExchange(
+            "GET", "/api/v3/myTrades",
+            response=response(200, [rest_trade(symbol="ETHUSDT", id=42)]),
+        ),
+        RecordedExchange("GET", "/api/v3/account", response=response(200, account_payload)),
+    ])
+    api = BinanceSpotTestnetRestApi(transport, credential, clock=lambda: at(), sleep=lambda _: None)
+
+    evidence = collect_rest_campaign_overlap(
+        api,
+        symbol_cursors={"ETHUSDT": eth_cursor, "BTCUSDT": 42},
+        account_scope_id=ACCOUNT_SCOPE,
+        generation_id=GENERATION,
+    )
+
+    assert [item.symbol for item in evidence.symbols] == ["BTCUSDT", "ETHUSDT"]
+    assert evidence.complete is (eth_cursor == 42)
+    identities = {
+        item.executions[0].execution_identity
+        for item in evidence.symbols
+    }
+    assert len(identities) == 2  # Each venue symbol may reuse the same numeric trade ID.
+    assert [path for _, path, _ in transport.calls] == [
+        "/api/v3/openOrders", "/api/v3/myTrades",
+        "/api/v3/openOrders", "/api/v3/myTrades", "/api/v3/account",
+    ]
+    assert parse_qs(transport.calls[1][2])["fromId"] == ["42"]
+    assert parse_qs(transport.calls[3][2])["fromId"] == [str(eth_cursor)]
+    assert evidence.account_state.balances[0].locked.decimal == 24
+
+
+def test_campaign_private_stream_routes_interleaved_symbols_without_merging_trade_ids() -> None:
+    events = [
+        execution_report(s="ETHUSDT", c="owned-eth", N="ETH"),
+        execution_report(s="BTCUSDT", c="owned-btc", N="BTC"),
+        {"e": "outboundAccountPosition", "E": BASE_TIME_MS, "u": BASE_TIME_MS,
+         "B": [{"a": "USDT", "f": "120", "l": "24"}]},
+        {"e": "balanceUpdate", "E": BASE_TIME_MS, "a": "USDT", "d": "1"},
+    ]
+    frames = (
+        PrivateFrame(
+            raw_payload=json.dumps({"event": event}),
+            message={"event": event},
+            event=event,
+            subscription_id=1,
+            received_at=at(),
+        )
+        for event in events
+    )
+    eth, btc, balances, delta = decode_campaign_private_frames(
+        frames, account_scope_id=ACCOUNT_SCOPE, generation_id=GENERATION,
+    )
+
+    assert eth.execution is not None and btc.execution is not None
+    assert eth.execution.symbol == "ETHUSDT" and btc.execution.symbol == "BTCUSDT"
+    assert eth.execution.account_scope_id == btc.execution.account_scope_id == ACCOUNT_SCOPE
+    assert eth.execution.trade_id == btc.execution.trade_id == 42
+    assert eth.execution.execution_identity != btc.execution.execution_identity
+    assert balances.account_state is not None
+    assert balances.account_state.observation_kind == "changed_balances"
+    assert delta.reconciliation_required == "authenticated_balance_delta_requires_full_snapshot"
 
 
 def test_rest_overlap_pages_trades_and_marks_bounded_incomplete_history() -> None:

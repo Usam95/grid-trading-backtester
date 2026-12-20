@@ -91,6 +91,10 @@ class EngineeringPaperExecutionPolicy:
             raise ValueError("unsupported Paper execution policy schema")
         if payload["evidence_authority"] != "NON_QUALIFYING":
             raise ValueError("Paper policy cannot gain qualifying authority")
+        max_orders = payload["max_open_orders"]
+        roles = payload["initial_roles"]
+        if not isinstance(max_orders, (int, str, float)) or not isinstance(roles, (list, tuple)):
+            raise ValueError("invalid Paper order limit or roles")
         result = cls(
             fee_rate=Decimal(str(payload["fee_rate"])),
             fee_asset=str(payload["fee_asset"]),
@@ -98,8 +102,8 @@ class EngineeringPaperExecutionPolicy:
             quote_asset=str(payload["quote_asset"]),
             participation_cap=Decimal(str(payload["participation_cap"])),
             queue_ahead=Decimal(str(payload["queue_ahead"])),
-            max_open_orders=int(payload["max_open_orders"]),
-            initial_roles=tuple(payload["initial_roles"]),
+            max_open_orders=int(max_orders),
+            initial_roles=tuple(roles),
         )
         if payload["identity"] != result.identity:
             raise ValueError("Paper execution policy identity differs from payload")

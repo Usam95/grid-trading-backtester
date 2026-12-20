@@ -1599,6 +1599,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/testnet-reports/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Latest Testnet Report */
+        get: operations["latest_testnet_report_api_studio_testnet_reports_latest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/testnet-reports/portable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Portable Testnet Report */
+        get: operations["portable_testnet_report_api_studio_testnet_reports_portable_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -9865,6 +9899,55 @@ export interface components {
             /** Replay Fingerprint */
             replay_fingerprint: string;
         };
+        /**
+         * TestnetReportLatestResponse
+         * @description Strict transport shape; nested exact native values remain decimal strings.
+         */
+        TestnetReportLatestResponse: {
+            /** Checkpoint */
+            checkpoint: {
+                [key: string]: unknown;
+            } | null;
+            /** Last Good Age Microseconds */
+            last_good_age_microseconds: number | null;
+            /** Missing Sequence Range */
+            missing_sequence_range: [
+                number,
+                number
+            ] | null;
+            /**
+             * Producer Health
+             * @constant
+             */
+            producer_health: "UNKNOWN";
+            /** Publication Lag Microseconds */
+            publication_lag_microseconds: number | null;
+            /** Reason */
+            reason: string | null;
+            /** Sequence */
+            sequence: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "CURRENT" | "MORE_AVAILABLE" | "BLOCKED" | "UNCONFIGURED";
+        };
+        /** TestnetReportPortableResponse */
+        TestnetReportPortableResponse: {
+            /** Checkpoint */
+            checkpoint: {
+                [key: string]: unknown;
+            };
+            /** Checkpoint Id */
+            checkpoint_id: string;
+            /**
+             * Schema Version
+             * @constant
+             */
+            schema_version: "testnet-portable-checkpoint/v1";
+            /** Sequence */
+            sequence: number;
+        };
         /** Ticket16CandidateEvidenceIdentity */
         Ticket16CandidateEvidenceIdentity: {
             /** Cache Key */
@@ -13681,6 +13764,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SafetyPosturePresentation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    latest_testnet_report_api_studio_testnet_reports_latest_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestnetReportLatestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    portable_testnet_report_api_studio_testnet_reports_portable_get: {
+        parameters: {
+            query: {
+                checkpoint_id: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestnetReportPortableResponse"];
                 };
             };
             /** @description Validation Error */

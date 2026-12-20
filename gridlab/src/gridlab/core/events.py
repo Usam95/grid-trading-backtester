@@ -4,6 +4,7 @@ These are informational records (not commands). The engine appends them to a
 log that the results layer can inspect. Strategies normally do not consume
 events; they react to candles + account state.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass

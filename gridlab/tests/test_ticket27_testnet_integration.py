@@ -5,28 +5,23 @@ from datetime import timedelta
 from urllib.parse import parse_qs
 
 import _ticket22_fixtures as f
+import test_ticket164_testnet_runtime as ticket164
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationState, PriorDecisionEvidence
 from gridlab.canonical.events import CanonicalEvent, DomainTime
 from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime import (
     BinanceTestnetAdapter,
-    BinanceTestnetCredential,
     CommandLifecycle,
     RecordedExchange,
     RecordedTestnetTransport,
     RuntimePhase,
-    RuntimeSeed,
     SQLiteModeIsolatedRuntime,
-    TestnetAccountMarker,
-    TestnetGenerationLedger,
     TestnetHttpResponse,
-    TestnetPlanAuthorization,
     TestnetTransportError,
     VenueOrderState,
     make_adaptation_ingress_item,
     managed_client_order_id,
-    preview_plan,
 )
 
 
@@ -53,19 +48,34 @@ def exact(value: str, kind: str = "quote_quantity") -> ExactDecimal:
     return ExactDecimal.parse(value, kind=kind)
 
 
-def _testnet_seed() -> RuntimeSeed:
-    seed = f.runtime_seed(
-        environment="testnet",
-        run_id=content_identity("ticket-27-runtime/v1", {"symbol": "BTCEUR"}),
-    )
-    return replace(seed, venue_rules=replace(seed.venue_rules, environment="testnet"))
-
-
 def runtime(tmp_path) -> SQLiteModeIsolatedRuntime:
+    original_datetime = ticket164.datetime
+
+    class _RecordedDateTime(original_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return BOUNDARY if tz is not None else BOUNDARY.replace(tzinfo=None)
+
+    ticket164.datetime = _RecordedDateTime
+    try:
+        recorded, *_ = ticket164._started_testnet_strategy_runtime(
+            tmp_path,
+            case="ticket27-authorized-initial-plan",
+            dispatch=False,
+            active_duration_seconds=300,
+        )
+    finally:
+        ticket164.datetime = original_datetime
+    return recorded
+
+
+def reopened_runtime(tmp_path, source: SQLiteModeIsolatedRuntime) -> SQLiteModeIsolatedRuntime:
     return SQLiteModeIsolatedRuntime(
-        tmp_path / "ticket27-testnet-runtime.db",
-        seed=_testnet_seed(),
-        ingress_policy=f.ingress_policy(),
+        tmp_path / "ticket164-fill-reaction-ticket27-authorized-initial-plan.db",
+        seed=source._seed,
+        ingress_policy=f.ingress_policy(max_freshness=timedelta(minutes=5)),
+        testnet_context=source.testnet_context,
+        testnet_readiness_started_at=DomainTime(BOUNDARY),
     )
 
 
@@ -75,18 +85,18 @@ def downtrend_adaptation_item(
     trend: str = "-0.0200",
     volatility: str = "0.0300",
 ) -> object:
-    active = f.active_fixture()
     decision_time = DomainTime(event_time)
+    policy, source_observation, _ = ticket164._short_testnet_adaptation_inputs(decision_time)
     observation = replace(
-        active.observation,
+        source_observation,
         event_time=decision_time,
-        window_start=DomainTime(event_time - timedelta(hours=24)),
+        window_start=DomainTime(event_time - policy.observation_window),
         window_end=decision_time,
         trend=ExactDecimal.parse(trend, kind="ratio"),
         volatility=ExactDecimal.parse(volatility, kind="ratio"),
         prior_decision=PriorDecisionEvidence(
-            state=active.epoch.decision.state,
-            decision_id=active.epoch.decision.decision_id,
+            state=AdaptationState.RANGE_NORMAL,
+            decision_id=content_identity("ticket27-prior-decision/v1", {"at": event_time.isoformat()}),
             decision_time=DomainTime(event_time - timedelta(hours=7)),
         ),
         confirmations=tuple(
@@ -95,7 +105,10 @@ def downtrend_adaptation_item(
                 state=AdaptationState.TREND_DOWN,
                 decision_time=DomainTime(event_time - timedelta(minutes=3 - index)),
             )
-            for index, confirmation in enumerate(active.observation.confirmations, start=1)
+            for index, confirmation in enumerate(
+                (source_observation.confirmations * policy.confirmation_count)[: policy.confirmation_count],
+                start=1,
+            )
         ),
     )
     event = CanonicalEvent.create(
@@ -122,63 +135,32 @@ def build_testnet_adapter(
     runtime: SQLiteModeIsolatedRuntime,
     command,
     transport: CountingRecordedTestnetTransport,
-    previewed_at: DomainTime,
-    confirmed_at: DomainTime,
-    dispatched_at: DomainTime,
 ) -> tuple[BinanceTestnetAdapter, str]:
-    rules = _testnet_seed().venue_rules
-    credential = BinanceTestnetCredential(
-        api_key="testnet-api-key",
-        api_secret="testnet-api-secret",
-        key_vault_version="ticket-27",
-    )
-    generation = TestnetGenerationLedger(credential).establish(
-        TestnetAccountMarker(
-            schema_version="testnet-account-marker/v1",
-            account_type="SPOT",
-            update_time_ms=1_700_000_000_000,
-            known_order_ids=(),
-            balances_digest="sha256:" + "a" * 64,
-        ),
-        at=previewed_at,
-    )
-    preview = preview_plan(
-        epoch_id=runtime.projection().active_epoch_id,
-        symbol="BTCEUR",
-        generation_id=generation.generation_id,
-        rules=rules,
-        rungs=(command.intent,),
-        previewed_at=previewed_at,
-        expires_at=DomainTime(dispatched_at.value + timedelta(minutes=10)),
-        aggressive_allowed=True,
-    )
-    authorization = TestnetPlanAuthorization.authorize(
-        preview,
-        operator_id="ticket-27-operator",
-        confirmed_at=confirmed_at,
-        expires_at=DomainTime(dispatched_at.value + timedelta(minutes=10)),
-    )
+    context = runtime.testnet_context
+    authorization = runtime.testnet_plan_authorization
+    preview = runtime.testnet_plan_preview
+    assert authorization is not None and preview is not None
+    seed = runtime._seed
+    rules = seed.venue_rules
+    credential = ticket164._credential()
+    generation = context.testnet_generation
+    symbol = f"{context.base_asset}{context.quote_asset}"
     adapter = BinanceTestnetAdapter(
         transport=transport,
         credential=credential,
-        symbol="BTCEUR",
+        symbol=symbol,
         rules=rules,
         generation=generation,
         authorization=authorization,
-        aggressive_allowed=True,
+        aggressive_allowed=False,
     )
     return adapter, managed_client_order_id(command.intent)
 
 
 def first_command(runtime: SQLiteModeIsolatedRuntime, item: object | None = None):
-    runtime.admit_transport_observation(
-        item or f.adaptation_item(),
-        committed_at=DomainTime(BOUNDARY + timedelta(seconds=2)),
-    )
-    entry = runtime.process_next(committed_at=DomainTime(BOUNDARY + timedelta(seconds=3)))
-    assert entry is not None
     command = runtime.command_states()[0]
     assert command.lifecycle is CommandLifecycle.DISPATCH_READY
+    assert runtime.testnet_plan_authorization is not None
     return command
 
 
@@ -207,31 +189,28 @@ def test_ticket27_guarded_epoch_transition_accepts_testnet_order(tmp_path) -> No
         runtime=isolated,
         command=command,
         transport=transport,
-        previewed_at=DomainTime(BOUNDARY + timedelta(seconds=4)),
-        confirmed_at=DomainTime(BOUNDARY + timedelta(seconds=5)),
-        dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)),
     )
 
-    acknowledgement = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)))
+    acknowledgement = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=1)))
 
     assert acknowledgement is not None
     assert transport.request_count == 1
     assert transport.calls == [("POST", "/api/v3/order", transport.calls[0][2])]
     params = parse_qs(transport.calls[0][2], keep_blank_values=True)
     assert params["newClientOrderId"] == [client_order_id]
-    assert params["type"] == ["LIMIT"]
-    assert params["timeInForce"] == ["GTC"]
+    assert params["type"] == ["LIMIT_MAKER"]
+    assert "timeInForce" not in params
 
     isolated.admit_transport_observation(
         acknowledgement,
-        committed_at=DomainTime(BOUNDARY + timedelta(seconds=7)),
+        committed_at=DomainTime(BOUNDARY + timedelta(seconds=2)),
     )
-    isolated.process_next(committed_at=DomainTime(BOUNDARY + timedelta(seconds=8)))
+    isolated.process_next(committed_at=DomainTime(BOUNDARY + timedelta(seconds=3)))
 
     command_state = isolated.command_states()[0]
     assert command_state.lifecycle is CommandLifecycle.CONFIRMED_ACCEPTED
     assert command_state.venue_order_state is VenueOrderState.OPEN
-    assert command_state.venue_order_id == client_order_id
+    assert command_state.venue_order_id == "11"
 
 
 def test_ticket27_would_take_rejection_confirms_rejected_order(tmp_path) -> None:
@@ -255,24 +234,21 @@ def test_ticket27_would_take_rejection_confirms_rejected_order(tmp_path) -> None
         runtime=isolated,
         command=command,
         transport=transport,
-        previewed_at=DomainTime(BOUNDARY + timedelta(seconds=4)),
-        confirmed_at=DomainTime(BOUNDARY + timedelta(seconds=5)),
-        dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)),
     )
 
-    acknowledgement = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)))
+    acknowledgement = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=1)))
 
     assert acknowledgement is not None
     assert transport.request_count == 1
     params = parse_qs(transport.calls[0][2], keep_blank_values=True)
     assert params["newClientOrderId"] == [client_order_id]
-    assert params["type"] == ["LIMIT"]
+    assert params["type"] == ["LIMIT_MAKER"]
 
     isolated.admit_transport_observation(
         acknowledgement,
-        committed_at=DomainTime(BOUNDARY + timedelta(seconds=7)),
+        committed_at=DomainTime(BOUNDARY + timedelta(seconds=2)),
     )
-    isolated.process_next(committed_at=DomainTime(BOUNDARY + timedelta(seconds=8)))
+    isolated.process_next(committed_at=DomainTime(BOUNDARY + timedelta(seconds=3)))
 
     command_state = isolated.command_states()[0]
     assert command_state.lifecycle is CommandLifecycle.CONFIRMED_REJECTED
@@ -301,24 +277,17 @@ def test_ticket27_ambiguous_rate_limited_restarts_frozen_ready(tmp_path) -> None
         runtime=isolated,
         command=command,
         transport=transport,
-        previewed_at=DomainTime(BOUNDARY + timedelta(seconds=4)),
-        confirmed_at=DomainTime(BOUNDARY + timedelta(seconds=5)),
-        dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)),
     )
 
-    acknowledgement = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)))
+    acknowledgement = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=1)))
     assert acknowledgement is None
     assert transport.request_count == 1
     params = parse_qs(transport.calls[0][2], keep_blank_values=True)
     assert params["newClientOrderId"] == [client_order_id]
     assert isolated.command_states()[0].lifecycle is CommandLifecycle.OUTCOME_UNKNOWN
 
-    recovered_runtime = SQLiteModeIsolatedRuntime(
-        tmp_path / "ticket27-testnet-runtime.db",
-        seed=_testnet_seed(),
-        ingress_policy=f.ingress_policy(),
-    )
-    recovered = recovered_runtime.recover(recovered_at=DomainTime(BOUNDARY + timedelta(seconds=7)))
+    recovered_runtime = reopened_runtime(tmp_path, isolated)
+    recovered = recovered_runtime.recover(recovered_at=DomainTime(BOUNDARY + timedelta(seconds=2)))
 
     assert recovered.runtime_phase is RuntimePhase.FROZEN_READY
     assert recovered.command_states[0].lifecycle is CommandLifecycle.OUTCOME_UNKNOWN
@@ -335,24 +304,20 @@ def test_ticket27_ambiguous_transport_error_restarts_frozen_ready(tmp_path) -> N
         runtime=isolated,
         command=command,
         transport=transport,
-        previewed_at=DomainTime(BOUNDARY + timedelta(seconds=4)),
-        confirmed_at=DomainTime(BOUNDARY + timedelta(seconds=5)),
-        dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)),
     )
 
-    acknowledgement = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)))
+    acknowledgement = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=1)))
     assert acknowledgement is None
     assert transport.request_count == 1
-    assert transport.calls == []
+    # The transport records the attempted request before surfacing its timeout;
+    # the runtime must preserve the outcome as unknown and avoid retrying it.
+    assert len(transport.calls) == 1
+    assert transport.calls[0][:2] == ("POST", "/api/v3/order")
     assert isolated.command_states()[0].lifecycle is CommandLifecycle.OUTCOME_UNKNOWN
     assert client_order_id.startswith("gl")
 
-    recovered_runtime = SQLiteModeIsolatedRuntime(
-        tmp_path / "ticket27-testnet-runtime.db",
-        seed=_testnet_seed(),
-        ingress_policy=f.ingress_policy(),
-    )
-    recovered = recovered_runtime.recover(recovered_at=DomainTime(BOUNDARY + timedelta(seconds=7)))
+    recovered_runtime = reopened_runtime(tmp_path, isolated)
+    recovered = recovered_runtime.recover(recovered_at=DomainTime(BOUNDARY + timedelta(seconds=2)))
 
     assert recovered.runtime_phase is RuntimePhase.FROZEN_READY
     assert recovered.command_states[0].lifecycle is CommandLifecycle.OUTCOME_UNKNOWN
@@ -390,13 +355,10 @@ def test_ticket27_idempotent_re_dispatch_reuses_client_order_id(tmp_path) -> Non
         runtime=isolated,
         command=command,
         transport=transport,
-        previewed_at=DomainTime(BOUNDARY + timedelta(seconds=4)),
-        confirmed_at=DomainTime(BOUNDARY + timedelta(seconds=5)),
-        dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)),
     )
 
-    first = adapter.dispatch(command.intent, attempt_number=1, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)))
-    second = adapter.dispatch(command.intent, attempt_number=2, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=7)))
+    first = adapter.dispatch(command.intent, attempt_number=1, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=1)))
+    second = adapter.dispatch(command.intent, attempt_number=2, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=2)))
 
     assert first.ingress_item is None
     assert second.ingress_item is None
@@ -415,13 +377,6 @@ def test_ticket27_downtrend_recovery_boundary_holds_reduce_only_without_second_s
     # Downtrend-recovery boundary family: after the accepted bootstrap in A, a
     # later downtrend observation is processed as a guarded, reduce-only
     # transition with no second venue submission.
-    first_item = f.adaptation_item()
-    isolated.admit_transport_observation(
-        first_item,
-        committed_at=DomainTime(BOUNDARY + timedelta(seconds=2)),
-    )
-    first_entry = isolated.process_next(committed_at=DomainTime(BOUNDARY + timedelta(seconds=3)))
-    assert first_entry is not None
     first_command = isolated.command_states()[0]
     assert first_command.lifecycle is CommandLifecycle.DISPATCH_READY
 
@@ -447,32 +402,29 @@ def test_ticket27_downtrend_recovery_boundary_holds_reduce_only_without_second_s
         runtime=isolated,
         command=first_command,
         transport=transport,
-        previewed_at=DomainTime(BOUNDARY + timedelta(seconds=4)),
-        confirmed_at=DomainTime(BOUNDARY + timedelta(seconds=5)),
-        dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)),
     )
-    first_ack = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=6)))
+    first_ack = isolated.dispatch_next(adapter, dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=1)))
     assert first_ack is not None
     assert transport.request_count == 1
     assert parse_qs(transport.calls[0][2], keep_blank_values=True)["newClientOrderId"] == [client_order_id]
 
     isolated.admit_transport_observation(
         first_ack,
-        committed_at=DomainTime(BOUNDARY + timedelta(seconds=7)),
+        committed_at=DomainTime(BOUNDARY + timedelta(seconds=2)),
     )
-    isolated.process_next(committed_at=DomainTime(BOUNDARY + timedelta(seconds=8)))
+    isolated.process_next(committed_at=DomainTime(BOUNDARY + timedelta(seconds=3)))
     assert isolated.command_states()[0].lifecycle is CommandLifecycle.CONFIRMED_ACCEPTED
 
-    downtrend_item = downtrend_adaptation_item(event_time=BOUNDARY + timedelta(hours=1))
+    downtrend_item = downtrend_adaptation_item(event_time=BOUNDARY + timedelta(minutes=1))
     isolated.admit_transport_observation(
         downtrend_item,
-        committed_at=DomainTime(BOUNDARY + timedelta(hours=1, seconds=2)),
+        committed_at=DomainTime(BOUNDARY + timedelta(minutes=1, seconds=2)),
     )
-    downtrend_entry = isolated.process_next(committed_at=DomainTime(BOUNDARY + timedelta(hours=1, seconds=3)))
+    downtrend_entry = isolated.process_next(committed_at=DomainTime(BOUNDARY + timedelta(minutes=1, seconds=3)))
 
     assert downtrend_entry is not None
     assert downtrend_entry.transition_payload["phase"] == "ACTIVE"
-    assert downtrend_entry.transition_payload["posture"] == "REDUCE_ONLY"
+    assert downtrend_entry.transition_payload["posture"] == "REDUCE_ONLY", downtrend_entry.transition_payload.get("evidence")
     assert downtrend_entry.transition_payload["evidence"]["adaptation_state"] == "TREND_DOWN"
     assert isolated.projection().safety_posture.value == "REDUCE_ONLY"
     assert len(isolated.command_states()) == 1

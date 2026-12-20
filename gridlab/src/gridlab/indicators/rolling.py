@@ -6,9 +6,7 @@ from collections import deque
 from collections.abc import Iterable, Iterator
 
 
-def rolling_min_max(
-    values: Iterable[float], lookback: int
-) -> Iterator[tuple[float, float]]:
+def rolling_min_max(values: Iterable[float], lookback: int) -> Iterator[tuple[float, float]]:
     """Yield causal rolling minima/maxima with expanding warmup windows.
 
     Equal values stay in arrival order so expiry preserves the earliest still-

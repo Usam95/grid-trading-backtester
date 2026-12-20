@@ -205,13 +205,14 @@ def _ticket16_reasons(
     if artifact.get("development_interval_policy") != (
         "ticket16-production-strict-snapshot/v1"
     ):
-        reasons.append("Ticket 16 strict development interval policy is stale or unsupported")
+        reasons.append(
+            "Ticket 16 strict development interval policy is stale or unsupported"
+        )
     if isinstance(data_window, Mapping):
         ticket16_symbol = data_window.get("symbol")
         if (
             not isinstance(ticket16_symbol, str)
-            or ticket16_symbol.upper()
-            != str(development.get("symbol") or "").upper()
+            or ticket16_symbol.upper() != str(development.get("symbol") or "").upper()
             or data_window.get("interval") != "1m"
         ):
             reasons.append(
@@ -282,7 +283,9 @@ def _ticket17_rolling_attribution_reasons(
         or scope.get("holdout_exposed") is not False
         or scope.get("final_promotion_status") != "NOT_EVALUATED"
     ):
-        reasons.append(f"{prefix} development-only scope declaration is missing or incompatible")
+        reasons.append(
+            f"{prefix} development-only scope declaration is missing or incompatible"
+        )
 
     executions = attribution.get("source_executions")
     if not isinstance(executions, list):
@@ -327,8 +330,14 @@ def _ticket17_rolling_attribution_reasons(
     )
     for item in proposed:
         source_id = item.get("source_execution_id")
-        if not isinstance(source_id, str) or not source_id or source_id in seen_source_ids:
-            reasons.append(f"{prefix} has a missing or duplicate source execution identity")
+        if (
+            not isinstance(source_id, str)
+            or not source_id
+            or source_id in seen_source_ids
+        ):
+            reasons.append(
+                f"{prefix} has a missing or duplicate source execution identity"
+            )
         else:
             seen_source_ids.add(source_id)
         for field in (
@@ -347,7 +356,9 @@ def _ticket17_rolling_attribution_reasons(
             or reset.get("state_empty_before_training") is not True
             or reset.get("cross_fold_state_carried") is not False
         ):
-            reasons.append(f"{prefix} fold {item.get('fold')} lacks independent reset proof")
+            reasons.append(
+                f"{prefix} fold {item.get('fold')} lacks independent reset proof"
+            )
         test = item.get("test")
         start = _utc_datetime(test.get("start")) if isinstance(test, Mapping) else None
         end = (
@@ -356,7 +367,9 @@ def _ticket17_rolling_attribution_reasons(
             else None
         )
         if start is None or end is None or end <= start:
-            reasons.append(f"{prefix} fold {item.get('fold')} has invalid test boundaries")
+            reasons.append(
+                f"{prefix} fold {item.get('fold')} has invalid test boundaries"
+            )
             continue
         if (
             development_start is None
@@ -407,7 +420,9 @@ def _ticket17_reasons(
     if artifact.get("qualification_track") != qualification_track:
         reasons.append("Ticket 17 qualification track is missing or mismatched")
     if artifact.get("qualification_policy_id") != QUALIFICATION_POLICY_ID:
-        reasons.append("Ticket 17 qualification policy identity is missing or mismatched")
+        reasons.append(
+            "Ticket 17 qualification policy identity is missing or mismatched"
+        )
 
     concentration = artifact.get("concentration")
     if (
@@ -431,10 +446,14 @@ def _ticket17_reasons(
             )
         )
     if not isinstance(contract, Mapping) or not isinstance(analysis, Mapping):
-        reasons.append("Ticket 17 versioned per-symbol analysis-input contract is missing")
+        reasons.append(
+            "Ticket 17 versioned per-symbol analysis-input contract is missing"
+        )
     else:
         if analysis.get("schema") != TICKET17_ANALYSIS_INPUT_CONTRACT_SCHEMA:
-            reasons.append("Ticket 17 analysis-input contract version is stale or unsupported")
+            reasons.append(
+                "Ticket 17 analysis-input contract version is stale or unsupported"
+            )
         contract_symbol = contract.get("symbol")
         analysis_symbol = analysis.get("symbol")
         if (
@@ -443,22 +462,31 @@ def _ticket17_reasons(
             or not isinstance(analysis_symbol, str)
             or analysis_symbol.upper() != expected_symbol
         ):
-            reasons.append("Ticket 17 data-window contract does not match the proposed symbol")
+            reasons.append(
+                "Ticket 17 data-window contract does not match the proposed symbol"
+            )
         raw_contracts = artifact.get("data_window_contracts")
         raw_symbol_contract = (
             raw_contracts.get(expected_symbol)
             if isinstance(raw_contracts, Mapping)
             else None
         )
-        if not isinstance(raw_symbol_contract, Mapping) or dict(raw_symbol_contract) != dict(contract):
-            reasons.append("Ticket 17 selected-symbol contract does not match the sealed artifact")
+        if not isinstance(raw_symbol_contract, Mapping) or dict(
+            raw_symbol_contract
+        ) != dict(contract):
+            reasons.append(
+                "Ticket 17 selected-symbol contract does not match the sealed artifact"
+            )
         if contract.get("analysis_input_contract") != dict(analysis):
-            reasons.append("Ticket 17 analysis-input contract does not match its selected-symbol data window")
-        if (
-            binding.get("data_window_contract") is not None
-            and binding.get("data_window_contract") != dict(contract)
-        ):
-            reasons.append("Ticket 17 backend binding does not preserve the selected-symbol contract")
+            reasons.append(
+                "Ticket 17 analysis-input contract does not match its selected-symbol data window"
+            )
+        if binding.get("data_window_contract") is not None and binding.get(
+            "data_window_contract"
+        ) != dict(contract):
+            reasons.append(
+                "Ticket 17 backend binding does not preserve the selected-symbol contract"
+            )
         t17_development = contract.get("development")
         if isinstance(t17_development, Mapping) and (
             binding.get("development_dataset_identity")
@@ -466,7 +494,9 @@ def _ticket17_reasons(
             or binding.get("development_range_identity")
             != t17_development.get("range_identity")
         ):
-            reasons.append("Ticket 17 backend binding does not match its own development-series identity")
+            reasons.append(
+                "Ticket 17 backend binding does not match its own development-series identity"
+            )
 
         for field in (
             "source_dataset_id",
@@ -485,11 +515,18 @@ def _ticket17_reasons(
             or not partitions
             or any(not isinstance(item, str) or not item for item in partitions)
         ):
-            reasons.append("Ticket 17 analysis-input contract has no verified source partitions")
-        if analysis.get("source_interval") != "1m" or analysis.get("target_interval") != "1d":
+            reasons.append(
+                "Ticket 17 analysis-input contract has no verified source partitions"
+            )
+        if (
+            analysis.get("source_interval") != "1m"
+            or analysis.get("target_interval") != "1d"
+        ):
             reasons.append("Ticket 17 analysis-input interval derivation is invalid")
         if contract.get("derivation_policy") != TICKET17_DEVELOPMENT_DERIVATION_POLICY:
-            reasons.append("Ticket 17 development derivation policy is stale or unsupported")
+            reasons.append(
+                "Ticket 17 development derivation policy is stale or unsupported"
+            )
         if contract.get("interval") != "1d":
             reasons.append("Ticket 17 development interval is not daily")
 
@@ -499,7 +536,9 @@ def _ticket17_reasons(
             or binding.get("calendar_identity") != selected_calendar
             or analysis.get("calendar_identity") != selected_calendar
         ):
-            reasons.append("Ticket 17 calendar identity does not match the backend candidate calendar")
+            reasons.append(
+                "Ticket 17 calendar identity does not match the backend candidate calendar"
+            )
 
         source_id = development.get("source_dataset_id")
         if (
@@ -507,7 +546,9 @@ def _ticket17_reasons(
             or analysis.get("source_dataset_id") != source_id
             or contract.get("source_origin_identity") != source_id
         ):
-            reasons.append("Ticket 17 analysis source dataset does not match the selected archive dataset")
+            reasons.append(
+                "Ticket 17 analysis source dataset does not match the selected archive dataset"
+            )
 
         manifest_identity = analysis.get("source_manifest_identity")
         if isinstance(partitions, list) and manifest_identity and source_id:
@@ -520,25 +561,48 @@ def _ticket17_reasons(
                     "partition_identities": partitions,
                 },
             )
-            if analysis.get("source_dataset_identity") != expected_analysis_source_identity:
-                reasons.append("Ticket 17 analysis source dataset identity does not match its manifest and partitions")
+            if (
+                analysis.get("source_dataset_identity")
+                != expected_analysis_source_identity
+            ):
+                reasons.append(
+                    "Ticket 17 analysis source dataset identity does not match its manifest and partitions"
+                )
 
         development_snapshot = contract.get("development_snapshot")
         t16 = ticket16.get("evidence") if isinstance(ticket16, Mapping) else None
-        t16_window = t16.get("data_window_contract") if isinstance(t16, Mapping) else None
-        t16_source = t16_window.get("source") if isinstance(t16_window, Mapping) else None
-        t16_development = t16_window.get("development") if isinstance(t16_window, Mapping) else None
+        t16_window = (
+            t16.get("data_window_contract") if isinstance(t16, Mapping) else None
+        )
+        t16_source = (
+            t16_window.get("source") if isinstance(t16_window, Mapping) else None
+        )
+        t16_development = (
+            t16_window.get("development") if isinstance(t16_window, Mapping) else None
+        )
         boundaries = development.get("request_boundaries")
         if not isinstance(development_snapshot, Mapping):
             reasons.append("Ticket 17 development snapshot identity is missing")
         elif isinstance(t16_source, Mapping) and isinstance(t16_development, Mapping):
             expected_ranges = (
                 (contract.get("source"), "start", t16_source.get("start")),
-                (contract.get("source"), "end_exclusive", t16_source.get("end_exclusive")),
+                (
+                    contract.get("source"),
+                    "end_exclusive",
+                    t16_source.get("end_exclusive"),
+                ),
                 (contract.get("development"), "start", t16_development.get("start")),
-                (contract.get("development"), "end_exclusive", t16_development.get("end_exclusive")),
+                (
+                    contract.get("development"),
+                    "end_exclusive",
+                    t16_development.get("end_exclusive"),
+                ),
                 (development_snapshot, "start", t16_source.get("start")),
-                (development_snapshot, "end_exclusive", t16_development.get("end_exclusive")),
+                (
+                    development_snapshot,
+                    "end_exclusive",
+                    t16_development.get("end_exclusive"),
+                ),
             )
             for section, key, expected_value in expected_ranges:
                 actual = section.get(key) if isinstance(section, Mapping) else None
@@ -547,7 +611,9 @@ def _ticket17_reasons(
                     or _utc_datetime(expected_value) is None
                     or _utc_datetime(actual) != _utc_datetime(expected_value)
                 ):
-                    reasons.append(f"Ticket 17 {key} does not match Ticket 16 development boundaries")
+                    reasons.append(
+                        f"Ticket 17 {key} does not match Ticket 16 development boundaries"
+                    )
             if not isinstance(boundaries, Mapping) or any(
                 _utc_datetime(boundaries.get(key)) != _utc_datetime(expected)
                 for key, expected in (
@@ -557,19 +623,41 @@ def _ticket17_reasons(
                     ("source_end_exclusive", t16_source.get("end_exclusive")),
                 )
             ):
-                reasons.append("Ticket 17 request boundaries do not match Ticket 16 source geometry")
+                reasons.append(
+                    "Ticket 17 request boundaries do not match Ticket 16 source geometry"
+                )
 
         if isinstance(development_snapshot, Mapping):
             series_pairs = (
-                (contract.get("source_dataset_identity"), analysis.get("resampled_series_dataset_identity")),
-                (contract.get("source_range_identity"), analysis.get("resampled_series_range_identity")),
-                (contract.get("source_sequence_identity"), analysis.get("resampled_series_sequence_identity")),
-                (development_snapshot.get("dataset_identity"), analysis.get("resampled_series_dataset_identity")),
-                (development_snapshot.get("range_identity"), analysis.get("resampled_series_range_identity")),
-                (development_snapshot.get("sequence_identity"), analysis.get("resampled_series_sequence_identity")),
+                (
+                    contract.get("source_dataset_identity"),
+                    analysis.get("resampled_series_dataset_identity"),
+                ),
+                (
+                    contract.get("source_range_identity"),
+                    analysis.get("resampled_series_range_identity"),
+                ),
+                (
+                    contract.get("source_sequence_identity"),
+                    analysis.get("resampled_series_sequence_identity"),
+                ),
+                (
+                    development_snapshot.get("dataset_identity"),
+                    analysis.get("resampled_series_dataset_identity"),
+                ),
+                (
+                    development_snapshot.get("range_identity"),
+                    analysis.get("resampled_series_range_identity"),
+                ),
+                (
+                    development_snapshot.get("sequence_identity"),
+                    analysis.get("resampled_series_sequence_identity"),
+                ),
             )
             if any(not left or left != right for left, right in series_pairs):
-                reasons.append("Ticket 17 resampled series identities do not match its development snapshot")
+                reasons.append(
+                    "Ticket 17 resampled series identities do not match its development snapshot"
+                )
             if isinstance(development_snapshot.get("start"), str) and isinstance(
                 development_snapshot.get("end_exclusive"), str
             ):
@@ -584,24 +672,38 @@ def _ticket17_reasons(
                         "end": snapshot_end,
                     },
                 )
-                if analysis.get("source_range_identity") != expected_analysis_range_identity:
-                    reasons.append("Ticket 17 analysis source range identity does not match its selected snapshot")
+                if (
+                    analysis.get("source_range_identity")
+                    != expected_analysis_range_identity
+                ):
+                    reasons.append(
+                        "Ticket 17 analysis source range identity does not match its selected snapshot"
+                    )
         resampling_contract = analysis.get("resampling_contract")
         if not isinstance(resampling_contract, Mapping):
             reasons.append("Ticket 17 resampling policy details are missing")
         else:
             if (
-                resampling_contract.get("source_interval") != analysis.get("source_interval")
-                or resampling_contract.get("target_interval") != analysis.get("target_interval")
+                resampling_contract.get("source_interval")
+                != analysis.get("source_interval")
+                or resampling_contract.get("target_interval")
+                != analysis.get("target_interval")
                 or resampling_contract.get("algorithm") != analysis.get("algorithm")
-                or resampling_contract.get("algorithm_version") != analysis.get("algorithm_version")
-                or resampling_contract.get("aggregation_boundary") != analysis.get("aggregation_boundary")
-                or resampling_contract.get("aggregation_timezone") != analysis.get("aggregation_timezone")
+                or resampling_contract.get("algorithm_version")
+                != analysis.get("algorithm_version")
+                or resampling_contract.get("aggregation_boundary")
+                != analysis.get("aggregation_boundary")
+                or resampling_contract.get("aggregation_timezone")
+                != analysis.get("aggregation_timezone")
                 or resampling_contract.get("calendar_identity") != selected_calendar
-                or content_identity("panel-resampling-contract/v1", dict(resampling_contract))
+                or content_identity(
+                    "panel-resampling-contract/v1", dict(resampling_contract)
+                )
                 != analysis.get("resampling_contract_identity")
             ):
-                reasons.append("Ticket 17 resampling policy identity does not match its declared inputs")
+                reasons.append(
+                    "Ticket 17 resampling policy identity does not match its declared inputs"
+                )
 
     expected_binding = {
         "project_id": job.project_id,
@@ -638,7 +740,9 @@ def _ticket17_reasons(
             if _utc_datetime(binding.get(key)) != _utc_datetime(
                 expected_request_boundaries.get(expected_key)
             ):
-                reasons.append(f"Ticket 17 backend binding {key} does not match the selected source range")
+                reasons.append(
+                    f"Ticket 17 backend binding {key} does not match the selected source range"
+                )
     identity = artifact.get("identity")
     if not isinstance(identity, Mapping):
         reasons.append("Ticket 17 artifact identity is missing")
@@ -649,8 +753,14 @@ def _ticket17_reasons(
             if isinstance(methodology_binding, Mapping)
             else None
         )
-        if not own_execution_identity or identity.get("execution_configuration_identity") != own_execution_identity:
-            reasons.append("Ticket 17 execution configuration identity does not match its methodology binding")
+        if (
+            not own_execution_identity
+            or identity.get("execution_configuration_identity")
+            != own_execution_identity
+        ):
+            reasons.append(
+                "Ticket 17 execution configuration identity does not match its methodology binding"
+            )
         ticket17_development_identity = (
             contract.get("development") if isinstance(contract, Mapping) else None
         )
@@ -670,24 +780,37 @@ def _ticket17_reasons(
             )
         if (
             not isinstance(methodology_binding, Mapping)
-            or methodology_binding.get("development_dataset_identity") != expected_ticket17_dataset
+            or methodology_binding.get("development_dataset_identity")
+            != expected_ticket17_dataset
             or not expected_ticket17_range
         ):
-            reasons.append("Ticket 17 methodology does not bind its own per-symbol development identity")
+            reasons.append(
+                "Ticket 17 methodology does not bind its own per-symbol development identity"
+            )
         methodology = artifact.get("methodology")
         if (
             not isinstance(methodology, Mapping)
             or methodology.get("candidate_configuration_identity")
             != trial.configuration_identity
         ):
-            reasons.append("Ticket 17 methodology candidate configuration does not match the Search trial")
-        search_binding = methodology.get("development_search") if isinstance(methodology, Mapping) else None
+            reasons.append(
+                "Ticket 17 methodology candidate configuration does not match the Search trial"
+            )
+        search_binding = (
+            methodology.get("development_search")
+            if isinstance(methodology, Mapping)
+            else None
+        )
         if (
             not isinstance(search_binding, Mapping)
-            or search_binding.get("search_family_identity") != job.preview.family_identity
-            or search_binding.get("candidate_configuration_identity") != trial.configuration_identity
+            or search_binding.get("search_family_identity")
+            != job.preview.family_identity
+            or search_binding.get("candidate_configuration_identity")
+            != trial.configuration_identity
         ):
-            reasons.append("Ticket 17 methodology Search binding does not match the Search trial")
+            reasons.append(
+                "Ticket 17 methodology Search binding does not match the Search trial"
+            )
     provenance = artifact.get("provenance")
     if (
         not isinstance(provenance, Mapping)

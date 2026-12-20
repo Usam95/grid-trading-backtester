@@ -20,6 +20,9 @@ from backend.research_timing import (
 )
 from backend.studio_runs import SqliteStudioRunStore
 from test_ticket64_research_job_lifecycle import _inputs, _job
+from test_ticket56_parameter_search import (
+    isolate_planner_tests_from_workstation_capacity as isolate_planner_tests_from_workstation_capacity,
+)
 from backend.research_search_parallel import (
     ParallelRunReport,
     PoolSnapshot,
@@ -750,7 +753,9 @@ def test_capture_mode_changes_diagnostics_without_changing_search_outputs(
                     "symbol": selection.symbol,
                     "metrics": {
                         "total_return": total_return,
+                        "median_quarterly_return": total_return,
                         "max_drawdown": -0.1,
+                        "drawdown_policy_identity": "gridlab-causal-mark-v1",
                     },
                 },
                 "epochs": [],

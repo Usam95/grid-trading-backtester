@@ -7,9 +7,10 @@ book fills, or mutate the allocation projection.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from decimal import Decimal
 from enum import StrEnum
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from gridlab.accounting.allocation import (
@@ -18,6 +19,7 @@ from gridlab.accounting.allocation import (
     FillRecord,
     ManagedOrderRecord,
     ManagedOrderState,
+    ReservationState,
 )
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.epoch_transition import (
@@ -94,7 +96,10 @@ class OrderDecisionInput:
         if self.schema_version == "order-decision-input/v1" and self.safety_evaluation is not None:
             raise ValueError("v1 order decision inputs cannot carry safety evaluation")
         if self.schema_version == "order-decision-input/v3":
-            if type(self.safety_evaluation) is not EngineeringPaperSafetyEvaluationV1:
+            if (
+                self.safety_evaluation is None
+                or type(self.safety_evaluation) is not EngineeringPaperSafetyEvaluationV1
+            ):
                 raise TypeError(
                     "v3 Paper order decisions require EngineeringPaperSafetyEvaluationV1"
                 )
@@ -137,6 +142,15 @@ class OrderDecisionInput:
     def fingerprint(self) -> str:
         if self.schema_version == "order-decision-input/v1":
             # Preserve the committed v1 payload after adding transition evidence.
+            # The original allocation did not have these two later ledger fields.
+            # Keep their full representation whenever either carries evidence.
+            allocation = self.allocation
+            extended = bool(allocation.replacement_suppressions or allocation.fill_event_contexts)
+            allocation_payload = {
+                field.name: getattr(allocation, field.name)
+                for field in fields(allocation)
+                if extended or field.name not in {"replacement_suppressions", "fill_event_contexts"}
+            }
             return content_identity(
                 "order-decision-input/v1",
                 {
@@ -144,7 +158,7 @@ class OrderDecisionInput:
                     "run_id": self.run_id,
                     "allocation_id": self.allocation_id,
                     "epoch": self.epoch,
-                    "allocation": self.allocation,
+                    "allocation": allocation_payload,
                     "cause": self.cause,
                     "fee_policy_id": self.fee_policy_id,
                     "initial_roles": self.initial_roles,
@@ -637,6 +651,148 @@ def _v2_safety_input_refusal(request: OrderDecisionInput) -> str | None:
 
 def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
     """Produce initial plan orders; bootstrap or unbacked SELLs fail closed."""
+    return _decide_initial_orders(request, frozenset())
+
+
+def _closed_carried_exit(
+    allocation: AllocationProjection, transition: EpochTransitionEvaluation, oid: str, origin: str
+) -> bool:
+    """A late SELL from a previous epoch must be settled, with its rebuy suppressed."""
+    order = _unique(allocation.managed_orders, lambda item: item.order_id == oid)
+    pair = _unique(allocation.pair_obligations, lambda item: item.paired_order_id == oid)
+    reserve = _unique(allocation.reservations, lambda item: item.order_id == oid)
+    if not (order and pair and reserve):
+        return False
+    cycle = _unique(
+        allocation.completed_cycles, lambda item: item.pair_obligation_id == pair.obligation_id
+    )
+    if not cycle:
+        return False
+    replacement = _unique(
+        allocation.managed_orders, lambda item: item.order_id == cycle.replacement_order_id
+    )
+    postings = [p for p in transition.late_fill_postings if p.order_id == oid]
+    late = {p.fill_id for p in postings}
+    fills = [f for f in allocation.fills if f.order_id == oid]
+    return (
+        order.side == "SELL"
+        and order.state is ManagedOrderState.FILLED
+        and order.grid_plan_epoch_id == pair.origin_epoch_id == cycle.origin_epoch_id == origin
+        and order.paired_obligation_id == pair.obligation_id
+        and order.lot_id == pair.lot_id == cycle.lot_id
+        and cycle.cycle_id == content_identity("completed-grid-cycle/v1", pair.obligation_id)
+        and reserve.grid_plan_epoch_id == origin
+        and reserve.native_asset == order.base_asset
+        and reserve.state is ReservationState.RECONCILED_TERMINAL
+        and reserve.quantity == 0
+        and replacement is not None
+        and replacement.order_id
+        == content_identity("fixed-principal-replacement/v1", pair.obligation_id)
+        and replacement.grid_plan_epoch_id == origin
+        and replacement.side == "BUY"
+        and replacement.state is ManagedOrderState.SUPPRESSED
+        and not replacement.cumulative_base_quantity
+        and 0 < len(late) == len(postings)
+        and all(p.original_epoch_id == p.posting_epoch_id == origin for p in postings)
+        and len({f.fill_id for f in fills}) == len(fills)
+        and late <= {f.fill_id for f in fills}
+        and any(f.fill_id in late and f.order_state is ManagedOrderState.FILLED for f in fills)
+        and all(
+            f.side == "SELL"
+            and f.origin_epoch_id == f.grid_plan_epoch_id == origin
+            and f.lot_id == pair.lot_id
+            and f.paired_obligation_id == pair.obligation_id
+            for f in fills
+        )
+        and 0
+        < sum(Fraction(f.base_quantity) for f in fills)
+        == order.requested_base_quantity
+        == order.cumulative_base_quantity
+        == pair.paired_base_quantity
+        == pair.cumulative_sold_base_quantity
+    )
+
+
+def decide_reconciled_successor(request: OrderDecisionInput) -> OrderDecision:
+    """Keep only reconciled, fully reserved paired exits from previous epochs."""
+    from fractions import Fraction
+    from gridlab.accounting.allocation import ReservationState
+
+    transition = request.transition_evaluation
+    if (
+        request.schema_version != "order-decision-input/v2"
+        or request.initial_roles != ("BUY",)
+        or transition is None
+        or type(transition) is not EpochTransitionEvaluation
+        or not request.epoch.predecessor_epoch_id
+        or not request.allocation.last_invariants.passed
+    ):
+        return _refuse(request, "successor_evidence_required")
+    preserved = set()
+    closed_carried = set()
+    lots = set()
+    total = Fraction(0)
+    for old in transition.old_orders:
+        if old.terminal_proven:
+            if old.epoch_id != transition.active_epoch_id:
+                if not (
+                    old.side == "SELL"
+                    and old.inventory_reducing
+                    and not old.exposure_increasing
+                    and not old.outcome_unknown
+                    and old.state.value == "FILLED"
+                    and _closed_carried_exit(
+                        request.allocation, transition, old.order_id, old.epoch_id
+                    )
+                ):
+                    return _refuse(request, "carried_sell_retirement_unproven")
+                closed_carried.add(old.order_id)
+            continue
+        matching = [o for o in request.allocation.managed_orders if o.order_id == old.order_id]
+        reservations = [
+            r
+            for r in request.allocation.reservations
+            if r.order_id == old.order_id and r.state is ReservationState.ACTIVE
+        ]
+        pairs = [
+            p for p in request.allocation.pair_obligations if p.paired_order_id == old.order_id
+        ]
+        if not (len(matching) == len(reservations) == len(pairs) == 1):
+            return _refuse(request, "successor_sell_ownership_unproven")
+        order, reserve, pair = matching[0], reservations[0], pairs[0]
+        if not (
+            old.side == order.side == "SELL"
+            and old.inventory_reducing
+            and not old.exposure_increasing
+            and not old.outcome_unknown
+            and old.state.value == "OPEN"
+            and order.state in (ManagedOrderState.ACTIVE, ManagedOrderState.PARTIALLY_FILLED)
+            and old.epoch_id
+            == order.grid_plan_epoch_id
+            == reserve.grid_plan_epoch_id
+            == pair.origin_epoch_id
+            and order.lot_id == pair.lot_id
+            and pair.lot_id not in lots
+            and reserve.native_asset == order.base_asset == request.epoch.configuration.base_asset
+            and Fraction(reserve.quantity) > 0
+            and Fraction(reserve.quantity)
+            == Fraction(order.requested_base_quantity) - Fraction(order.cumulative_base_quantity)
+            == Fraction(pair.paired_base_quantity) - Fraction(pair.cumulative_sold_base_quantity)
+        ):
+            return _refuse(request, "successor_sell_reservation_mismatch")
+        total += Fraction(reserve.quantity)
+        lots.add(pair.lot_id)
+        preserved.add(old.order_id)
+    if total != Fraction(transition.inventory_basis.quantity.decimal):
+        return _refuse(request, "successor_inventory_mismatch")
+    return _decide_initial_orders(request, frozenset(preserved), frozenset(closed_carried))
+
+
+def _decide_initial_orders(
+    request: OrderDecisionInput,
+    preserved: frozenset[str],
+    closed_carried: frozenset[str] = frozenset(),
+) -> OrderDecision:
     if request.cause.kind is not DecisionKind.INITIAL:
         return _refuse(request, "initial_decision_requires_initial_cause")
     epoch = request.epoch
@@ -654,7 +810,10 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
     effective_orders = tuple(
         order for order in request.allocation.managed_orders if order.state in effective_states
     )
-    if any(order.grid_plan_epoch_id != epoch.epoch_id for order in effective_orders):
+    if any(
+        order.grid_plan_epoch_id != epoch.epoch_id and order.order_id not in preserved
+        for order in effective_orders
+    ):
         return _refuse(request, "prior_epoch_managed_orders_unreconciled")
     previous_epoch_orders = tuple(
         order
@@ -688,19 +847,20 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
             order
             for order in previous_epoch_orders
             if order.grid_plan_epoch_id == transition.active_epoch_id
+            or order.order_id in closed_carried
         )
-        evaluated_ids = {order.order_id for order in transition.old_orders}
+        retired = tuple(order for order in transition.old_orders if order.order_id not in preserved)
+        evaluated_ids = {order.order_id for order in retired}
         transition_order_ids = {order.order_id for order in transition_orders}
         if not evaluated_ids.issubset(transition_order_ids) or any(
-            not old_order.terminal_proven or old_order.outcome_unknown
-            for old_order in transition.old_orders
+            not old_order.terminal_proven or old_order.outcome_unknown for old_order in retired
         ):
             return _refuse(request, "prior_epoch_orders_not_fully_reconciled")
         allocation_orders_by_id = {order.order_id: order for order in transition_orders}
         if any(
             allocation_orders_by_id[old_order.order_id].state.value not in {"CANCELLED", "FILLED"}
             or allocation_orders_by_id[old_order.order_id].state.value != old_order.state.value
-            for old_order in transition.old_orders
+            for old_order in retired
         ):
             return _refuse(request, "prior_epoch_order_state_mismatch")
         if any(
@@ -871,6 +1031,123 @@ def _unique(items: tuple[Item, ...], predicate: Callable[[Item], bool]) -> Item 
     return matches[0] if len(matches) == 1 else None
 
 
+def is_terminal_partial_buy(allocation: AllocationProjection, fill: FillRecord) -> bool:
+    """Select one stable trade anchor only after the remaining BUY is reconciled."""
+    if fill.side != "BUY" or fill.order_state is not ManagedOrderState.PARTIALLY_FILLED:
+        return False
+    order = _unique(allocation.managed_orders, lambda item: item.order_id == fill.order_id)
+    reserve = _unique(allocation.reservations, lambda item: item.order_id == fill.order_id)
+    pair = _unique(allocation.pair_obligations, lambda item: item.origin_order_id == fill.order_id)
+    lot = _unique(allocation.lots, lambda item: item.lot_id == fill.lot_id)
+    if (
+        order is None
+        or order.state is not ManagedOrderState.CANCELLED
+        or order.side != "BUY"
+        or not 0 < order.cumulative_base_quantity < order.requested_base_quantity
+        or order.venue_quantity_step <= 0
+        or reserve is None
+        or reserve.state is not ReservationState.RECONCILED_TERMINAL
+        or reserve.quantity != 0
+        or reserve.native_asset != order.quote_asset
+        or reserve.grid_plan_epoch_id != order.grid_plan_epoch_id
+        or pair is None
+        or pair.origin_epoch_id != order.grid_plan_epoch_id
+        or pair.base_asset != order.base_asset
+        or pair.quote_asset != order.quote_asset
+        or pair.origin_rung_id != order.rung_id
+        or pair.paired_rung_id != order.paired_rung_id
+        or pair.fixed_quote_principal != order.fixed_quote_principal
+        or pair.obligation_id
+        != content_identity(
+            "cumulative-pair-obligation/v1",
+            {
+                "run_id": allocation.run_id,
+                "allocation_id": allocation.allocation_id,
+                "origin_epoch_id": order.grid_plan_epoch_id,
+                "origin_rung_id": order.rung_id,
+                "origin_order_id": order.order_id,
+            },
+        )
+        or pair.lot_id != order.lot_id
+        or pair.cumulative_sold_base_quantity != 0
+        or pair.proceeds_quote_quantity != 0
+        or pair.paired_base_quantity <= 0
+        or pair.paired_base_quantity < order.venue_minimum_quantity
+        or lot is None
+        or lot.native_asset != order.base_asset
+        or lot.origin_epoch_id != order.grid_plan_epoch_id
+        or lot.retained_quantity != 0
+        or any(r.order_id == pair.paired_order_id for r in allocation.reservations)
+    ):
+        return False
+    sell = _unique(allocation.managed_orders, lambda item: item.order_id == pair.paired_order_id)
+    if (
+        sell is None
+        or sell.state is not ManagedOrderState.ACTIVE
+        or sell.side != "SELL"
+        or sell.grid_plan_epoch_id != order.grid_plan_epoch_id
+        or sell.base_asset != order.base_asset
+        or sell.quote_asset != order.quote_asset
+        or sell.paired_price != order.paired_price
+        or sell.paired_obligation_id != pair.obligation_id
+        or sell.lot_id != order.lot_id
+        or sell.requested_base_quantity != pair.paired_base_quantity
+        or sell.cumulative_base_quantity != 0
+        or sell.order_id
+        != content_identity(
+            "cumulative-paired-order/v2",
+            {
+                "obligation_id": pair.obligation_id,
+                "remaining_quantity": format(pair.paired_base_quantity, "f"),
+            },
+        )
+    ):
+        return False
+    trades = [item for item in allocation.fills if item.order_id == order.order_id]
+    if not trades or min(trades, key=lambda item: item.fill_id) != fill:
+        return False
+    gross = net = quote = Fraction(0)
+    fees: dict[str, Fraction] = {}
+    seen: set[str] = set()
+    for trade in trades:
+        if (
+            trade.fill_id in seen
+            or trade.side != "BUY"
+            or trade.order_state is not ManagedOrderState.PARTIALLY_FILLED
+            or trade.grid_plan_epoch_id != order.grid_plan_epoch_id
+            or trade.origin_epoch_id != order.grid_plan_epoch_id
+            or trade.lot_id != order.lot_id
+            or trade.base_asset != order.base_asset
+            or trade.quote_asset != order.quote_asset
+            or trade.fee_quantity < 0
+            or trade.quote_quantity <= 0
+            or trade.net_base_quantity <= 0
+        ):
+            return False
+        seen.add(trade.fill_id)
+        fee = Fraction(trade.fee_quantity)
+        if fee:
+            fees[trade.fee_asset] = fees.get(trade.fee_asset, Fraction(0)) + fee
+        acquired = Fraction(trade.base_quantity) - (
+            fee if trade.fee_asset == order.base_asset else 0
+        )
+        if acquired != trade.net_base_quantity:
+            return False
+        gross += Fraction(trade.base_quantity)
+        net += acquired
+        quote += Fraction(trade.quote_quantity)
+    step = Fraction(order.venue_quantity_step)
+    return (
+        gross == order.cumulative_base_quantity
+        and quote == pair.acquisition_quote_quantity
+        and tuple(sorted(fees.items())) == pair.attributable_fees
+        and net == order.cumulative_net_base_quantity == pair.cumulative_net_base_quantity
+        and net == lot.inventory_quantity
+        and (net // step) * step == pair.paired_base_quantity
+        and net - Fraction(pair.paired_base_quantity) == pair.residual_base_quantity
+    )
+
+
 def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
     """Describe the canonical paired/replacement order already proven by allocation."""
     if (
@@ -935,8 +1212,19 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
     if not isinstance(fill, FillRecord):
         return _refuse(request, "fill_identity_missing_or_ambiguous")
     if fill.order_state is ManagedOrderState.PARTIALLY_FILLED:
-        return _refuse(request, "partial_grid_fills_are_not_supported")
-    if fill.order_state is not ManagedOrderState.FILLED:
+        if not (
+            request.schema_version == "order-decision-input/v2"
+            and request.epoch.venue_rules.environment == "testnet"
+            and cause.source_system == "binance-testnet-private"
+            and cause.event_id == fill.fill_id
+            and transition is not None
+            and transition.inventory_basis.authoritative
+            and transition.inventory_basis.reconciled_at is not None
+            and transition.permissions.inventory_reduction_allowed
+            and is_terminal_partial_buy(projection, fill)
+        ):
+            return _refuse(request, "partial_grid_fills_are_not_supported")
+    elif fill.order_state is not ManagedOrderState.FILLED:
         return _refuse(request, "fill_order_not_terminal_filled")
     order = _unique(projection.managed_orders, lambda item: item.order_id == fill.order_id)
     if not isinstance(order, ManagedOrderRecord):
@@ -1118,7 +1406,10 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
             or order.fixed_quote_principal != obligation.fixed_quote_principal
             or order.paired_obligation_id != obligation.obligation_id
             or not _venue_terms_valid(
-                request, order.paired_price, order.requested_base_quantity, side="SELL",
+                request,
+                order.paired_price,
+                order.requested_base_quantity,
+                side="SELL",
             )
         ):
             return _refuse(request, "sell_fill_order_terms_mismatch")

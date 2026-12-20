@@ -346,9 +346,7 @@ def split_records(
         ),
         "missing_bucket_starts": list(development_gaps),
         "dropped_partial_bucket_start": (
-            calendar_facts.get("dropped_partial_bucket_start")
-            if calendar_scope_verified
-            else None
+            calendar_facts.get("dropped_partial_bucket_start") if calendar_scope_verified else None
         ),
         "coverage_complete": development_calendar_complete,
         "sub_daily_gap_days": (

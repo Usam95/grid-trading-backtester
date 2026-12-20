@@ -60,7 +60,7 @@ def test_typed_studio_executes_and_retrieves_a_durable_backtest(tmp_path: Path) 
         assert response.status_code == 201, response.text
         run = response.json()
         assert run["status"] == "completed"
-        assert run["specification"] == {**SMALL_SPEC, "n_trials": 1}
+        assert run["specification"] == {**SMALL_SPEC, "quote_asset": "USDT", "n_trials": 1}
         assert run["result"]["symbol"] == "TESTUSDT"
         assert (
             run["result"]["metrics"]["total_return"]
@@ -85,7 +85,7 @@ def test_typed_studio_run_survives_store_reopen(tmp_path: Path) -> None:
         retrieved = second_client.get(f"/api/studio/backtests/{created['id']}")
 
         assert retrieved.status_code == 200
-        assert retrieved.json()["specification"] == {**SMALL_SPEC, "n_trials": 1}
+        assert retrieved.json()["specification"] == {**SMALL_SPEC, "quote_asset": "USDT", "n_trials": 1}
         assert retrieved.json()["result"] == created["result"]
 
 

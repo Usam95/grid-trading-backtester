@@ -5,6 +5,7 @@ order), so slippage is applied only to *aggressive* fills: market orders and
 stop orders that have triggered. Slippage is adverse: buyers pay up, sellers
 receive less.
 """
+
 from __future__ import annotations
 
 from gridlab.config.models import SlippageConfig

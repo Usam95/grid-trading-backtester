@@ -108,6 +108,7 @@ def _selection() -> ResearchDataSelection:
         dataset_id="dataset-btceur",
         dataset_identity="d" * 64,
         symbol="BTCEUR",
+        base_asset="BTC",
         quote_asset="EUR",
         interval="1m",
         role="strict_replay",
@@ -434,12 +435,15 @@ def test_candidate_calendar_requires_four_canonical_symbols_for_external_proposa
     external = copy.deepcopy(archive["datasets"][0])
     external["dataset_id"] = "dataset-dogeeur"
     external["symbol"] = "DOGEEUR"
+    external["base_asset"] = "DOGE"
+    external["symbol_metadata"]["base_asset"] = "DOGE"
     external["partitions"][0]["partition_id"] = "DOGEEUR-partition"
     archive["datasets"].append(external)
     selection = _selection().model_copy(
         update={
             "dataset_id": "dataset-dogeeur",
             "symbol": "DOGEEUR",
+            "base_asset": "DOGE",
             "requested_start": datetime(2025, 6, 1, tzinfo=UTC),
             "requested_end": datetime(2025, 7, 1, tzinfo=UTC),
         }
@@ -465,6 +469,8 @@ def test_candidate_calendar_prefers_a_valid_proposal_window_over_broader_unbound
     external = copy.deepcopy(archive["datasets"][0])
     external["dataset_id"] = "dataset-dogeeur"
     external["symbol"] = "DOGEEUR"
+    external["base_asset"] = "DOGE"
+    external["symbol_metadata"]["base_asset"] = "DOGE"
     external["analysis_ranges"] = [
         {"start": "2021-07-01T00:00:00+00:00", "end": "2026-07-01T00:00:00+00:00"}
     ]
@@ -481,6 +487,7 @@ def test_candidate_calendar_prefers_a_valid_proposal_window_over_broader_unbound
         update={
             "dataset_id": "dataset-dogeeur",
             "symbol": "DOGEEUR",
+            "base_asset": "DOGE",
             "requested_start": datetime(2025, 6, 1, tzinfo=UTC),
             "requested_end": datetime(2025, 7, 1, tzinfo=UTC),
         }
@@ -614,6 +621,8 @@ def test_search_bound_ticket17_request_reaches_real_fold_local_selection(
         )
     base = {
         "symbol": _selection().symbol,
+        "base_asset": _selection().base_asset,
+        "quote_asset": _selection().quote_asset,
         "initial_cash": 250.0,
         "grid": {
             "levels": 12,
@@ -1412,6 +1421,9 @@ def test_methodology_gate_rejects_frozen_or_exposed_ticket17_folds(
         fold["selection"]["classification"] = "frozen_configuration_historical_evaluation"
     else:
         fold["selection"]["selection_exposed"] = True
+    claim = artifact["methodology"]["qualification_claims"]["symbol_specific"]
+    claim["independent_fold_local"] = False
+    claim["eligible"] = False
     _rehash_panel_artifact(artifact)
 
     method_gate = next(
@@ -1930,6 +1942,8 @@ def test_prior_evidence_is_stale_when_current_candidate_binding_is_unavailable()
 def test_missing_job_is_not_submitted_and_unbound_candidate_is_unavailable() -> None:
     not_submitted = _compose(None).robustness
     assert not_submitted.status == "not_submitted"
+    assert not_submitted.qualification_track == "symbol_specific"
+    assert not_submitted.qualification_policy_id == QUALIFICATION_POLICY_ID
 
     unavailable = compose_candidate_evidence(
         result_id="result-0",

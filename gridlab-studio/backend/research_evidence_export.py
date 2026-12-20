@@ -124,26 +124,39 @@ def _validate_payload(payload: Mapping[str, Any]) -> None:
     ):
         raise EvidenceExportError("the evidence export identities disagree")
     if (
-        not all(isinstance(payload.get(field), str) and payload[field] for field in
-                ("project_id", "job_id", "result_id"))
+        not all(
+            isinstance(payload.get(field), str) and payload[field]
+            for field in ("project_id", "job_id", "result_id")
+        )
         or type(payload.get("trial_ordinal")) is not int
         or payload["trial_ordinal"] < 0
     ):
         raise EvidenceExportError("the evidence export run binding is invalid")
-    for field in ("search_parameters", "fixed_assumptions", "provenance", "overview",
-                  "section_availability", "sections", "scope_notes"):
+    for field in (
+        "search_parameters",
+        "fixed_assumptions",
+        "provenance",
+        "overview",
+        "section_availability",
+        "sections",
+        "scope_notes",
+    ):
         if not isinstance(payload.get(field), Mapping):
             raise EvidenceExportError(f"the evidence export {field} block is invalid")
     availability = payload["section_availability"]
     sections = payload["sections"]
     if set(availability) != set(EXPORT_SECTION_KEYS) or not sections:
-        raise EvidenceExportError("the evidence export section availability is incomplete")
+        raise EvidenceExportError(
+            "the evidence export section availability is incomplete"
+        )
     for key, record in sections.items():
         if key not in EXPORT_SECTION_KEYS or not isinstance(record, Mapping):
             raise EvidenceExportError("the evidence export section record is invalid")
         state = availability[key]
         if not isinstance(state, Mapping) or state.get("status") == "unavailable":
-            raise EvidenceExportError("an unavailable section was included in the export")
+            raise EvidenceExportError(
+                "an unavailable section was included in the export"
+            )
         if (
             not isinstance(record.get("artifact_id"), str)
             or not isinstance(record.get("artifact_digest"), str)
@@ -212,7 +225,9 @@ def verify_evidence_export(encoded: bytes) -> dict[str, Any]:
         or _contains_restricted_key(payload)
     ):
         raise EvidenceExportError("the evidence export sections are incompatible")
-    _validate_payload({key: value for key, value in payload.items() if key != "manifest"})
+    _validate_payload(
+        {key: value for key, value in payload.items() if key != "manifest"}
+    )
     if payload.get("manifest") != _export_manifest(
         {key: value for key, value in payload.items() if key != "manifest"}
     ):
@@ -243,9 +258,11 @@ def build_search_trial_evidence_export(
         expected_result_id=result_id,
     )
     if selected.result_id != result_id:
-        raise EvidenceExportError("the selected result does not match the requested identity")
+        raise EvidenceExportError(
+            "the selected result does not match the requested identity"
+        )
 
-    states = {state.key: state for state in selected.section_states}
+    states: dict[str, Any] = {state.key: state for state in selected.section_states}
     sections: dict[str, Any] = {}
     availability: dict[str, Any] = {}
     for key in EXPORT_SECTION_KEYS:

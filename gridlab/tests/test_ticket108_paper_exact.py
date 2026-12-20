@@ -24,6 +24,7 @@ from gridlab.runtime.paper import (
     PaperOrderRequest,
     PaperSimulationEngine,
 )
+from gridlab.runtime.paper_launch import _snapshot_fee_totals
 
 
 def _time(second: int = 0) -> DomainTime:
@@ -219,6 +220,7 @@ def test_engineering_paper_uses_explicit_fee_asset_and_exact_reconciled_liquidit
     assert fills[0].quantity == Decimal("0.1")
     assert fills[0].price == Decimal("100")
     assert fills[0].fee == expected_fee
+    assert _snapshot_fee_totals(engine.snapshot()) == {fee_asset: str(fills[0].fee)}
     assert engine.state.base_holdings == expected_base
     assert engine.state.quote_holdings == expected_quote
     assert tuple(balance.asset for balance in engine.state.balances) == balance_assets

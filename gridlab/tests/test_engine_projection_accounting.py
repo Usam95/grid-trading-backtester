@@ -30,7 +30,7 @@ from gridlab.strategy.policies.sizing import FixedBaseSizing
 from gridlab.strategy.policies.sizing import PercentEquitySizing
 from gridlab.strategy.policies.spacing import ArithmeticSpacing
 
-from conftest import ds, make_candles
+from engine_candles import ds, make_candles
 
 
 def _fixed_long_grid() -> GridStrategy:

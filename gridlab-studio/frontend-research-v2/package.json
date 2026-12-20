@@ -12,9 +12,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --pretty false",
-    "test": "vitest run",
+    "test": "vitest run --pool=threads --no-experimental.fsModuleCache",
     "pretest:browser": "vite build",
-    "test:browser": "playwright test && playwright test --config playwright.ticket60.config.ts",
+    "test:browser": "playwright test && playwright test --config playwright.ticket60.config.ts && playwright test --config playwright.ticket59.config.ts",
     "contracts:generate": "openapi-typescript openapi.json -o src/api/schema.d.ts",
     "verify": "pnpm run contracts:generate && pnpm run typecheck && pnpm run test && pnpm run build && pnpm run test:browser"
   },

@@ -10,9 +10,7 @@ import pytest
 import numpy as np
 
 from backend.studio_analysis import DatasetAnalysisService, _extrema_preserving_indices
-
-
-ARCHIVE = Path(__file__).resolve().parents[1] / ".studio" / "production-archive"
+from archive_test_support import PRODUCTION_ARCHIVE as ARCHIVE
 
 
 def test_dataset_browser_reports_analysis_and_strict_replay_ranges() -> None:
@@ -59,6 +57,7 @@ def test_ready_symbol_stays_ready_when_archive_status_is_globally_blocked(
     )
     source["status"] = "blocked"
     source["blocking_reasons"] = ["ETHEUR 2025-02 blocked: checksum drift"]
+    dataset["pending_partition_months"] = []
     source["datasets"] = [dataset]
     monkeypatch.setattr(
         "backend.studio_analysis.service.read_synchronized_production_archive",
@@ -86,6 +85,7 @@ def test_checksum_verified_partial_history_is_available_for_descriptive_analysis
     partition["quality"]["gaps"] = 1
     partition["gap_findings"] = ["1 official source minute is absent"]
     dataset["partitions"] = [partition]
+    dataset["pending_partition_months"] = []
     dataset["analysis_ranges"] = [dataset["verified_ranges"][0]]
     dataset["verified_ranges"] = []
     selected_range_start = datetime.fromisoformat(

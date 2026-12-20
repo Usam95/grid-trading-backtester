@@ -13,6 +13,7 @@ adaptive grids share one strategy implementation:
 This is the open/closed extension point: new behaviours are new policy classes,
 not edits to the engine or strategy.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,9 +26,10 @@ from gridlab.strategy.base import StrategyContext
 @dataclass(slots=True)
 class GridPlan:
     """Concrete rung targets and side prices produced by range + spacing policies."""
+
     lower: float
     upper: float
-    levels: list[float]   # ascending rung prices
+    levels: list[float]  # ascending rung prices
     activation_rung_index: int | None = None
     logical_levels: tuple[float, ...] = ()
     buy_prices: tuple[float, ...] = ()
@@ -74,8 +76,7 @@ class RangePolicy(Protocol):
 
 @runtime_checkable
 class SpacingPolicy(Protocol):
-    def levels(self, lower: float, upper: float, n: int, ctx: StrategyContext) -> list[float]:
-        ...
+    def levels(self, lower: float, upper: float, n: int, ctx: StrategyContext) -> list[float]: ...
 
 
 @runtime_checkable
@@ -94,13 +95,13 @@ class FilterPolicy(Protocol):
 
 @runtime_checkable
 class ExitPolicy(Protocol):
-    def stop_take_prices(self, plan: GridPlan, ctx: StrategyContext
-                         ) -> tuple[Optional[float], Optional[float]]:
+    def stop_take_prices(
+        self, plan: GridPlan, ctx: StrategyContext
+    ) -> tuple[Optional[float], Optional[float]]:
         """Return (stop_loss_price, take_profit_price) for the whole position."""
         ...
 
 
 @runtime_checkable
 class RecenterPolicy(Protocol):
-    def should_recenter(self, plan: GridPlan, ctx: StrategyContext) -> bool:
-        ...
+    def should_recenter(self, plan: GridPlan, ctx: StrategyContext) -> bool: ...

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
+from decimal import Decimal
 from enum import Enum
+from fractions import Fraction
 from typing import Any
 
 from gridlab.canonical._identity import content_identity
@@ -18,6 +21,7 @@ from gridlab.canonical.initial_epoch import (
     BootstrapEvidence,
     InitialEpochActivation,
     PlanAdmissionContext,
+    _ReservedAdmission,
     derive_initial_epoch,
 )
 from gridlab.canonical.operator_controls import InventoryBasis
@@ -174,9 +178,12 @@ class EpochTransitionFacts:
     operator_preempted: bool = False
     restart_boundaries: tuple[TransitionCrashBoundary, ...] = ()
     transition_requested_at: DomainTime | None = None
+    previous_epochs: tuple[GridPlanEpoch, ...] = ()
+    recenter_closes: tuple[tuple[DomainTime, Decimal], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "old_orders", tuple(self.old_orders))
+        object.__setattr__(self, "recenter_closes", tuple(self.recenter_closes))
         object.__setattr__(self, "late_fill_postings", tuple(self.late_fill_postings))
         object.__setattr__(self, "replacement_order_ids", tuple(sorted(self.replacement_order_ids)))
         object.__setattr__(self, "restart_boundaries", tuple(self.restart_boundaries))
@@ -203,10 +210,36 @@ class EpochTransitionFacts:
             raise ValueError("transition phases cannot advance before a request")
         if not self.cancellation_submitted and self.reconciliation_complete:
             raise ValueError("reconciliation cannot complete before cancellation is submitted")
-        if any(order.epoch_id != self.active_epoch.epoch_id for order in self.old_orders):
+        object.__setattr__(self, "previous_epochs", tuple(self.previous_epochs))
+        lineage: set[str] = set()
+        child = self.active_epoch
+        for parent in self.previous_epochs:
+            if (
+                child.predecessor_epoch_id != parent.epoch_id
+                or parent.epoch_id in lineage
+                or parent.epoch_id == self.active_epoch.epoch_id
+                or parent.configuration.configuration_id != child.configuration.configuration_id
+            ):
+                raise ValueError("unverified prior epoch lineage")
+            lineage.add(parent.epoch_id)
+            child = parent
+        carried = {
+            (order.order_id, order.epoch_id)
+            for order in self.old_orders
+            if order.epoch_id in lineage
+            and order.side == "SELL"
+            and order.inventory_reducing
+            and not order.exposure_increasing
+        }
+        if any(
+            order.epoch_id != self.active_epoch.epoch_id
+            and (order.order_id, order.epoch_id) not in carried
+            for order in self.old_orders
+        ):
             raise ValueError("transition facts may only describe effective active-epoch orders")
         if any(
             posting.original_epoch_id != self.active_epoch.epoch_id
+            and (posting.order_id, posting.original_epoch_id) not in carried
             for posting in self.late_fill_postings
         ):
             raise ValueError("late fills must preserve their originating epoch")
@@ -474,6 +507,65 @@ def _has_material_change(active_epoch: GridPlanEpoch, decision: AdaptationDecisi
     )
 
 
+def _confirmed_recenter(facts: EpochTransitionFacts, decision: AdaptationDecision) -> str | None:
+    """Only funded successors may move within a regime on two admitted minute closes."""
+    epoch = facts.active_epoch
+    observation = facts.observation
+    prior = observation.prior_decision
+    closes = facts.recenter_closes
+    if (
+        len(closes) != 2
+        or decision.state is not epoch.decision.state
+        or decision.state
+        not in {
+            AdaptationState.RANGE_NORMAL,
+            AdaptationState.RANGE_HIGH_VOLATILITY,
+            AdaptationState.TREND_UP,
+        }
+        or not decision.permits_exposure_increasing_buy
+        or prior is None
+        or prior.decision_id != epoch.decision.decision_id
+        or prior.state is not epoch.decision.state
+        or any(
+            not isinstance(row, tuple)
+            or len(row) != 2
+            or not isinstance(row[0], DomainTime)
+            or not isinstance(row[1], Decimal)
+            or not row[1].is_finite()
+            or row[1] <= 0
+            for row in closes
+        )
+    ):
+        return None
+    (first, left), (last, right) = closes
+    # Accept both the exclusive minute boundary and an inclusive final millisecond.
+    if (
+        first.value <= facts.active_epoch_started_at.value
+        or last.value - first.value != timedelta(minutes=1)
+        or (last.value.second, last.value.microsecond) not in {(0, 0), (59, 999000)}
+        or not timedelta(0) <= facts.decision_time.value - last.value <= timedelta(seconds=75)
+        or last != observation.event_time
+        or right != observation.reference_price.decimal
+        or tuple(c.decision_time for c in observation.confirmations[-2:]) != (first, last)
+        or (
+            facts.transition_requested_at is not None
+            and facts.transition_requested_at.value > facts.decision_time.value
+        )
+    ):
+        return None
+    reference = Fraction(epoch.plan.reference_price.decimal)
+    hysteresis = Fraction(epoch.configuration.adaptation_policy.hysteresis.decimal)
+    if hysteresis <= 0:
+        return None
+    if Fraction(min(left, right)) >= reference * (1 + hysteresis):
+        return "recenter_confirmed_up"
+    if decision.state is not AdaptationState.TREND_UP and Fraction(
+        max(left, right)
+    ) <= reference * (1 - hysteresis):
+        return "recenter_confirmed_down"
+    return None
+
+
 def _resolved_orders(orders: tuple[OldEpochOrder, ...]) -> bool:
     return all(order.terminal_proven or order.outcome_unknown for order in orders)
 
@@ -497,6 +589,140 @@ def _crash_safe(
     if not replacement_ready:
         return False
     return facts.inventory_basis.authoritative
+
+
+@dataclass(frozen=True, slots=True)
+class ReservedExit:
+    """One reconciled paired rung sell, still owned by its originating epoch."""
+
+    order_id: str
+    epoch_id: str
+    lot_id: str
+    reservation_id: str
+    asset: str
+    remaining: Decimal
+    reserved: Decimal
+    lot_balance: Decimal
+
+
+def evaluate_flat_transition(
+    facts: EpochTransitionFacts,
+    *,
+    available_quote: Decimal,
+) -> EpochTransitionEvaluation:
+    """Derive a bounded BUY-only successor after all prior orders are terminal."""
+    basis = facts.inventory_basis
+    if not (
+        facts.reconciliation_complete
+        and facts.cancellation_submitted
+        and basis.authoritative
+        and basis.reconciled_at == facts.decision_time
+        and basis.base_asset == facts.active_epoch.configuration.base_asset
+        and basis.quantity.decimal == 0
+        and facts.admission_context.still_effective_inventory_commitment.decimal == 0
+        and type(available_quote) is Decimal
+        and available_quote.is_finite()
+        and available_quote >= 0
+        and len({order.order_id for order in facts.old_orders}) == len(facts.old_orders)
+        and all(
+            order.terminal_proven
+            and not order.outcome_unknown
+            and order.state in (ManagedOrderState.FILLED, ManagedOrderState.CANCELLED)
+            for order in facts.old_orders
+        )
+    ):
+        raise ValueError("flat transition requires a reconciled zero balance and terminal orders")
+    return _funded_successor(facts, available_quote, frozenset())
+
+
+def evaluate_reserved_transition(
+    facts: EpochTransitionFacts,
+    exits: tuple[ReservedExit, ...],
+    *,
+    available_quote: Decimal,
+) -> EpochTransitionEvaluation:
+    """Allow only BUY bootstrap while keeping backed SELL orders working."""
+    basis = facts.inventory_basis
+    if not (
+        exits
+        and basis.authoritative
+        and basis.reconciled_at == facts.decision_time
+        and basis.base_asset == facts.active_epoch.configuration.base_asset
+        and type(available_quote) is Decimal
+        and available_quote.is_finite()
+        and available_quote >= 0
+        and facts.reconciliation_complete
+        and facts.cancellation_submitted
+    ):
+        raise ValueError("fresh reconciled exit evidence required")
+    for field in ("order_id", "lot_id", "reservation_id"):
+        keys = {getattr(exit_, field) for exit_ in exits}
+        if len(keys) != len(exits) or not all(keys):
+            raise ValueError("missing or duplicate exit ownership")
+    working = {order.order_id: order for order in facts.old_orders if not order.terminal_proven}
+    if (
+        len({order.order_id for order in facts.old_orders}) != len(facts.old_orders)
+        or working.keys() != {item.order_id for item in exits}
+        or any(
+            order.terminal_proven
+            and order.state not in (ManagedOrderState.CANCELLED, ManagedOrderState.FILLED)
+            for order in facts.old_orders
+        )
+    ):
+        raise ValueError("unresolved prior orders")
+    total = Fraction(0)
+    for item in exits:
+        order = working[item.order_id]
+        if (
+            order.side != "SELL"
+            or not order.inventory_reducing
+            or order.exposure_increasing
+            or order.state is not ManagedOrderState.OPEN
+            or order.outcome_unknown
+            or item.epoch_id != order.epoch_id
+            or item.asset != basis.base_asset
+            or not all(
+                type(q) is Decimal and q.is_finite()
+                for q in (item.remaining, item.reserved, item.lot_balance)
+            )
+            or not 0 < item.remaining == item.reserved == item.lot_balance
+        ):
+            raise ValueError("invalid or unbacked working exit")
+        total += Fraction(item.reserved)
+    context = facts.admission_context
+    if (
+        total != Fraction(basis.quantity.decimal)
+        or total > Fraction(context.still_effective_inventory_commitment.decimal)
+        or len(exits) > context.still_effective_order_count
+    ):
+        raise ValueError("prior inventory or order commitments omitted")
+    return _funded_successor(facts, available_quote, frozenset(working))
+
+
+def _funded_successor(
+    facts: EpochTransitionFacts,
+    available_quote: Decimal,
+    preserved: frozenset[str],
+) -> EpochTransitionEvaluation:
+    result = _evaluate_epoch_transition(
+        facts,
+        facts.safety,
+        initial_roles=("BUY",),
+        preserved=preserved,
+        bounded_successor=True,
+    )
+    if result.proposed_epoch is not None:
+        plan = result.proposed_epoch.plan
+        allocation = plan.allocation_assumptions
+        if (
+            not plan.obligations
+            or any(order.role != "BUY" for order in plan.obligations)
+            or Fraction(allocation.quote_allocation.decimal)
+            + Fraction(allocation.fee_reserve.decimal)
+            > Fraction(available_quote)
+        ):
+            raise ValueError("unfunded or invalid reserved successor")
+    return result
 
 
 def evaluate_epoch_transition(facts: EpochTransitionFacts) -> EpochTransitionEvaluation:
@@ -543,6 +769,8 @@ def _evaluate_epoch_transition(
     safety: SafetyEvaluation | _TransitionSafety,
     *,
     initial_roles: tuple[str, ...] = ("BUY", "SELL"),
+    preserved: frozenset[str] = frozenset(),
+    bounded_successor: bool = False,
 ) -> EpochTransitionEvaluation:
     decision = decide_adaptation(
         facts.active_epoch.configuration.adaptation_policy,
@@ -550,18 +778,18 @@ def _evaluate_epoch_transition(
         facts.decision_time,
     )
     policy = facts.active_epoch.configuration.adaptation_policy
+    material = _has_material_change(facts.active_epoch, decision)
+    recenter = _confirmed_recenter(facts, decision) if bounded_successor and not material else None
+    confirmed = (material or recenter is not None) and decision.state not in {
+        AdaptationState.TREND_DOWN,
+        AdaptationState.UNCERTAIN,
+    }
     change_gate = TransitionGate(
         name="confirmation",
-        outcome=(
-            TransitionGateOutcome.PASSED
-            if _has_material_change(facts.active_epoch, decision)
-            and decision.state not in {AdaptationState.TREND_DOWN, AdaptationState.UNCERTAIN}
-            else TransitionGateOutcome.FAILED
-        ),
+        outcome=TransitionGateOutcome.PASSED if confirmed else TransitionGateOutcome.FAILED,
         reason=(
-            "change_confirmed_from_admitted_evidence"
-            if _has_material_change(facts.active_epoch, decision)
-            and decision.state not in {AdaptationState.TREND_DOWN, AdaptationState.UNCERTAIN}
+            (recenter or "change_confirmed_from_admitted_evidence")
+            if confirmed
             else "uncertain_transition_frozen"
             if decision.state is AdaptationState.UNCERTAIN
             else "downtrend_recovery_only"
@@ -660,8 +888,9 @@ def _evaluate_epoch_transition(
     identity_overlap = set(facts.replacement_order_ids).intersection(
         order.order_id for order in facts.old_orders
     )
-    orders_resolved = _resolved_orders(facts.old_orders)
-    orders_terminal = _terminal_orders(facts.old_orders)
+    retiring = tuple(order for order in facts.old_orders if order.order_id not in preserved)
+    orders_resolved = _resolved_orders(retiring)
+    orders_terminal = _terminal_orders(retiring)
     late_fills_reconciled = all(
         posting.posting_epoch_id == posting.original_epoch_id
         for posting in facts.late_fill_postings
@@ -681,7 +910,17 @@ def _evaluate_epoch_transition(
             derivation_causation_id=facts.derivation_causation_id,
             venue_rules=facts.venue_rules,
             bootstrap_evidence=facts.bootstrap_evidence,
-            admission_context=facts.admission_context,
+            admission_context=(
+                _ReservedAdmission(
+                    facts.admission_context.schema_version,
+                    facts.admission_context.still_effective_quote_commitment,
+                    facts.admission_context.still_effective_inventory_commitment,
+                    facts.admission_context.still_effective_order_count,
+                    facts.active_epoch,
+                )
+                if bounded_successor
+                else facts.admission_context
+            ),
             initial_roles=initial_roles,
         )
         if replacement_activation.epoch is not None:

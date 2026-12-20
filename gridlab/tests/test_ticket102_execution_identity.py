@@ -9,8 +9,11 @@ from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.candidate_selection import select_candidates
 from gridlab.research.development_holdout import split_records
 from gridlab.research.panel_robustness import PANEL_SYMBOLS
+from gridlab.research.panel_robustness import TICKET17_METHODOLOGY_SCHEMA
 from gridlab.research.panel_robustness import REQUIRED_SECTIONS as TICKET17_REQUIRED_SECTIONS
 from gridlab.research.panel_robustness import REQUIRED_HARD_GATE_MANIFEST as TICKET17_HARD_GATES
+from gridlab.research.panel_robustness import required_hard_gate_manifest_for
+from gridlab.research.qualification_policy import QUALIFICATION_POLICY_ID
 from gridlab.research.walk_forward import (
     REQUIRED_HARD_GATE_MANIFEST as TICKET16_HARD_GATES,
     REQUIRED_SECTIONS as TICKET16_REQUIRED_SECTIONS,
@@ -108,7 +111,8 @@ def _set_path(target: dict, dotted: str, value: object) -> None:
 
 
 def _contract_evidence(
-    *, source: str, execution_identity: str, dataset_identity: str
+    *, source: str, execution_identity: str, dataset_identity: str,
+    qualification_track: str = "symbol_specific",
 ) -> dict:
     if source == "ticket16":
         artifact = {
@@ -215,6 +219,8 @@ def _contract_evidence(
         for symbol in panel_symbols
     }
     artifact = {
+        "qualification_track": qualification_track,
+        "qualification_policy_id": QUALIFICATION_POLICY_ID,
         "identity": {
             "artifact_id": "fixture-panel-A",
             "execution_configuration_identity": execution_identity,
@@ -239,7 +245,7 @@ def _contract_evidence(
             "computed_sections": list(TICKET17_REQUIRED_SECTIONS),
             "required_sections": list(TICKET17_REQUIRED_SECTIONS),
             "unverified_sections": [],
-            "required_gate_manifest": [dict(item) for item in TICKET17_HARD_GATES],
+            "required_gate_manifest": list(required_hard_gate_manifest_for(qualification_track)),
             "dataset_identities": panel_dataset_identities,
         },
     }
@@ -303,6 +309,26 @@ def _contract_evidence(
         data_window_contracts=canonical["data_window_contracts"],
         panel=canonical["panel"],
         methodology=canonical["methodology"],
+        concentration=canonical["concentration"],
+        rolling_test_attribution=canonical["rolling_test_attribution"],
+        evidence_scope=canonical["evidence_scope"],
+    )
+    artifact["regimes"]["coverage"] = canonical["regimes"]["coverage"]
+    methodology = artifact["methodology"]
+    methodology["qualification_claims"] = {
+        "policy_id": QUALIFICATION_POLICY_ID,
+        "selected_track": qualification_track,
+        "symbol_specific": {
+            "proposed_symbol": canonical["panel"]["proposed_symbol"],
+            "independent_fold_local": True,
+            "rolling_and_expanding_economics": True,
+            "eligible": True,
+        },
+        "cross_symbol_generalization": {"eligible": True},
+    }
+    methodology["identity"] = stable_identity(
+        TICKET17_METHODOLOGY_SCHEMA,
+        {key: value for key, value in methodology.items() if key != "identity"},
     )
     artifact["development_search"] = canonical["development_search"]
     artifact["provenance"]["dataset_identities"] = {
@@ -325,6 +351,7 @@ def _bound_selection(
     ticket17: dict,
     search_space: dict[str, list[object]] | None = None,
     evaluator=None,
+    qualification_track: str = "symbol_specific",
 ) -> dict:
     return select_candidates(
         base,
@@ -336,6 +363,7 @@ def _bound_selection(
         dataset_identities=[],
         fixed_assumptions={},
         evaluator=evaluator or _complete_evaluation,
+        qualification_track=qualification_track,
     )
 
 
@@ -491,11 +519,20 @@ def _break_manifest_gate(artifact: dict, descriptor: dict) -> None:
         value[leaf]["value"] = -1.0
     elif mode == "computed_provenance":
         value[leaf]["computed"] = False
+    elif mode == "qualification_policy_identity":
+        artifact["qualification_policy_id"] = "stale-policy"
+    elif mode == "selected_qualification_claim":
+        value[leaf][artifact["qualification_track"]]["eligible"] = False
+    elif mode == "positive_regime_cell_concentration":
+        value[leaf]["passed"] = False
     elif mode == "independent_fold_local":
         value[leaf]["eligible"] = False
         methodology = artifact["methodology"]
+        methodology["qualification_claims"]["symbol_specific"][
+            "independent_fold_local"
+        ] = False
         methodology["identity"] = stable_identity(
-            "ticket118-panel-methodology/v2",
+            TICKET17_METHODOLOGY_SCHEMA,
             {key: item for key, item in methodology.items() if key != "identity"},
         )
         payload = {key: item for key, item in artifact.items() if key != "identity"}
@@ -516,6 +553,7 @@ def test_every_producer_declared_ticket17_hard_gate_blocks_when_it_fails(
     descriptor: dict,
 ) -> None:
     """Each negative control mutates one contract fixture gate and nothing else."""
+    qualification_track = descriptor.get("claim_scope", "symbol_specific")
     records = _monthly_records()
     contract = split_records(
         records,
@@ -542,10 +580,14 @@ def test_every_producer_declared_ticket17_hard_gate_blocks_when_it_fails(
         source="ticket17",
         execution_identity=identity,
         dataset_identity=dataset_identity,
+        qualification_track=qualification_track,
     )
     _break_manifest_gate(ticket17, descriptor)
 
-    selection = _bound_selection(base, ticket16=ticket16, ticket17=ticket17)
+    selection = _bound_selection(
+        base, ticket16=ticket16, ticket17=ticket17,
+        qualification_track=qualification_track,
+    )
     trial = selection["trials"][0]
     gate_name = f"ticket17_{descriptor['name']}"
     gate = next(item for item in trial["gates"] if item["name"] == gate_name)

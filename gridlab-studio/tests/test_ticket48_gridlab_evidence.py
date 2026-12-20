@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from archive_test_support import PRODUCTION_ARCHIVE
+
 from gridlab.config.config import BacktestConfig
 from gridlab.config.models import FeeConfig, FillConfig, SlippageConfig
 from gridlab.core.enums import FillMode
@@ -185,7 +187,7 @@ def test_turnover_evidence_changes_for_materially_different_engine_runs() -> Non
 
 
 def test_gridlab_execution_serializes_ticket48_evidence_from_real_archive() -> None:
-    archive = Path(__file__).resolve().parents[1] / ".studio" / "production-archive"
+    archive = PRODUCTION_ARCHIVE
     browser = DatasetAnalysisService(archive).datasets()
     panel = read_synchronized_production_archive(archive)
     dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
@@ -207,7 +209,7 @@ def test_gridlab_execution_serializes_ticket48_evidence_from_real_archive() -> N
 
     evidence = compute_gridlab_run_evidence(request, browser, panel, archive)
 
-    assert evidence.schema_version == "gridlab-run-evidence/v4"
+    assert evidence.schema_version == "gridlab-run-evidence/v5"
     assert evidence.turnover is not None
     assert evidence.turnover.executed_quote_notional > 0
     assert evidence.paired_cycles is not None

@@ -1274,7 +1274,8 @@ def _feasibility(effective: dict[str, Any]) -> dict[str, Any]:
     sizing = effective["sizing"]
     target = (
         levels * Decimal(str(sizing["value"]))
-        if sizing["mode"] == "fixed_quote" else None
+        if sizing["mode"] == "fixed_quote"
+        else None
     )
     limited = target is not None and target > allocation
     rules = effective["exchange_rules"]
@@ -1312,8 +1313,11 @@ def _feasibility(effective: dict[str, Any]) -> dict[str, Any]:
         "quote_target_after_bootstrap": str(allocation - bootstrap),
         "two_maker_fee_fraction": str(fee_budget),
         "planned_levels": levels,
-        "target_principal": format(target.normalize(), "f") if target is not None else None,
-        "message": message + "Executable levels depend on market prices, regime permissions "
+        "target_principal": format(target.normalize(), "f")
+        if target is not None
+        else None,
+        "message": message
+        + "Executable levels depend on market prices, regime permissions "
         "and available base and quote holdings at each plan change.",
     }
 
@@ -1438,7 +1442,9 @@ def build_review(
         requested=submitted,
         effective=effective,
         derived={
-            "feasibility": _feasibility(effective) if not errors else {"status": "invalid"},
+            "feasibility": _feasibility(effective)
+            if not errors
+            else {"status": "invalid"},
             "strategy_family": "regime_aware",
             "warmup_bars": bars,
             "range_policy": _path_get(effective, "grid.regime.range_policy"),

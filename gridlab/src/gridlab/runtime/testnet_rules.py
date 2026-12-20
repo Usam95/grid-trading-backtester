@@ -19,6 +19,10 @@ class TestnetDiscoveryError(ValueError):
     pass
 
 
+def testnet_exchange_info_source(symbol: str) -> EventSource:
+    return EventSource("binance-testnet", f"exchangeInfo:{symbol}")
+
+
 def discover_symbols(exchange_info: Mapping[str, Any]) -> tuple[str, ...]:
     symbols = _require_sequence(exchange_info, "symbols")
     discovered: set[str] = set()
@@ -68,9 +72,7 @@ def discover_testnet_venue_rules(
     if not isinstance(symbol, str) or not symbol:
         raise TestnetDiscoveryError("Testnet rule discovery requires a symbol")
     server_response = api.server_time()
-    timestamp_ms = server_time_ms(
-        _require_mapping(server_response.body, "server-time response")
-    )
+    timestamp_ms = server_time_ms(_require_mapping(server_response.body, "server-time response"))
     try:
         # Validate that the exchange's millisecond timestamp is representable.
         datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc)

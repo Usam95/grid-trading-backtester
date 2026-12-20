@@ -50,6 +50,11 @@ from backend.schemas import (  # noqa: E402
     ResearchSearchJob,
 )
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store  # noqa: E402
+from backend.research_candidate_decision import (  # noqa: E402
+    TICKET17_ANALYSIS_INPUT_CONTRACT_SCHEMA,
+    TICKET17_DEVELOPMENT_DERIVATION_POLICY,
+)
+from gridlab.canonical._identity import content_identity  # noqa: E402
 from gridlab.research.holdout_exposure import (  # noqa: E402
     ExposureCoverage,
     ExposureSnapshot,
@@ -86,6 +91,7 @@ def _panel_fixture(job: ResearchSearchJob, trial: Any, t16_identity: str) -> dic
         development_dataset_identity=DEVELOPMENT_DATASET,
         source_start=datetime(2023, 4, 1, tzinfo=timezone.utc),
         search_request_identity="synthetic-ticket60-search-request",
+        proposed_symbol=job.preview.effective["symbol"],
     )
     development_window = _ticket20._walk_forward_window_contract(
         "BTCEUR",
@@ -113,12 +119,10 @@ def _panel_fixture(job: ResearchSearchJob, trial: Any, t16_identity: str) -> dic
         "adverse_cells_within_risk": {"passed": True},
         "regime_coverage_complete": {"passed": True},
     }
-    artifact["regimes"] = {
+    artifact["regimes"].update({
         "coverage_complete": True,
         "calendar_coverage_complete": True,
-        "cells": [],
-    }
-    artifact["concentration"] = {"passed": True}
+    })
     artifact["adaptation"] = {
         "states": [
             {"state": name, "covered": True}
@@ -207,9 +211,29 @@ def _ticket16_fixture(job: ResearchSearchJob, ordinal: int) -> dict[str, Any]:
         symbol, source_start, DEVELOPMENT_DATASET, holdout_ready=False
     )
     window["development"]["dataset_identity"] = DEVELOPMENT_DATASET
+    window["symbol"] = symbol
+    window["interval"] = "1m"
     window["development"]["range_identity"] = DEVELOPMENT_RANGE
-    window["source"]["dataset_identity"] = SOURCE_DATASET
-    window["source"]["range_identity"] = SOURCE_RANGE
+    source_range = content_identity("development-holdout-source-range/v1", {
+        "source_origin_identity": window["source_origin_identity"],
+        "start": window["source"]["start"],
+        "end_exclusive": window["source"]["end_exclusive"],
+        "interval": window["interval"],
+        "derivation_policy": window["derivation_policy"],
+    })
+    window["source_range_identity"] = source_range
+    window["source"]["range_identity"] = source_range
+    holdout = window["locked_holdout"]
+    holdout_reference = {
+        "source_dataset_identity": window["source_dataset_identity"],
+        "source_range_identity": source_range,
+        "start": holdout["start"],
+        "end_exclusive": holdout["end_exclusive"],
+        "interval": window["interval"],
+        "derivation_policy": window["derivation_policy"],
+    }
+    holdout["dataset_identity"] = content_identity("locked-holdout-range-reference/v1", holdout_reference)
+    holdout["range_identity"] = content_identity("locked-holdout-range/v1", holdout_reference)
     summary_gates: dict[str, Any] = {}
     for gate in TICKET16_GATES:
         if not gate["path"].startswith("summary.gates."):
@@ -265,6 +289,7 @@ def _ticket16_fixture(job: ResearchSearchJob, ordinal: int) -> dict[str, Any]:
         "development_dataset_identity": DEVELOPMENT_DATASET,
         "development_range_identity": DEVELOPMENT_RANGE,
         "data_role": "development",
+        "development_interval_policy": "ticket16-production-strict-snapshot/v1",
         "evidence": evidence,
         "test_fixture_label": TEST_EVIDENCE_LABEL,
     }
@@ -433,23 +458,118 @@ def _install_test_adapters() -> Any:
     original_holdout_source = studio._ticket60_holdout_source
 
     def synthetic_resolve_ticket16(**kwargs: Any) -> Any:
+        artifact = _ticket16_fixture(kwargs["search_job"], kwargs["trial_ordinal"])
+        artifact["selection_id"] = kwargs["development_selection"].selection_id
         return SimpleNamespace(
             retrieved=True,
-            artifact=_ticket16_fixture(kwargs["search_job"], kwargs["trial_ordinal"]),
+            artifact=artifact,
             blocker=None,
         )
 
     def synthetic_resolve_panel(project_id: str, job_id: str, ordinal: int,
-                                result_id: str | None, store: Any, archives: Any):
+                                result_id: str | None, store: Any, archives: Any,
+                                qualification_track: str = "symbol_specific"):
         job = store.get_research_search_job(job_id)
         trial = job.trials[ordinal]
+        selection = store.get_data_selection(store.get_project(project_id).references.data)
         ticket16 = _ticket16_fixture(job, ordinal)
         artifact = _panel_fixture(job, trial, ticket16["execution_configuration_identity"])
-        cache_key = f"synthetic-ticket60:{project_id}:{job_id}:{ordinal}"
+        window = ticket16["evidence"]["data_window_contract"]
+        development = window["development"]
+        symbol = selection.symbol
+        calendar = "synthetic-ticket60-analysis-calendar"
+        manifest = "synthetic-ticket60-source-manifest"
+        partitions = list(selection.partition_identities)
+        source_identity = content_identity("panel-source-dataset/v1", {
+            "symbol": symbol,
+            "dataset_id": selection.dataset_id,
+            "manifest_identity": manifest,
+            "partition_identities": partitions,
+        })
+        snapshot = {
+            "start": window["source"]["start"],
+            "end_exclusive": development["end_exclusive"],
+            "dataset_identity": "synthetic-ticket60-daily-dataset",
+            "range_identity": "synthetic-ticket60-daily-range",
+            "sequence_identity": "synthetic-ticket60-daily-sequence",
+        }
+        source_range = content_identity("panel-source-range/v1", {
+            "dataset_identity": source_identity,
+            "source_interval": "1m",
+            "start": datetime.fromisoformat(snapshot["start"]),
+            "end": datetime.fromisoformat(snapshot["end_exclusive"]),
+        })
+        resampling = {
+            "source_interval": "1m",
+            "target_interval": "1d",
+            "algorithm": "ohlcv_utc_bucket_aggregation",
+            "algorithm_version": "v1",
+            "aggregation_boundary": "utc_day_start",
+            "aggregation_timezone": "UTC",
+            "window_start": snapshot["start"],
+            "window_end": snapshot["end_exclusive"],
+            "source_window_end": window["source"]["end_exclusive"],
+            "calendar_identity": calendar,
+        }
+        analysis = {
+            **resampling,
+            "schema": TICKET17_ANALYSIS_INPUT_CONTRACT_SCHEMA,
+            "symbol": symbol,
+            "source_dataset_id": selection.dataset_id,
+            "source_manifest_identity": manifest,
+            "source_partition_identities": partitions,
+            "source_dataset_identity": source_identity,
+            "source_range_identity": source_range,
+            "resampled_series_dataset_identity": snapshot["dataset_identity"],
+            "resampled_series_range_identity": snapshot["range_identity"],
+            "resampled_series_sequence_identity": snapshot["sequence_identity"],
+            "resampling_contract": resampling,
+            "resampling_contract_identity": content_identity("panel-resampling-contract/v1", resampling),
+        }
+        artifact.update({
+            "qualification_track": qualification_track,
+            "qualification_policy_id": studio.QUALIFICATION_POLICY_ID,
+            "data_window_contracts": {symbol: {
+                "symbol": symbol,
+                "source_origin_identity": selection.dataset_id,
+                "interval": "1d",
+                "derivation_policy": TICKET17_DEVELOPMENT_DERIVATION_POLICY,
+                "source": window["source"],
+                "development": development,
+                "development_snapshot": snapshot,
+                "source_dataset_identity": snapshot["dataset_identity"],
+                "source_range_identity": snapshot["range_identity"],
+                "source_sequence_identity": snapshot["sequence_identity"],
+                "analysis_input_contract": analysis,
+            }},
+        })
+        methodology = artifact["methodology"]
+        methodology["candidate_configuration_identity"] = trial.configuration_identity
+        methodology["development_search"].update({
+            "search_family_identity": job.preview.family_identity,
+            "candidate_configuration_identity": trial.configuration_identity,
+        })
+        methodology["qualification_claims"] = {
+            "policy_id": studio.QUALIFICATION_POLICY_ID,
+            "selected_track": qualification_track,
+            "symbol_specific": {
+                "proposed_symbol": symbol,
+                "independent_fold_local": True,
+                "rolling_and_expanding_economics": True,
+                "eligible": True,
+            },
+        }
+        _ticket20._reseal_ticket17(artifact)
+        cache_key = f"synthetic-ticket60:{project_id}:{job_id}:{ordinal}:{qualification_track}"
         binding = SimpleNamespace(
             project_id=project_id,
             job_id=job_id,
             candidate_ordinal=ordinal,
+            result_id=trial.result_id,
+            qualification_track=qualification_track,
+            qualification_policy_id=studio.QUALIFICATION_POLICY_ID,
+            producer_identity=studio.PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+            calendar_identity=calendar,
             candidate_configuration_identity=trial.configuration_identity,
             engine_configuration_identity=trial.engine_configuration_identity,
             dataset_identity=SOURCE_DATASET,
@@ -459,7 +579,15 @@ def _install_test_adapters() -> Any:
         _panel_jobs[cache_key] = SimpleNamespace(
             status="COMPLETED",
             result=artifact,
-            request=SimpleNamespace(candidate_binding=binding),
+            request=SimpleNamespace(
+                candidate_binding=binding,
+                qualification_track=qualification_track,
+                qualification_policy_id=studio.QUALIFICATION_POLICY_ID,
+                dataset_id=selection.dataset_id,
+                start=selection.requested_start,
+                end=selection.requested_end,
+                analysis_interval="1d",
+            ),
         )
         selected = SimpleNamespace(result_id=trial.result_id or result_id or "")
         bound = SimpleNamespace(identity=SimpleNamespace(cache_key=cache_key))

@@ -5,9 +5,11 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from queue import Empty, Queue
 import threading
 import time
+import urllib.error
 import urllib.request
 
 import pytest
@@ -44,6 +46,7 @@ from gridlab.runtime.binance_public import (
     _ReceivedFrame,
     UrllibBinancePublicAggregateTradesRestTransport,
     UrllibBinancePublicDepthRestTransport,
+    UrllibBinancePublicKlineRestTransport,
     WebsocketsBinancePublicTransport,
     normalize_binance_public_message,
     parse_binance_aggregate_trade_rest_page,
@@ -73,6 +76,104 @@ def _aggregate_trade_policy() -> BinanceAggregateTradeReconciliationPolicy:
         rest_weight_budget_per_minute=1200,
         max_pending_aggregate_events=256,
     )
+
+
+@pytest.mark.parametrize(
+    ("read", "path", "endpoint_terms"),
+    [
+        (UrllibBinancePublicDepthRestTransport().get_depth_snapshot, "depth", {}),
+        (
+            UrllibBinancePublicAggregateTradesRestTransport().get_aggregate_trades,
+            "aggTrades",
+            {"from_id": 41},
+        ),
+        (
+            UrllibBinancePublicKlineRestTransport().get_klines,
+            "klines",
+            {"interval": "1m"},
+        ),
+    ],
+)
+@pytest.mark.parametrize("response_kind", ["throttle", "offline", "wrong_origin", "ok"])
+def test_public_rest_transports_preserve_response_and_route_boundary(
+    monkeypatch, read, path, endpoint_terms, response_kind
+):
+    class FixtureResponse(BytesIO):
+        status = 200
+        headers = {"Content-Type": "application/json"}
+
+        def geturl(self):
+            return self.url
+
+    def open_request(request, *, timeout):
+        assert timeout == 2
+        assert request.get_method() == "GET"
+        assert request.full_url.startswith(f"{BINANCE_PUBLIC_REST_ENDPOINT}/api/v3/{path}?")
+        payload = b'{"value":1}'
+        if response_kind == "offline":
+            raise urllib.error.URLError("fixture offline")
+        if response_kind == "throttle":
+            raise urllib.error.HTTPError(
+                request.full_url, 429, "limited", {"Retry-After": "9"}, BytesIO(payload)
+            )
+        response = FixtureResponse(payload)
+        response.url = (
+            "https://example.invalid" if response_kind == "wrong_origin" else request.full_url
+        )
+        return response
+
+    class FixtureOpener:
+        def open(self, request, *, timeout):
+            return open_request(request, timeout=timeout)
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_handlers: FixtureOpener())
+    arguments = dict(
+        symbol="BTCUSDT", limit=3, timeout_seconds=2, max_response_bytes=4, **endpoint_terms
+    )
+    if response_kind in {"offline", "wrong_origin"}:
+        with pytest.raises(BinancePublicTransportError):
+            read(**arguments)
+    else:
+        response = read(**arguments)
+        assert response.body == b'{"val'
+        if response_kind == "throttle":
+            assert response.status_code == 429
+            assert response.headers["retry-after"] == "9"
+        else:
+            assert response.status_code == 200
+            assert response.headers["content-type"] == "application/json"
+
+
+@pytest.mark.parametrize(
+    ("read", "endpoint_terms", "changes", "reason"),
+    [
+        (UrllibBinancePublicDepthRestTransport().get_depth_snapshot, {}, {"symbol": "btc"}, "uppercase"),
+        (UrllibBinancePublicDepthRestTransport().get_depth_snapshot, {}, {"limit": 1001}, "limit"),
+        (UrllibBinancePublicDepthRestTransport().get_depth_snapshot, {}, {"timeout_seconds": 0}, "positive"),
+        (UrllibBinancePublicAggregateTradesRestTransport().get_aggregate_trades, {"from_id": None}, {"symbol": "btc"}, "uppercase"),
+        (UrllibBinancePublicAggregateTradesRestTransport().get_aggregate_trades, {"from_id": None}, {"from_id": -1}, "fromId"),
+        (UrllibBinancePublicAggregateTradesRestTransport().get_aggregate_trades, {"from_id": None}, {"limit": 1001}, "limit"),
+        (UrllibBinancePublicAggregateTradesRestTransport().get_aggregate_trades, {"from_id": None}, {"timeout_seconds": float("inf")}, "timeout"),
+        (UrllibBinancePublicAggregateTradesRestTransport().get_aggregate_trades, {"from_id": None}, {"max_response_bytes": 0}, "byte limit"),
+        (UrllibBinancePublicKlineRestTransport().get_klines, {"interval": "1m"}, {"symbol": "btc"}, "uppercase"),
+        (UrllibBinancePublicKlineRestTransport().get_klines, {"interval": "1m"}, {"interval": "1h"}, "1m Klines"),
+        (UrllibBinancePublicKlineRestTransport().get_klines, {"interval": "1m"}, {"limit": 1001}, "limit"),
+        (UrllibBinancePublicKlineRestTransport().get_klines, {"interval": "1m"}, {"timeout_seconds": float("inf")}, "timeout"),
+        (UrllibBinancePublicKlineRestTransport().get_klines, {"interval": "1m"}, {"max_response_bytes": 0}, "byte limit"),
+    ],
+)
+def test_public_rest_transports_refuse_unbounded_or_unsupported_requests(
+    monkeypatch, read, endpoint_terms, changes, reason
+):
+    def network_forbidden(*_):
+        pytest.fail("A refused request must never reach the network")
+
+    monkeypatch.setattr(urllib.request, "build_opener", network_forbidden)
+    arguments = dict(
+        symbol="BTCUSDT", limit=3, timeout_seconds=2, max_response_bytes=4, **endpoint_terms
+    )
+    with pytest.raises(ValueError, match=reason):
+        read(**(arguments | changes))
 
 
 def _depth_book(
@@ -3265,10 +3366,12 @@ def test_bounded_frame_queue_reports_backpressure_without_dropping_silently() ->
     assert overflow.value.failure.kind == "BACKPRESSURE_OVERFLOW"
     assert "held_frames=1" in overflow.value.failure.detail
 
-    observed_frames, maximum_frames, maximum_bytes, _ = buffer.stats()
+    observed_frames, maximum_frames, maximum_bytes, queued_bytes, buffered_frames = buffer.stats()
     assert observed_frames == 2
     assert maximum_frames == 1
-    assert maximum_bytes <= config.max_buffered_bytes
+    assert maximum_bytes == frames[0].byte_count <= config.max_buffered_bytes
+    assert queued_bytes == 0
+    assert buffered_frames == 1
 
 
 def test_depth_bootstrap_backpressure_preserves_interleaved_market_events() -> None:

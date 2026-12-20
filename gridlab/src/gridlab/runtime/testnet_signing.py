@@ -9,7 +9,7 @@ from urllib.parse import quote, urlencode
 
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.plan import VenueRuleEvidence
-from gridlab.runtime.isolated import CommandIntentKind, ManagedCommandIntent
+from gridlab.runtime.contracts import CommandIntentKind, ManagedCommandIntent
 
 
 TESTNET_SPOT_REST_BASE: str = "https://testnet.binance.vision"

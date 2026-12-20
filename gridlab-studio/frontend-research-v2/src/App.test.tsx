@@ -129,7 +129,8 @@ describe("Research Studio V2 shell", () => {
   it("renders honest empty states with no fabricated data", async () => {
     const { port } = fakeBackend();
     render(<App port={port} />);
-    expect(await screen.findByText(/No projects yet/i)).toBeTruthy();
+    expect(await screen.findByText(/Your projects will appear here after you create one/i)).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Existing projects" })).toBeNull();
   });
 
   it("disables the primary action until a name is entered", async () => {

@@ -453,6 +453,18 @@ def test_placement_ack_binds_native_order_id_and_requires_matching_client_id() -
     "body",
     [
         {"status": "NEW", "clientOrderId": "other-client", "orderId": 1995199},
+        {
+            "status": "NEW",
+            "clientOrderId": managed_client_order_id(make_intent()),
+            "orderId": 1995199,
+            "symbol": "ETHUSDT",
+        },
+        {
+            "status": "REJECTED",
+            "clientOrderId": managed_client_order_id(make_intent()),
+            "orderId": 1995199,
+            "symbol": "ETHUSDT",
+        },
         {"status": "NEW", "clientOrderId": managed_client_order_id(make_intent()), "orderId": ""},
         {"status": "NEW", "clientOrderId": managed_client_order_id(make_intent()), "orderId": -1},
     ],
@@ -560,6 +572,19 @@ def test_pending_cancel_with_matching_identity_remains_ambiguous() -> None:
             "orderId": 1995199,
             "origClientOrderId": "wrong-target",
             "clientOrderId": "distinct-cancel-request-id",
+        },
+        {
+            "status": "CANCELED",
+            "orderId": 1995199,
+            "origClientOrderId": managed_client_order_id(
+                make_intent(
+                    command_kind=CommandIntentKind.CANCEL_MANAGED_ORDER,
+                    price=None,
+                    order_style="CANCEL",
+                )
+            ),
+            "clientOrderId": "distinct-cancel-request-id",
+            "symbol": "ETHUSDT",
         },
         {
             "status": "CANCELED",

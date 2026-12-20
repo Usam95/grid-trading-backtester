@@ -575,7 +575,11 @@ def _search_catalogue_item(
         )
         else None
     )
-    candidate_ordering = "trial_ordinal_no_ranking"
+    candidate_ordering: Literal[
+        "trial_ordinal_no_ranking",
+        "staged_hard_gated_ranking/v1",
+        "staged_hard_gated_ranking/v2",
+    ] = "trial_ordinal_no_ranking"
     if is_staged_search:
         candidate_ordering = (
             "staged_hard_gated_ranking/v2"
@@ -641,9 +645,7 @@ def _search_catalogue_item(
                 "remaining_budget": job.remaining_budget,
                 "neighborhood_decisions": job.neighborhood_decisions,
             }
-            if (
-                is_staged_search
-            )
+            if (is_staged_search)
             else {},
             finalist_count=len(job.finalist_ordinals),
             finalist_identities=list(job.finalist_identities),
@@ -727,8 +729,7 @@ def build_results_catalogue(
         for job in store.list_research_search_job_summaries(project_id)
     ]
     items.extend(
-        _benchmark_catalogue_item(job)
-        for job in store.list_benchmark_jobs(project_id)
+        _benchmark_catalogue_item(job) for job in store.list_benchmark_jobs(project_id)
     )
     items.sort(
         key=lambda item: (
@@ -1242,7 +1243,9 @@ def build_search_trial_result(
                 "because the extrema cannot be assigned to the inventory before or after the fill."
             )
     elif max_drawdown is not None:
-        limitations.append("This historical drawdown has no recorded causal marking policy.")
+        limitations.append(
+            "This historical drawdown has no recorded causal marking policy."
+        )
     interval_evidence = _mapping(result.get("interval_evidence")) or _mapping(
         _mapping(result.get("dataset")).get("interval_evidence")
     )
@@ -1300,7 +1303,9 @@ def build_search_trial_result(
     excess = _decimal(metrics.get("return_over_buy_hold"))
     trades = _decimal(metrics.get("n_trades"))
     if trades is not None and trades <= 1:
-        limitations.append("At most one closed trade was observed. This run cannot establish repeatability.")
+        limitations.append(
+            "At most one closed trade was observed. This run cannot establish repeatability."
+        )
     overview = ResearchResultOverview(
         net_return=net_return,
         final_equity=final_equity,
@@ -1323,13 +1328,18 @@ def build_search_trial_result(
             "net_return": _display_percent(net_return),
             "net_pnl": _display_number(
                 final_equity - allocation
-                if final_equity is not None and allocation is not None else None
+                if final_equity is not None and allocation is not None
+                else None
             ),
             "closed_trades": _display_number(trades),
             "realized_pnl": _display_number(_decimal(metrics.get("realized_pnl"))),
-            "average_utilization": _display_percent(_decimal(metrics.get("avg_capital_utilization"))),
+            "average_utilization": _display_percent(
+                _decimal(metrics.get("avg_capital_utilization"))
+            ),
             "fee_free_hold": _display_percent(
-                net_return - excess if net_return is not None and excess is not None else None
+                net_return - excess
+                if net_return is not None and excess is not None
+                else None
             ),
             "excess_over_hold": _display_percent(excess),
             "final_equity": _display_number(final_equity),
@@ -1685,14 +1695,16 @@ def _section_response(
         and typed.rungs.status == "computed"
         and not typed.rungs.items
     ):
-        typed = typed.model_copy(update={
-            "rungs": GridTradeUnavailable(
-                reason_code="not_recorded_by_canonical_source",
-                detail="The plan records a level count but no individual rung records. "
-                "Inspect the epoch boundaries and orders or rerun to capture new evidence.",
-                source_identity=typed.rungs.source_identity,
-            )
-        })
+        typed = typed.model_copy(
+            update={
+                "rungs": GridTradeUnavailable(
+                    reason_code="not_recorded_by_canonical_source",
+                    detail="The plan records a level count but no individual rung records. "
+                    "Inspect the epoch boundaries and orders or rerun to capture new evidence.",
+                    source_identity=typed.rungs.source_identity,
+                )
+            }
+        )
     return ResearchGridTradeSectionResponse(
         section="grid_and_trades", payload=typed, **common
     )
@@ -1903,7 +1915,9 @@ def _comparison_dimensions(
                 "execution": identities.execution,
                 "execution_identity": provenance.execution_identity,
                 "parameters": execution_parameters,
-                "drawdown_policy": result.overview.display.get("drawdown_policy_identity"),
+                "drawdown_policy": result.overview.display.get(
+                    "drawdown_policy_identity"
+                ),
             }
         )
     allocation_identity = None

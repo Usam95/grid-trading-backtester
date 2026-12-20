@@ -185,7 +185,9 @@ def _measure_encoding(payloads: list[dict[str, Any]], *, level: int) -> dict[str
         if item["kind"] == "market_chunk":
             previous = unique_market_payloads.setdefault(item["storage_key"], payload)
             if previous != payload:
-                raise RuntimeError("identical market content encoded to different bytes")
+                raise RuntimeError(
+                    "identical market content encoded to different bytes"
+                )
 
     return {
         "compression_seconds": {
@@ -273,7 +275,9 @@ def _measure_store(
         for item in timing_patches:
             stack.enter_context(item)
         if level == CURRENT_LEVEL:
-            original_prepare = research_shared_market_bars.prepare_shared_market_artifact_record
+            original_prepare = (
+                research_shared_market_bars.prepare_shared_market_artifact_record
+            )
 
             def prepare_v2(record: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
                 return original_prepare(
@@ -328,20 +332,16 @@ def _summarize_store_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
                 raise RuntimeError(f"storage runs disagreed on {field}")
 
     read_methods = sorted(
-        {
-            method
-            for run in runs
-            for method in run["read_verification_seconds"]
-        }
+        {method for run in runs for method in run["read_verification_seconds"]}
     )
     read_verification: dict[str, dict[str, Any]] = {}
     for method in read_methods:
         samples = [
             sample
             for run in runs
-            for sample in run["read_verification_seconds"].get(method, {}).get(
-                "samples", []
-            )
+            for sample in run["read_verification_seconds"]
+            .get(method, {})
+            .get("samples", [])
         ]
         read_verification[method] = {
             "calls": len(samples),
@@ -350,9 +350,9 @@ def _summarize_store_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
             "per_run_total_seconds": [
                 round(
                     sum(
-                        run["read_verification_seconds"].get(method, {}).get(
-                            "samples", []
-                        )
+                        run["read_verification_seconds"]
+                        .get(method, {})
+                        .get("samples", [])
                     ),
                     6,
                 )
@@ -361,9 +361,7 @@ def _summarize_store_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
         }
 
     database_sizes = [int(run["database_file_bytes"]) for run in runs]
-    save_samples = [
-        sample for run in runs for sample in run["job_save_wall_seconds"]
-    ]
+    save_samples = [sample for run in runs for sample in run["job_save_wall_seconds"]]
     return {
         "store_runs": len(runs),
         "stored_payload_bytes": first["stored_payload_bytes"],
@@ -485,9 +483,7 @@ def evaluate(manifest_path: Path) -> dict[str, Any]:
         "identity_parity": identity_parity,
         "results": {
             name: {
-                key: value
-                for key, value in result.items()
-                if key != "encoded_payloads"
+                key: value for key, value in result.items() if key != "encoded_payloads"
             }
             for name, result in measured.items()
         },

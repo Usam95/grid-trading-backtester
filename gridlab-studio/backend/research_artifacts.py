@@ -29,9 +29,7 @@ RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/v1"
 SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2 = (
     "research-trial-artifact/shared-market-bars-v2"
 )
-SHARED_MARKET_RESULT_ARTIFACT_SCHEMA = (
-    "research-trial-artifact/shared-market-bars-v3"
-)
+SHARED_MARKET_RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/shared-market-bars-v3"
 SHARED_MARKET_RESULT_ARTIFACT_SCHEMAS = frozenset(
     {
         SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2,
@@ -41,15 +39,12 @@ SHARED_MARKET_RESULT_ARTIFACT_SCHEMAS = frozenset(
 SHARED_MARKET_BARS_STORAGE_VERSION_V1 = "shared-market-bars/v1"
 SHARED_MARKET_BARS_STORAGE_VERSION = "shared-market-bars/v2"
 SHARED_MARKET_STORAGE_VERSION_BY_ARTIFACT_SCHEMA = {
-    SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2: (
-        SHARED_MARKET_BARS_STORAGE_VERSION_V1
-    ),
+    SHARED_MARKET_RESULT_ARTIFACT_SCHEMA_V2: (SHARED_MARKET_BARS_STORAGE_VERSION_V1),
     SHARED_MARKET_RESULT_ARTIFACT_SCHEMA: SHARED_MARKET_BARS_STORAGE_VERSION,
 }
 SHARED_MARKET_ARTIFACT_SCHEMA_BY_STORAGE_VERSION = {
     storage_version: artifact_schema
-    for artifact_schema, storage_version in
-    SHARED_MARKET_STORAGE_VERSION_BY_ARTIFACT_SCHEMA.items()
+    for artifact_schema, storage_version in SHARED_MARKET_STORAGE_VERSION_BY_ARTIFACT_SCHEMA.items()
 }
 SHARED_MARKET_COMPRESSION_LEVEL_BY_STORAGE_VERSION = {
     SHARED_MARKET_BARS_STORAGE_VERSION_V1: 9,
@@ -77,6 +72,8 @@ def shared_market_compression_level(value: Any) -> int | None:
     if not isinstance(value, str):
         return None
     return SHARED_MARKET_COMPRESSION_LEVEL_BY_STORAGE_VERSION.get(value)
+
+
 # A legacy embedded result can predate the typed evidence envelope entirely.
 # Migration may add this marker to the new immutable projection, but the exact
 # source JSON remains preserved in the legacy payload table and the marker

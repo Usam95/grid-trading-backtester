@@ -196,7 +196,9 @@ def test_two_workers_claim_one_job_and_completed_checkpoint_is_not_reexecuted(tm
         second = store.claim_research_search_job(job.id, worker_id="second")
         assert first is not None
         assert second is None
-        completed = first.trials[0].model_copy(update={"status": "COMPLETED"})
+        completed = first.trials[0].model_copy(
+            update={"status": "COMPLETED", "execution_state": "executed"}
+        )
         sealed = store.seal_research_search_trial(job.id, 0, completed, worker_id="first")
         assert sealed is not None
         finished = store.finalize_research_search_job(job.id, worker_id="first")
@@ -204,6 +206,10 @@ def test_two_workers_claim_one_job_and_completed_checkpoint_is_not_reexecuted(tm
 
     # A second worker sees the terminal row and cannot acquire it.
     with SqliteStudioRunStore(database) as store:
+        operator_status = store.get_research_search_job_operator_status(job.id, trial_limit=0)
+        assert operator_status is not None
+        assert operator_status.executed_trials == 1
+        assert operator_status.reused_trials == 0
         assert store.claim_research_search_job(job.id, worker_id="restart") is None
 
 

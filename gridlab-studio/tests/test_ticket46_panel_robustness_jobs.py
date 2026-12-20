@@ -1426,6 +1426,8 @@ def test_ticket46_panel_job_cancellation_and_resume_are_durable(
                 "window_start": START,
                 "window_end": END,
                 "development_end": END,
+                "qualification_track": "symbol_specific",
+                "qualification_policy_id": "candidate-qualification-policy/v1",
                 "resampling_contract": {},
                 "symbols": (),
             },
@@ -1635,12 +1637,17 @@ def test_ticket46_production_path_distinguishes_materially_different_configs(
     assert first["result"]["provenance"]["computed"] is True
     assert second["result"]["provenance"]["computed"] is True
     assert _strip_identities(first["result"]) != _strip_identities(second["result"])
-    assert (
-        first["result"]["economics"]["positive_realized_paired_cycle_evidence"]["value"]
-        != second["result"]["economics"]["positive_realized_paired_cycle_evidence"][
-            "value"
-        ]
-    )
+    left = first["result"]["economics"]
+    right = second["result"]["economics"]
+    # These folds change returns without closing a positive paired cycle.
+    for metric in ("flow_adjusted_total_result", "proposed_symbol_rolling_result"):
+        assert left[metric]["value"] != pytest.approx(right[metric]["value"])
+    benchmark = "buy_and_hold_base_appreciation"
+    assert left[benchmark]["value"] == right[benchmark]["value"]
+    for economics in (left, right):
+        paired = economics["positive_realized_paired_cycle_evidence"]
+        assert paired["cycle_provenance"]["computed"] is True
+        assert paired["cycles"] == paired["value"] == 0
 
 
 def test_ticket46_real_production_loader_path_yields_computed_true(

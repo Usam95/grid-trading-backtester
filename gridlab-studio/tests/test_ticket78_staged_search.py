@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 import backend.research_search as search_module
 import backend.research_search_service as service_module
+from backend.research_capacity import CAPACITY_WORKLOAD_VERSION
 from test_ticket64_research_job_lifecycle import _job
 from backend.studio_runs import SqliteStudioRunStore
 from backend.gridlab_runs import resolve_gridlab_dataset_selection
@@ -52,7 +53,7 @@ def _use_bounded_capacity_for_planner_tests(monkeypatch):
         search_module,
         "capacity_calibration_for_plan",
         lambda **_kwargs: ResearchCapacityCalibration(
-            workload_version="research-capacity-workloads/v1",
+            workload_version=CAPACITY_WORKLOAD_VERSION,
             status="BOUNDED",
             eta_confidence="low",
             warnings=["test-local bounded capacity evidence"],
@@ -200,7 +201,7 @@ def test_seed_is_a_family_input_and_neighborhoods_are_distinct():
             status="COMPLETED",
             execution_state="executed",
             result_summary={
-                "metrics": {"total_return": str(Decimal("0.10") - Decimal(index) / Decimal("1000")), "max_drawdown": "-0.05"},
+                "metrics": {"median_quarterly_return": str(Decimal("0.10") - Decimal(index) / Decimal("1000")), "max_drawdown": "-0.05"},
                 "provenance": {"computed": True},
                 "hard_gates": {"all_passed": True},
             },
@@ -594,7 +595,11 @@ def test_staged_job_appends_refinement_outcomes_without_opening_holdout(
                     "effective_identity": planned.planned_engine_configuration_identity
                 },
                 "dataset": {},
-                "engine": {"metrics": {"total_return": str(levels / 1000), "max_drawdown": "-0.01"}},
+                "engine": {"metrics": {
+                    "median_quarterly_return": str(levels / 1000),
+                    "max_drawdown": "-0.01",
+                    "drawdown_policy_identity": "gridlab-causal-mark-v1",
+                }},
             },
         )
 

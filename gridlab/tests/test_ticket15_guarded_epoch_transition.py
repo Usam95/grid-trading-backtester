@@ -23,7 +23,7 @@ from gridlab.strategy.base import StrategyContext
 from gridlab.strategy.policies.base import GridPlan
 from gridlab.strategy.policies.sizing import FixedBaseSizing
 
-from conftest import ds, make_candles
+from engine_candles import ds, make_candles
 
 
 def _engine_config(

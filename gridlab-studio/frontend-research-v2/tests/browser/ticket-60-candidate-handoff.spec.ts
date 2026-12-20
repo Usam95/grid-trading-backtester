@@ -27,18 +27,10 @@ test("Candidates keeps unavailable evidence blocked across refresh", async ({ pa
   await page.goto(`/research-v2/#/projects/${project.id}`);
   await page.getByRole("navigation", { name: "Research workflow" })
     .getByRole("link", { name: /Candidates/ }).click();
-  await expect(page.getByRole("heading", { name: "Review the search family" })).toBeVisible();
-  await expect(page.getByText(
-    "A backend-bound Search job and strict development selection are required.",
-    { exact: true },
-  )).toBeVisible();
-  await expect(page.getByRole("button", { name: "Record candidate decision" })).toBeDisabled();
+  await expect(page.getByRole("heading", { name: "No candidate results yet" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Record candidate decision" })).toHaveCount(0);
 
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Review the search family" })).toBeVisible();
-  await expect(page.getByText(
-    "A backend-bound Search job and strict development selection are required.",
-    { exact: true },
-  )).toBeVisible();
-  await expect(page.getByRole("button", { name: "Prepare handoff manifest" })).toBeDisabled();
+  await expect(page.getByRole("heading", { name: "No candidate results yet" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Prepare handoff manifest" })).toHaveCount(0);
 });

@@ -6,6 +6,7 @@ for the net position from the maintenance-margin requirement. The engine checks
 each bar's low/high against the liquidation price and force-closes if breached —
 filling at the liquidation price plus a liquidation fee.
 """
+
 from __future__ import annotations
 
 from typing import Optional
@@ -34,8 +35,9 @@ class MarginModel:
     def maintenance_margin(self, notional: float) -> float:
         return abs(notional) * self._cfg.maintenance_margin_frac
 
-    def liquidation_price(self, side: PositionSide, entry_price: float,
-                          qty: float, wallet_balance: float) -> Optional[float]:
+    def liquidation_price(
+        self, side: PositionSide, entry_price: float, qty: float, wallet_balance: float
+    ) -> Optional[float]:
         """Approximate isolated-margin liquidation price for a net position.
 
         Liquidation occurs when equity falls to the maintenance margin:

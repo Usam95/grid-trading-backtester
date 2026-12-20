@@ -9,9 +9,12 @@ from fastapi.testclient import TestClient
 
 from backend.app import app
 from backend.studio_analysis import DatasetAnalysisService
+from archive_test_support import PRODUCTION_ARCHIVE as ARCHIVE
 
 
-ARCHIVE = Path(__file__).resolve().parents[1] / ".studio" / "production-archive"
+@pytest.fixture(autouse=True)
+def _bind_test_archive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_PRODUCTION_ARCHIVE", str(ARCHIVE))
 
 
 def _client(tmp_path: Path) -> TestClient:

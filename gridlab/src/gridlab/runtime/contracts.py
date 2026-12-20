@@ -6,7 +6,7 @@ from dataclasses import dataclass, fields
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 from gridlab.canonical._identity import content_identity, identity_payload
 from gridlab.canonical.adaptation import AdaptationObservation
@@ -38,8 +38,7 @@ from gridlab.runtime.market_data import (
 )
 from gridlab.runtime.testnet_clock_policy import TESTNET_CLOCK_POLICY, evaluate_clock_policy
 
-if TYPE_CHECKING:
-    from gridlab.runtime.testnet import TestnetAccountMarker, TestnetGeneration
+from gridlab.runtime.testnet_identity import TestnetAccountMarker, TestnetGeneration
 
 UTC = timezone.utc
 
@@ -214,7 +213,9 @@ class TestnetOrderUpdate:
         if (self.cumulative_base_quantity.decimal == 0) != (
             self.cumulative_quote_quantity.decimal == 0
         ):
-            raise ValueError("Testnet cumulative base and quote quantities must become positive together")
+            raise ValueError(
+                "Testnet cumulative base and quote quantities must become positive together"
+            )
         if not isinstance(self.exchange_update_time, DomainTime) or not isinstance(
             self.received_time, DomainTime
         ):
@@ -545,7 +546,9 @@ class TestnetDiagnosticQuoteEvidenceV1:
         ):
             raise ValueError("diagnostic quote must carry a positive, non-crossed bid/ask")
         if self.method != "GET" or self.path != "/api/v3/ticker/bookTicker":
-            raise ValueError("diagnostic quote requires the explicit public Spot bookTicker endpoint")
+            raise ValueError(
+                "diagnostic quote requires the explicit public Spot bookTicker endpoint"
+            )
         if self.status_code != 200:
             raise ValueError("diagnostic quote requires a successful REST response")
         if self.response_received_at.value < self.request_started_at.value:
@@ -553,7 +556,10 @@ class TestnetDiagnosticQuoteEvidenceV1:
         if (
             not self.response_payload_sha256.startswith("sha256:")
             or len(self.response_payload_sha256) != 71
-            or any(character not in "0123456789abcdef" for character in self.response_payload_sha256[7:])
+            or any(
+                character not in "0123456789abcdef"
+                for character in self.response_payload_sha256[7:]
+            )
         ):
             raise ValueError("diagnostic quote requires its exact response payload digest")
 
@@ -617,7 +623,10 @@ class TestnetDiagnosticReadinessV1:
             raise TypeError("diagnostic readiness requires observed calibrated clock evidence")
         if self.clock_evidence.condition is not EvidenceCondition.HEALTHY:
             raise ValueError("diagnostic readiness requires a healthy calibrated clock")
-        if type(self.allocation_processing_position) is not int or self.allocation_processing_position <= 0:
+        if (
+            type(self.allocation_processing_position) is not int
+            or self.allocation_processing_position <= 0
+        ):
             raise ValueError("diagnostic readiness requires a committed allocation journal")
         if (
             type(self.order_quote_principal) is not ExactDecimal
@@ -646,19 +655,22 @@ class TestnetDiagnosticReadinessV1:
             or self.clock_validation_round_trip_ms < 0
             or self.clock_validation_round_trip_ms > TESTNET_CLOCK_POLICY.max_sample_round_trip_ms
             or self.clock_calibration_uncertainty_ms < 0
-            or self.clock_calibration_uncertainty_ms > TESTNET_CLOCK_POLICY.max_correction_uncertainty_ms
+            or self.clock_calibration_uncertainty_ms
+            > TESTNET_CLOCK_POLICY.max_correction_uncertainty_ms
             or self.corrected_time_uncertainty_ms < 0
             or not evaluate_clock_policy(
                 self.corrected_time_residual_ms, self.corrected_time_uncertainty_ms
             ).accepted
         ):
-            raise ValueError("diagnostic readiness clock calibration quality exceeds its safety bounds")
-        for value, name in (
+            raise ValueError(
+                "diagnostic readiness clock calibration quality exceeds its safety bounds"
+            )
+        for timestamp, name in (
             (self.observed_at, "readiness decision time"),
             (self.venue_rules_observed_at, "venue rules observation time"),
             (self.account_received_at, "account receipt time"),
         ):
-            if not isinstance(value, DomainTime):
+            if not isinstance(timestamp, DomainTime):
                 raise TypeError(f"{name} must be DomainTime")
         for received_at, label in (
             (self.quote_evidence.response_received_at, "REST quote"),
@@ -667,11 +679,16 @@ class TestnetDiagnosticReadinessV1:
         ):
             age = self.observed_at.value - received_at.value
             if age < timedelta(0) or age > timedelta(seconds=5):
-                raise ValueError(f"diagnostic readiness {label} is outside the five-second safety gate")
+                raise ValueError(
+                    f"diagnostic readiness {label} is outside the five-second safety gate"
+                )
         rules_age = self.observed_at.value - self.venue_rules_observed_at.value
         if rules_age < timedelta(0) or rules_age > timedelta(minutes=15):
             raise ValueError("diagnostic readiness venue rules are stale or future-dated")
-        if self.quote_evidence.symbol == "" or self.quote_evidence.response_received_at.value > self.observed_at.value:
+        if (
+            self.quote_evidence.symbol == ""
+            or self.quote_evidence.response_received_at.value > self.observed_at.value
+        ):
             raise ValueError("diagnostic readiness quote is missing or future-dated")
 
     @property
@@ -743,7 +760,8 @@ class TestnetRunLimitsV1:
         return {
             entry.name: identity_payload(getattr(self, entry.name))
             for entry in fields(self)
-            if entry.name != "fill_observation_candidate" or self.fill_observation_candidate is not None
+            if entry.name != "fill_observation_candidate"
+            or self.fill_observation_candidate is not None
         }
 
     @property
@@ -768,9 +786,12 @@ class TestnetRunLimitsV1:
         validate_testnet_active_duration_seconds(self.purpose, self.active_duration_seconds)
         if self.fill_observation_candidate is not None and (
             self.fill_observation_candidate not in TESTNET_FILL_OBSERVATION_CANDIDATES
-            or self.purpose != "strategy_run" or self.active_duration_seconds != 21_600
+            or self.purpose != "strategy_run"
+            or self.active_duration_seconds != 21_600
         ):
-            raise ValueError("the fill-observation candidate requires the named six-hour strategy profile")
+            raise ValueError(
+                "the fill-observation candidate requires the named six-hour strategy profile"
+            )
         for name in (
             "max_order_quote_notional",
             "max_managed_capital_quote_equivalent",
@@ -795,17 +816,25 @@ class TestnetRunLimitsV1:
             raise ValueError("Testnet per-order quote-notional limit cannot exceed 25 quote units")
         if self.purpose == "order_lifecycle_smoke":
             if self.max_open_managed_orders > 1 or self.max_new_placement_intents > 2:
-                raise ValueError("smoke limits cannot exceed one open order or two placement intents")
+                raise ValueError(
+                    "smoke limits cannot exceed one open order or two placement intents"
+                )
             if self.max_cumulative_quote_notional is None:
                 raise ValueError("smoke limits require an explicit cumulative quote-notional cap")
             if self.max_cumulative_quote_notional.decimal > 50:
-                raise ValueError("smoke cumulative quote-notional limit cannot exceed 50 quote units")
+                raise ValueError(
+                    "smoke cumulative quote-notional limit cannot exceed 50 quote units"
+                )
             if self.max_managed_capital_quote_equivalent.decimal > 55:
                 raise ValueError("smoke managed-capital limit cannot exceed 55 quote units")
         else:
-            intent_ceiling = TESTNET_FILL_OBSERVATION_MAX_INTENTS if self.fill_observation_candidate else 8
+            intent_ceiling = (
+                TESTNET_FILL_OBSERVATION_MAX_INTENTS if self.fill_observation_candidate else 8
+            )
             if self.max_open_managed_orders > 4 or self.max_new_placement_intents > intent_ceiling:
-                raise ValueError(f"strategy limits cannot exceed four open orders or {intent_ceiling} intents")
+                raise ValueError(
+                    f"strategy limits cannot exceed four open orders or {intent_ceiling} intents"
+                )
             if self.max_cumulative_quote_notional is not None:
                 raise ValueError("strategy-run cumulative quote limit must remain unspecified")
             if (
@@ -851,13 +880,13 @@ class TestnetRuntimeContextV1:
                 for value in (self.base_asset, self.quote_asset)
             )
         ):
-            raise ValueError("Ticket 164 Testnet runtime requires uppercase base and USDT quote assets")
+            raise ValueError(
+                "Ticket 164 Testnet runtime requires uppercase base and USDT quote assets"
+            )
         if type(self.limits) is not TestnetRunLimitsV1:
             raise TypeError("Testnet runtime context requires typed run limits")
         if self.limits.fill_observation_candidate is not None and self.base_asset != "ETH":
             raise ValueError("the named fill-observation strategy requires ETHUSDT")
-        from gridlab.runtime.testnet import TestnetAccountMarker, TestnetGeneration
-
         if type(self.testnet_generation) is not TestnetGeneration:
             raise TypeError("Testnet runtime context requires the authenticated account generation")
         if type(self.origin_account_marker) is not TestnetAccountMarker:
@@ -971,11 +1000,16 @@ class TestnetLossValuationV1:
             (self.allocation_fingerprint, "loss valuation allocation fingerprint"),
         ):
             _require_sha256(value, name=name)
-        if type(self.allocation_processing_position) is not int or self.allocation_processing_position < 0:
+        if (
+            type(self.allocation_processing_position) is not int
+            or self.allocation_processing_position < 0
+        ):
             raise ValueError("Testnet loss valuation allocation position must be non-negative")
         if not self.symbol:
             raise ValueError("Testnet loss valuation requires a symbol")
-        _validate_testnet_amount(self.bid_price, name="loss valuation bid", positive=True, kind="price")
+        _validate_testnet_amount(
+            self.bid_price, name="loss valuation bid", positive=True, kind="price"
+        )
         _validate_testnet_amount(
             self.conservative_equity,
             name="conservative liquidation equity",
@@ -988,7 +1022,9 @@ class TestnetLossValuationV1:
             positive=False,
             kind="quote_quantity",
         )
-        if not isinstance(self.observed_at, DomainTime) or not isinstance(self.received_at, DomainTime):
+        if not isinstance(self.observed_at, DomainTime) or not isinstance(
+            self.received_at, DomainTime
+        ):
             raise TypeError("Testnet loss valuation times must be DomainTime")
         if self.received_at.value < self.observed_at.value:
             raise ValueError("Testnet loss valuation cannot be received before observation")
@@ -1055,8 +1091,12 @@ class TestnetSafetyAccountingSnapshotV1:
             self.current_base_reserved,
             self.current_base_retained,
         )
-        if any(value.kind != "native_asset_quantity" or value.decimal < 0 for value in quantity_fields):
-            raise ValueError("Testnet safety allocation quantities must be non-negative native units")
+        if any(
+            value.kind != "native_asset_quantity" or value.decimal < 0 for value in quantity_fields
+        ):
+            raise ValueError(
+                "Testnet safety allocation quantities must be non-negative native units"
+            )
         if self.current_conservative_equity is not None:
             _validate_testnet_amount(
                 self.current_conservative_equity,
@@ -1102,7 +1142,9 @@ class TestnetSafetyAccountingSnapshotV1:
             )
         if (self.active_bbo_generation_id is None) != (self.active_bbo_bid is None):
             raise ValueError("active Testnet BBO generation and bid must be present together")
-        if self.active_bbo_observed_at is not None and not isinstance(self.active_bbo_observed_at, DomainTime):
+        if self.active_bbo_observed_at is not None and not isinstance(
+            self.active_bbo_observed_at, DomainTime
+        ):
             raise TypeError("active BBO observation time must be DomainTime or null")
 
 
@@ -1152,9 +1194,7 @@ class TestnetRecoveryStatusV1:
         if type(self.account_reconciliation) is not TestnetAccountReconciliationStatusV1:
             raise TypeError("Testnet recovery status requires typed account reconciliation")
         expected_ready = (
-            self.open_managed_orders == 0
-            and not unresolved
-            and self.account_reconciliation.ready
+            self.open_managed_orders == 0 and not unresolved and self.account_reconciliation.ready
         )
         if self.ready != expected_ready:
             raise ValueError("Testnet recovery readiness conflicts with unresolved facts")
@@ -1310,8 +1350,12 @@ class TestnetPlanAdmissionV1:
         if not self.account_scope_id:
             raise ValueError("Testnet plan admission requires an account scope")
         for name in (
-            "generation_id", "preview_digest", "authorization_id",
-            "decision_fingerprint", "safety_fingerprint", "intent_fingerprint",
+            "generation_id",
+            "preview_digest",
+            "authorization_id",
+            "decision_fingerprint",
+            "safety_fingerprint",
+            "intent_fingerprint",
         ):
             _require_sha256(getattr(self, name), name=name.replace("_", " "))
         intents = tuple(self.intents)
@@ -1330,7 +1374,9 @@ class TestnetPlanAdmissionV1:
             for intent in intents
         )
         if not intents or not (canonical or diagnostic):
-            raise ValueError("Testnet plan admission requires one canonical or diagnostic placement kind")
+            raise ValueError(
+                "Testnet plan admission requires one canonical or diagnostic placement kind"
+            )
         if len({intent.command_id for intent in intents}) != len(intents):
             raise ValueError("Testnet plan admission cannot repeat a command identity")
         expected = content_identity("testnet-authorized-command-intents/v1", intents)
@@ -1385,7 +1431,9 @@ class TestnetFillReactionAdmissionV1:
             or self.intent.exact_order_intent is None
             or self.intent.exact_order_intent.role not in {"paired_sell", "replacement_buy"}
         ):
-            raise ValueError("fill-reaction admission requires one canonical paired Testnet command")
+            raise ValueError(
+                "fill-reaction admission requires one canonical paired Testnet command"
+            )
 
     @property
     def identity(self) -> str:
@@ -1461,7 +1509,9 @@ class TestnetFillConsequenceResolutionV1:
                 or self.intent.exact_order_intent is None
                 or self.intent.exact_order_intent.role not in {"paired_sell", "replacement_buy"}
             ):
-                raise ValueError("admitted Testnet fill consequence must be canonical strategy intent")
+                raise ValueError(
+                    "admitted Testnet fill consequence must be canonical strategy intent"
+                )
         else:
             if self.reason is None:
                 raise ValueError("blocked Testnet fill consequence requires a durable reason")
@@ -1524,9 +1574,12 @@ class RuntimeIngressItem:
                 or any(
                     item is not None
                     for item in (
-                        self.adaptation_observation, self.command_observation,
-                        self.market_event, self.market_data_generation,
-                        self.safety_source_evidence, self.aggregate_trade_observation,
+                        self.adaptation_observation,
+                        self.command_observation,
+                        self.market_event,
+                        self.market_data_generation,
+                        self.safety_source_evidence,
+                        self.aggregate_trade_observation,
                     )
                 )
             ):
@@ -1552,7 +1605,9 @@ class RuntimeIngressItem:
                 or self.event.correlation_id != request.managed_order_id
                 or self.event.payload != expected_payload
             ):
-                raise ValueError("Testnet cancel request event conflicts with its registry evidence")
+                raise ValueError(
+                    "Testnet cancel request event conflicts with its registry evidence"
+                )
             return
         if self.kind is IngressItemKind.TESTNET_PLAN_ADMISSION:
             admission = self.testnet_plan_admission
@@ -1565,9 +1620,12 @@ class RuntimeIngressItem:
                 or any(
                     item is not None
                     for item in (
-                        self.adaptation_observation, self.command_observation,
-                        self.market_event, self.market_data_generation,
-                        self.safety_source_evidence, self.aggregate_trade_observation,
+                        self.adaptation_observation,
+                        self.command_observation,
+                        self.market_event,
+                        self.market_data_generation,
+                        self.safety_source_evidence,
+                        self.aggregate_trade_observation,
                     )
                 )
             ):
@@ -1590,45 +1648,50 @@ class RuntimeIngressItem:
                 or self.event.correlation_id != admission.authorization_id
                 or self.event.payload != expected_payload
             ):
-                raise ValueError("Testnet plan admission event conflicts with its exact authorization")
+                raise ValueError(
+                    "Testnet plan admission event conflicts with its exact authorization"
+                )
             return
         if self.kind is IngressItemKind.TESTNET_FILL_REACTION_ADMISSION:
-            admission = self.testnet_fill_reaction_admission
+            reaction = self.testnet_fill_reaction_admission
             if (
                 self.schema_version != "runtime-ingress-item/v8"
-                or type(admission) is not TestnetFillReactionAdmissionV1
+                or type(reaction) is not TestnetFillReactionAdmissionV1
                 or any(item is not None for item in testnet_observations)
                 or self.testnet_plan_admission is not None
                 or self.testnet_cancel_request is not None
                 or any(
                     item is not None
                     for item in (
-                        self.adaptation_observation, self.command_observation,
-                        self.market_event, self.market_data_generation,
-                        self.safety_source_evidence, self.aggregate_trade_observation,
+                        self.adaptation_observation,
+                        self.command_observation,
+                        self.market_event,
+                        self.market_data_generation,
+                        self.safety_source_evidence,
+                        self.aggregate_trade_observation,
                     )
                 )
             ):
                 raise ValueError("Testnet fill-reaction admission requires only its typed event")
             expected_payload = {
-                "admission_identity": admission.identity,
-                "account_scope_id": admission.account_scope_id,
-                "generation_id": admission.generation_id,
-                "preview_digest": admission.preview_digest,
-                "authorization_id": admission.authorization_id,
-                "source_execution_identity": admission.source_execution_identity,
-                "source_managed_order_id": admission.source_managed_order_id,
-                "decision_fingerprint": admission.decision_fingerprint,
-                "safety_fingerprint": admission.safety_fingerprint,
-                "consequence_proof_id": admission.consequence_proof_id,
-                "command_id": admission.intent.command_id,
+                "admission_identity": reaction.identity,
+                "account_scope_id": reaction.account_scope_id,
+                "generation_id": reaction.generation_id,
+                "preview_digest": reaction.preview_digest,
+                "authorization_id": reaction.authorization_id,
+                "source_execution_identity": reaction.source_execution_identity,
+                "source_managed_order_id": reaction.source_managed_order_id,
+                "decision_fingerprint": reaction.decision_fingerprint,
+                "safety_fingerprint": reaction.safety_fingerprint,
+                "consequence_proof_id": reaction.consequence_proof_id,
+                "command_id": reaction.intent.command_id,
             }
             if (
                 self.event.schema != "testnet-fill-reaction-admission/v1"
                 or self.event.source.system != "testnet-runtime"
                 or self.event.source.stream != "canonical-fill-reaction"
-                or self.event.source_event_key != admission.source_execution_identity
-                or self.event.correlation_id != admission.authorization_id
+                or self.event.source_event_key != reaction.source_execution_identity
+                or self.event.correlation_id != reaction.authorization_id
                 or self.event.payload != expected_payload
             ):
                 raise ValueError("Testnet fill-reaction event conflicts with its exact proof")
@@ -1638,11 +1701,14 @@ class RuntimeIngressItem:
                 raise ValueError("Testnet authenticated ingress requires schema v5")
             if not any(observation is not None for observation in testnet_observations):
                 raise ValueError("Testnet authenticated ingress requires an observation")
-            if any(observation is not None and type(observation) is not expected for observation, expected in zip(
-                testnet_observations,
-                (TestnetOrderUpdate, TestnetExecution, TestnetAccountState),
-                strict=True,
-            )):
+            if any(
+                observation is not None and type(observation) is not expected
+                for observation, expected in zip(
+                    testnet_observations,
+                    (TestnetOrderUpdate, TestnetExecution, TestnetAccountState),
+                    strict=True,
+                )
+            ):
                 raise TypeError("Testnet ingress observations must use their exact typed contracts")
             if any(
                 observation is not None
@@ -1668,7 +1734,9 @@ class RuntimeIngressItem:
                 raise ValueError("combined Testnet observations must share environment and scope")
             accepted_identities = {
                 _testnet_authenticated_ingress_identity(
-                    self.testnet_order_update, self.testnet_execution, self.testnet_account_state,
+                    self.testnet_order_update,
+                    self.testnet_execution,
+                    self.testnet_account_state,
                     distinguish_order_query=distinguish,
                 )
                 for distinguish in (False, True)
@@ -1681,7 +1749,10 @@ class RuntimeIngressItem:
                 or self.event.payload.get("semantic_identity") != self.event.source_event_key
             ):
                 raise ValueError("Testnet authenticated ingress event identity is inconsistent")
-            if self.testnet_execution is not None and self.testnet_execution.managed_order_id is not None:
+            if (
+                self.testnet_execution is not None
+                and self.testnet_execution.managed_order_id is not None
+            ):
                 raise ValueError("Testnet execution managed ownership is resolved only by runtime")
             return
         if any(observation is not None for observation in testnet_observations):
@@ -1939,6 +2010,21 @@ def testnet_managed_order_id_for_exact_intent(exact: ExactOrderIntent) -> str:
     if exact.role == "paired_sell":
         if exact.paired_obligation_id is None:
             raise ValueError("paired SELL identity requires its pair obligation")
+        # A stopped order is terminal. A separate restoration decision must
+        # never inherit its managed or venue client ID, even at equal size.
+        if exact.cause_id.startswith("restored-exit/"):
+            from gridlab.canonical.order_decisions import _strategy_intent_id
+
+            source = exact.cause_id.removeprefix("restored-exit/")
+            if (
+                exact.strategy_intent_id != _strategy_intent_id(exact)
+                or not source.startswith("sha256:")
+                or len(source) != 71
+            ):
+                raise ValueError("invalid restored SELL cause or strategy identity")
+            if exact.side != "SELL" or not exact.origin_order_id or not exact.lot_id:
+                raise ValueError("restored paired SELL requires original lot provenance")
+            return content_identity("testnet-restored-order/v1", source)
         return content_identity(
             "cumulative-paired-order/v2",
             {
@@ -1949,9 +2035,7 @@ def testnet_managed_order_id_for_exact_intent(exact: ExactOrderIntent) -> str:
     if exact.role == "replacement_buy":
         if exact.paired_obligation_id is None:
             raise ValueError("replacement BUY identity requires its pair obligation")
-        return content_identity(
-            "fixed-principal-replacement/v1", exact.paired_obligation_id
-        )
+        return content_identity("fixed-principal-replacement/v1", exact.paired_obligation_id)
     return content_identity(
         "testnet-managed-order-identity/v1",
         {
@@ -2023,7 +2107,9 @@ class ManagedCommandIntent:
                 raise ValueError("v3 command intent requires canonical Testnet strategy provenance")
             expected_order_id = testnet_managed_order_id_for_exact_intent(exact)
             if self.managed_order_id != expected_order_id:
-                raise ValueError("Testnet managed order identity does not match canonical strategy intent")
+                raise ValueError(
+                    "Testnet managed order identity does not match canonical strategy intent"
+                )
             if (
                 self.active_epoch_id != exact.epoch_id
                 or self.proposed_epoch_id is not None
@@ -2131,7 +2217,9 @@ class TestnetCancelRequestV1:
         if self.schema_version != "testnet-cancel-request/v1":
             raise ValueError("unsupported Testnet cancel request schema")
         for name in (
-            "generation_id", "managed_order_id", "placement_command_id",
+            "generation_id",
+            "managed_order_id",
+            "placement_command_id",
         ):
             _require_sha256(getattr(self, name), name=name.replace("_", " "))
         if not self.account_scope_id or not self.client_order_id or not self.venue_order_id:
@@ -2209,10 +2297,17 @@ class RuntimeSeed:
         if not self.grid_lifecycle:
             raise ValueError("grid lifecycle is required")
         if self.active_epoch is None:
-            if self.environment != "testnet" or type(self.diagnostic_quote_evidence) is not TestnetDiagnosticQuoteEvidenceV1:
-                raise ValueError("epoch-free runtime seeds require explicit Testnet diagnostic quote evidence")
+            if (
+                self.environment != "testnet"
+                or type(self.diagnostic_quote_evidence) is not TestnetDiagnosticQuoteEvidenceV1
+            ):
+                raise ValueError(
+                    "epoch-free runtime seeds require explicit Testnet diagnostic quote evidence"
+                )
             if self.bootstrap_evidence is not None or self.admission_context is not None:
-                raise ValueError("diagnostic runtime seeds cannot claim strategy bootstrap admission")
+                raise ValueError(
+                    "diagnostic runtime seeds cannot claim strategy bootstrap admission"
+                )
         elif self.diagnostic_quote_evidence is not None:
             raise ValueError("strategy runtime seeds cannot carry diagnostic quote evidence")
 
@@ -2264,7 +2359,12 @@ class RuntimeSeed:
     def transition_facts(
         self, observation: AdaptationObservation, *, decision_time: DomainTime | None = None
     ) -> EpochTransitionFacts:
-        if self.active_epoch is None or self.bootstrap_evidence is None or self.admission_context is None or self.safety is None:
+        if (
+            self.active_epoch is None
+            or self.bootstrap_evidence is None
+            or self.admission_context is None
+            or self.safety is None
+        ):
             raise ValueError("diagnostic Testnet seeds do not admit strategy epoch transitions")
         return EpochTransitionFacts(
             schema_version="epoch-transition-facts/v1",
@@ -2376,7 +2476,8 @@ def _testnet_authenticated_ingress_identity(
         "account_state": account_state.state_identity if account_state is not None else None,
     }
     if (
-        distinguish_order_query and order_update is not None
+        distinguish_order_query
+        and order_update is not None
         and order_update.source_channel == "binance-testnet-rest-order-query"
     ):
         # A matching authenticated order query can settle a pending status
@@ -2392,11 +2493,16 @@ def make_testnet_ingress_item(
     account_state: TestnetAccountState | None = None,
 ) -> RuntimeIngressItem:
     """Build one versioned authenticated event, retaining component-level identities."""
-    observations = tuple(item for item in (order_update, execution, account_state) if item is not None)
+    observations = tuple(
+        item for item in (order_update, execution, account_state) if item is not None
+    )
     if not observations:
         raise ValueError("Testnet authenticated ingress requires at least one observation")
     semantic_identity = _testnet_authenticated_ingress_identity(
-        order_update, execution, account_state, distinguish_order_query=True,
+        order_update,
+        execution,
+        account_state,
+        distinguish_order_query=True,
     )
     scope_ids = {
         (item.environment, item.account_scope_id, item.generation_id) for item in observations

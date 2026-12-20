@@ -34,6 +34,7 @@ from gridlab.research.holdout_exposure import (
     historical_baseline_snapshot,
 )
 from gridlab.research.holdout_package import SQLiteHoldoutPackageStore
+from gridlab.research.qualification_policy import QUALIFICATION_POLICY_ID
 from backend.research_holdout_lifecycle import resolve_project_holdout_lifecycle
 
 
@@ -307,6 +308,8 @@ def test_handoff_route_persists_immutable_preparation_only_manifest(
         "gates": "gates-a",
         "multiple_testing": "multiple-testing-a",
         "inspection_inventory_identity": "inventory-a",
+        "qualification_track": "symbol_specific",
+        "qualification_policy_id": QUALIFICATION_POLICY_ID,
     }
     now = datetime.now(timezone.utc)
     project = ResearchProject(
@@ -326,6 +329,8 @@ def test_handoff_route_persists_immutable_preparation_only_manifest(
         {
             "candidate": candidate_ref,
             "search_family_identity": "family-a",
+            "qualification_track": "symbol_specific",
+            "qualification_policy_id": QUALIFICATION_POLICY_ID,
             "evidence_identities": evidence_ids,
             "ranking_policy_identity": "ticket60-hard-gates-then-search-lexicographic/v2",
             "rationale": "Synthetic route test only.",
@@ -371,11 +376,14 @@ def test_handoff_route_persists_immutable_preparation_only_manifest(
         candidates=[selected],
         selection=SimpleNamespace(id=decision_id),
         search_family_identity="family-a",
+        qualification_track="symbol_specific",
         evidence_identities={
             key: evidence_ids[key]
             for key in (
                 "search_family",
                 "inspection_inventory_identity",
+                "qualification_track",
+                "qualification_policy_id",
                 "complete_family_snapshot",
                 "source_dataset",
                 "source_range",
@@ -543,6 +551,8 @@ def test_handoff_route_fails_closed_without_unseen_lifecycle(
         "search_family": "family-b",
         "complete_family_snapshot": "snapshot-b",
         "inspection_inventory_identity": "inventory-b",
+        "qualification_track": "symbol_specific",
+        "qualification_policy_id": QUALIFICATION_POLICY_ID,
         "candidate_result": "result-b",
         "candidate_configuration": "config-b",
         "configuration": "config-b",
@@ -560,6 +570,8 @@ def test_handoff_route_fails_closed_without_unseen_lifecycle(
         {
             "candidate": candidate,
             "search_family_identity": "family-b",
+            "qualification_track": "symbol_specific",
+            "qualification_policy_id": QUALIFICATION_POLICY_ID,
             "evidence_identities": ids,
         },
     )
@@ -600,6 +612,8 @@ def test_handoff_route_fails_closed_without_unseen_lifecycle(
             for key in (
                 "search_family",
                 "inspection_inventory_identity",
+                "qualification_track",
+                "qualification_policy_id",
                 "complete_family_snapshot",
             )
         },
@@ -721,6 +735,8 @@ def test_candidate_get_reports_preparation_readiness_from_resolved_backend_evide
     }
     panel_artifact = {
         "schema": "panel-regime-adverse-evidence/v1",
+        "qualification_track": "symbol_specific",
+        "qualification_policy_id": QUALIFICATION_POLICY_ID,
         "identity": {
             "artifact_id": "panel-artifact",
             "execution_configuration_identity": "exec-get",
@@ -742,6 +758,8 @@ def test_candidate_get_reports_preparation_readiness_from_resolved_backend_evide
         range_identity="source-range",
         calendar_identity="calendar-get",
         producer_identity=PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+        qualification_track="symbol_specific",
+        qualification_policy_id=QUALIFICATION_POLICY_ID,
         fold_selection=SimpleNamespace(search_family_identity=family),
     )
     panel_job = SimpleNamespace(
@@ -749,6 +767,8 @@ def test_candidate_get_reports_preparation_readiness_from_resolved_backend_evide
         result=panel_artifact,
         request=SimpleNamespace(
             candidate_binding=binding,
+            qualification_track="symbol_specific",
+            qualification_policy_id=QUALIFICATION_POLICY_ID,
             dataset_id="archive-data-get",
             start=selection.requested_start,
             end=selection.requested_end,

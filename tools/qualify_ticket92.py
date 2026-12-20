@@ -267,9 +267,9 @@ def _render(payload: dict[str, Any]) -> str:
         if name == "selected-canonical-replay":
             boundary = "1 trial; ≤525,600 bars"
         elif name == "bounded-canonical-search":
-            boundary = "≤512 total canonical replays; ≤129,600 bars; ≤8 finalists"
+            boundary = "≤32 total canonical replays; ≤129,600 bars; ≤8 finalists"
         elif name == "compact-staged-family":
-            boundary = "≤10,000 compact rows; ≤512 total canonical replays"
+            boundary = "≤10,000 compact rows; ≤32 total canonical replays"
         else:
             boundary = "10,000 canonical trials"
         lines.append(
@@ -288,7 +288,7 @@ def _render(payload: dict[str, Any]) -> str:
             "| --- | ---: | --- |",
             f"| Warm 93,000-bar canonical replay | {payload['replay']['93000']['warm_seconds']['median']:.6f}s; RSS {payload['replay']['93000']['peak_rss_bytes']['median']:.0f} B | Ticket 79 raw measurement; exact current-host inputs |",
             f"| Warm 525,600-bar canonical replay | {payload['replay']['525600']['warm_seconds']['median']:.6f}s; RSS {payload['replay']['525600']['peak_rss_bytes']['median']:.0f} B | Ticket 79 raw measurement; exact current-host inputs |",
-            f"| 512-trial / 90-day family | {payload['trial_families']['512']['elapsed_seconds']['median']:.6f}s; CPU {payload['trial_families']['512']['cpu_utilization_percent']['median']:.3f}%; memory {payload['trial_families']['512']['memory_high_water_bytes']} B | Ticket 79 raw measurement; exact current-host inputs |",
+            f"| 32-trial / 90-day family | {payload['trial_families']['32']['elapsed_seconds']['median']:.6f}s; CPU {payload['trial_families']['32']['cpu_utilization_percent']['median']:.3f}%; memory {payload['trial_families']['32']['memory_high_water_bytes']} B | Ticket 79 raw measurement; exact current-host inputs |",
             f"| Bounded production path | {production['first_elapsed_seconds']:.6f}s; {production['bounded_trial_count']} trials; {production['immutable_artifact_bindings']} artifact bindings | current scoped implementation |",
             f"| Restart/cache reuse | executed {production['second_executed_trials']}; reused {production['second_reused_trials']}; cache reuse `{production['cache_reused_after_restart']}` | proven |",
             f"| Artifact sealing / disk growth | {staged['artifact_sealing_seconds']:.6f}s; {staged['database_growth_bytes']} B | raw staged evidence |",

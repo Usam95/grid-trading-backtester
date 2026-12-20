@@ -114,7 +114,7 @@ def test_search_request_validation_returns_safe_typed_error(monkeypatch):
     detail = response.json()["detail"]
     assert detail["code"] == "invalid_search_plan"
     assert detail["retryable"] is False
-    assert "preview Search again" in detail["guidance"]
+    assert "Review the Search preview" in detail["guidance"]
     assert "private_stage_name" not in response.text
 
 

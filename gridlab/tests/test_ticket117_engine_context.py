@@ -18,7 +18,7 @@ from gridlab.core.actions import GridOrderIntent
 from gridlab.core.enums import OrderType, Side
 from gridlab.core.models import Order
 
-from conftest import ds, make_candles
+from engine_candles import ds, make_candles
 
 
 class _NoActionStrategy(Strategy):

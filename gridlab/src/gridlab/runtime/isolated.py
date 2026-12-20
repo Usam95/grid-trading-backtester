@@ -13,7 +13,21 @@ import shutil
 import sqlite3
 import time
 import uuid
-from typing import Any, Callable, NoReturn, Protocol, Sequence, Union, cast, get_args, get_origin, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Literal,
+    NoReturn,
+    Protocol,
+    Sequence,
+    TypeGuard,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 import types
 from urllib.parse import urlsplit
 
@@ -803,9 +817,7 @@ class RuntimeProjection:
             runtime_phase=runtime_phase,
             grid_lifecycle=seed.grid_lifecycle,
             safety_posture=(
-                seed.safety.posture
-                if seed.safety is not None
-                else SafetyPosture.FROZEN
+                seed.safety.posture if seed.safety is not None else SafetyPosture.FROZEN
             ),
             decision_readiness=readiness,
             dispatch_interlock_active=dispatch_interlock,
@@ -820,9 +832,7 @@ class RuntimeProjection:
             operator_emergency_latched=False,
             operator_stop_disposition=None,
             engineering_paper_active_epoch=(
-                seed.active_epoch
-                if seed.environment == "ENGINEERING_PAPER"
-                else None
+                seed.active_epoch if seed.environment == "ENGINEERING_PAPER" else None
             ),
             paper_epoch_transition_state=(
                 EngineeringPaperEpochTransitionStateV1(
@@ -895,8 +905,13 @@ class RuntimeJournalEntry:
             raise ValueError("runtime journal fingerprint is invalid")
 
 
+if TYPE_CHECKING:
+    from gridlab.runtime.testnet import TestnetPlanConsequenceAuthorization
+
+
 class ModeAdapter(Protocol):
-    environment: str
+    @property
+    def environment(self) -> str: ...
 
     def dispatch(
         self,
@@ -905,6 +920,22 @@ class ModeAdapter(Protocol):
         attempt_number: int,
         dispatched_at: DomainTime,
     ) -> AdapterDispatchResult: ...
+
+
+class _TestnetAdapter(ModeAdapter, Protocol):
+    def dispatch(
+        self,
+        command: ManagedCommandIntent,
+        *,
+        attempt_number: int,
+        dispatched_at: DomainTime,
+        follow_on_authorization: TestnetPlanConsequenceAuthorization | None = None,
+    ) -> AdapterDispatchResult: ...
+
+
+def _is_testnet_adapter(adapter: ModeAdapter) -> TypeGuard[_TestnetAdapter]:
+    """The Testnet mode contract includes the persisted consequence proof."""
+    return getattr(adapter, "environment", None) == "testnet"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1867,6 +1898,7 @@ def _decode_safety_source_evidence(
     payload_sha256 = hashlib.sha256(raw_payload).hexdigest()
     if payload_sha256 != payload["payload_sha256"]:
         raise ValueError("Binance safety evidence payload checksum is invalid")
+    evidence: BinanceServerTimeEvidenceV1 | BinanceExchangeInfoEvidenceV1
     if evidence_type == "server-time":
         evidence = BinanceServerTimeEvidenceV1(
             policy_identity=str(payload["policy_identity"]),
@@ -1994,9 +2026,7 @@ def _encode_ingress_item(value: RuntimeIngressItem) -> dict[str, Any]:
             value.market_data_generation
         )
     elif value.kind is IngressItemKind.TESTNET_AUTHENTICATED_OBSERVATION:
-        payload["testnet_order_update"] = _encode_testnet_order_update(
-            value.testnet_order_update
-        )
+        payload["testnet_order_update"] = _encode_testnet_order_update(value.testnet_order_update)
         payload["testnet_execution"] = _encode_testnet_execution(value.testnet_execution)
         payload["testnet_account_state"] = _encode_testnet_account_state(
             value.testnet_account_state
@@ -2017,19 +2047,19 @@ def _encode_ingress_item(value: RuntimeIngressItem) -> dict[str, Any]:
         }
     elif value.kind is IngressItemKind.TESTNET_FILL_REACTION_ADMISSION:
         assert value.testnet_fill_reaction_admission is not None
-        admission = value.testnet_fill_reaction_admission
+        reaction = value.testnet_fill_reaction_admission
         payload["testnet_fill_reaction_admission"] = {
-            "schema_version": admission.schema_version,
-            "account_scope_id": admission.account_scope_id,
-            "generation_id": admission.generation_id,
-            "preview_digest": admission.preview_digest,
-            "authorization_id": admission.authorization_id,
-            "source_execution_identity": admission.source_execution_identity,
-            "source_managed_order_id": admission.source_managed_order_id,
-            "decision_fingerprint": admission.decision_fingerprint,
-            "safety_fingerprint": admission.safety_fingerprint,
-            "consequence_proof_id": admission.consequence_proof_id,
-            "intent": _encode_intent(admission.intent),
+            "schema_version": reaction.schema_version,
+            "account_scope_id": reaction.account_scope_id,
+            "generation_id": reaction.generation_id,
+            "preview_digest": reaction.preview_digest,
+            "authorization_id": reaction.authorization_id,
+            "source_execution_identity": reaction.source_execution_identity,
+            "source_managed_order_id": reaction.source_managed_order_id,
+            "decision_fingerprint": reaction.decision_fingerprint,
+            "safety_fingerprint": reaction.safety_fingerprint,
+            "consequence_proof_id": reaction.consequence_proof_id,
+            "intent": _encode_intent(reaction.intent),
         }
     elif value.kind is IngressItemKind.TESTNET_CANCEL_REQUEST:
         assert value.testnet_cancel_request is not None
@@ -2114,15 +2144,18 @@ def _decode_ingress_item(payload: dict[str, Any]) -> RuntimeIngressItem:
             "command_observation",
             "testnet_fill_reaction_admission",
         }
-        if (
-            set(payload) != required
-            or not isinstance(payload["testnet_fill_reaction_admission"], dict)
+        if set(payload) != required or not isinstance(
+            payload["testnet_fill_reaction_admission"], dict
         ):
             raise ValueError("Testnet fill-reaction ingress codec fields are invalid")
     if kind is IngressItemKind.TESTNET_CANCEL_REQUEST:
         required = {
-            "schema_version", "kind", "event", "adaptation_observation",
-            "command_observation", "testnet_cancel_request",
+            "schema_version",
+            "kind",
+            "event",
+            "adaptation_observation",
+            "command_observation",
+            "testnet_cancel_request",
         }
         if set(payload) != required or not isinstance(payload["testnet_cancel_request"], dict):
             raise ValueError("Testnet cancel request ingress codec fields are invalid")
@@ -2130,9 +2163,15 @@ def _decode_ingress_item(payload: dict[str, Any]) -> RuntimeIngressItem:
     admission = None
     if admission_payload is not None:
         if set(admission_payload) != {
-            "schema_version", "account_scope_id", "generation_id", "preview_digest",
-            "authorization_id", "decision_fingerprint", "safety_fingerprint",
-            "intent_fingerprint", "intents",
+            "schema_version",
+            "account_scope_id",
+            "generation_id",
+            "preview_digest",
+            "authorization_id",
+            "decision_fingerprint",
+            "safety_fingerprint",
+            "intent_fingerprint",
+            "intents",
         } or not isinstance(admission_payload["intents"], list):
             raise ValueError("Testnet plan admission payload has missing or unknown fields")
         admission = TestnetPlanAdmissionV1(
@@ -2150,9 +2189,18 @@ def _decode_ingress_item(payload: dict[str, Any]) -> RuntimeIngressItem:
     cancel_request = None
     if cancel_payload is not None:
         if set(cancel_payload) != {
-            "schema_version", "account_scope_id", "generation_id", "managed_order_id",
-            "client_order_id", "venue_order_id", "placement_command_id", "active_epoch_id",
-            "side", "quantity", "price", "requested_at",
+            "schema_version",
+            "account_scope_id",
+            "generation_id",
+            "managed_order_id",
+            "client_order_id",
+            "venue_order_id",
+            "placement_command_id",
+            "active_epoch_id",
+            "side",
+            "quantity",
+            "price",
+            "requested_at",
         }:
             raise ValueError("Testnet cancel request payload has missing or unknown fields")
         cancel_request = TestnetCancelRequestV1(
@@ -2357,13 +2405,17 @@ def _decode_testnet_execution(payload: dict[str, Any]) -> TestnetExecution:
         last_quote_quantity=ExactDecimal.from_payload(payload["last_quote_quantity"]),
         last_price=ExactDecimal.from_payload(payload["last_price"]),
         commission_quantity=ExactDecimal.from_payload(payload["commission_quantity"]),
-        commission_asset=(str(payload["commission_asset"]) if payload["commission_asset"] else None),
+        commission_asset=(
+            str(payload["commission_asset"]) if payload["commission_asset"] else None
+        ),
         exchange_transaction_time=_parse_domain_time(str(payload["exchange_transaction_time"])),
         received_time=_parse_domain_time(str(payload["received_time"])),
         source_channel=str(payload["source_channel"]),
         source_event_identity=str(payload["source_event_identity"]),
         source_payload_sha256=str(payload["source_payload_sha256"]),
-        managed_order_id=(str(payload["managed_order_id"]) if payload["managed_order_id"] else None),
+        managed_order_id=(
+            str(payload["managed_order_id"]) if payload["managed_order_id"] else None
+        ),
     )
 
 
@@ -2398,12 +2450,19 @@ def _decode_testnet_account_state(payload: dict[str, Any]) -> TestnetAccountStat
 
     if not isinstance(payload, dict):
         raise ValueError("Testnet account-state codec payload must be an object")
+    kind = str(payload["observation_kind"])
+    if kind == "account_snapshot":
+        observation_kind: Literal["account_snapshot", "changed_balances"] = "account_snapshot"
+    elif kind == "changed_balances":
+        observation_kind = "changed_balances"
+    else:
+        raise ValueError("Testnet account-state observation kind is invalid")
     return TestnetAccountState(
         schema_version=str(payload["schema_version"]),
         environment=str(payload["environment"]),
         account_scope_id=str(payload["account_scope_id"]),
         generation_id=str(payload["generation_id"]),
-        observation_kind=str(payload["observation_kind"]),
+        observation_kind=observation_kind,
         balances=tuple(
             TestnetAssetBalance(
                 asset=str(item["asset"]),
@@ -2422,7 +2481,7 @@ def _decode_testnet_account_state(payload: dict[str, Any]) -> TestnetAccountStat
 
 
 def _encode_intent(value: ManagedCommandIntent) -> dict[str, Any]:
-    payload = {
+    payload: dict[str, object] = {
         "schema_version": value.schema_version,
         "environment": value.environment,
         "command_kind": value.command_kind.value,
@@ -2784,7 +2843,7 @@ def _decode_projection(payload: dict[str, Any]) -> RuntimeProjection:
     )
 
 
-def _json(payload: dict[str, Any]) -> str:
+def _json(payload: MappingABC[str, object] | list[str] | None) -> str:
     return json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
 
 
@@ -2812,13 +2871,18 @@ def _encode_seed_value(value: Any) -> Any:
     if isinstance(value, tuple):
         return {"$type": "tuple", "items": [_encode_seed_value(item) for item in value]}
     if isinstance(value, frozenset):
-        return {"$type": "frozenset", "items": [_encode_seed_value(item) for item in sorted(value, key=str)]}
+        return {
+            "$type": "frozenset",
+            "items": [_encode_seed_value(item) for item in sorted(value, key=str)],
+        }
     if isinstance(value, list):
         return {"$type": "list", "items": [_encode_seed_value(item) for item in value]}
     if isinstance(value, MappingABC):
         return {
             "$type": "dict",
-            "items": [[_encode_seed_value(key), _encode_seed_value(item)] for key, item in value.items()],
+            "items": [
+                [_encode_seed_value(key), _encode_seed_value(item)] for key, item in value.items()
+            ],
         }
     if is_dataclass(value):
         return {
@@ -2838,7 +2902,13 @@ def _decode_seed_value(payload: Any, expected_type: Any) -> Any:
         if isinstance(payload, dict) and payload.get("$type") in {"tuple", "list", "frozenset"}:
             item_type = payload["$type"]
             values = [_decode_seed_value(item, Any) for item in payload["items"]]
-            return tuple(values) if item_type == "tuple" else frozenset(values) if item_type == "frozenset" else values
+            return (
+                tuple(values)
+                if item_type == "tuple"
+                else frozenset(values)
+                if item_type == "frozenset"
+                else values
+            )
         if isinstance(payload, dict) and payload.get("$type") == "dict":
             return {
                 _decode_seed_value(key, Any): _decode_seed_value(value, Any)
@@ -2863,9 +2933,11 @@ def _decode_seed_value(payload: Any, expected_type: Any) -> Any:
         if isinstance(payload, dict) and "$type" in payload:
             marker = payload["$type"]
             for candidate in candidates:
-                if marker == _typed_seed_name(candidate) or (
-                    candidate is ExactDecimal and marker == "ExactDecimal"
-                ) or (candidate is DomainTime and marker == "DomainTime"):
+                if (
+                    marker == _typed_seed_name(candidate)
+                    or (candidate is ExactDecimal and marker == "ExactDecimal")
+                    or (candidate is DomainTime and marker == "DomainTime")
+                ):
                     return _decode_seed_value(payload, candidate)
         for candidate in candidates:
             try:
@@ -3009,8 +3081,11 @@ def _encode_testnet_context(context: TestnetRuntimeContextV1) -> dict[str, Any]:
             "fee_headroom_quote_equivalent": limits.fee_headroom_quote_equivalent.to_payload(),
             "readiness_deadline_seconds": limits.readiness_deadline_seconds,
             "active_duration_seconds": limits.active_duration_seconds,
-            **({"fill_observation_candidate": limits.fill_observation_candidate}
-               if limits.fill_observation_candidate is not None else {}),
+            **(
+                {"fill_observation_candidate": limits.fill_observation_candidate}
+                if limits.fill_observation_candidate is not None
+                else {}
+            ),
         },
     }
 
@@ -3072,6 +3147,13 @@ def _decode_testnet_context(payload: dict[str, Any]) -> TestnetRuntimeContextV1:
         known_order_ids=tuple(str(item) for item in marker_payload["known_order_ids"]),
         balances_digest=str(marker_payload["balances_digest"]),
     )
+    raw_purpose = str(limits["purpose"])
+    if raw_purpose == "order_lifecycle_smoke":
+        purpose: Literal["order_lifecycle_smoke", "strategy_run"] = "order_lifecycle_smoke"
+    elif raw_purpose == "strategy_run":
+        purpose = "strategy_run"
+    else:
+        raise ValueError("Testnet run purpose is invalid")
     return TestnetRuntimeContextV1(
         schema_version=str(payload["schema_version"]),
         account_scope_id=str(payload["account_scope_id"]),
@@ -3090,12 +3172,10 @@ def _decode_testnet_context(payload: dict[str, Any]) -> TestnetRuntimeContextV1:
         ),
         limits=TestnetRunLimitsV1(
             schema_version=str(limits["schema_version"]),
-            purpose=str(limits["purpose"]),
+            purpose=purpose,
             max_open_managed_orders=int(limits["max_open_managed_orders"]),
             max_new_placement_intents=int(limits["max_new_placement_intents"]),
-            max_order_quote_notional=ExactDecimal.from_payload(
-                limits["max_order_quote_notional"]
-            ),
+            max_order_quote_notional=ExactDecimal.from_payload(limits["max_order_quote_notional"]),
             max_cumulative_quote_notional=(
                 ExactDecimal.from_payload(limits["max_cumulative_quote_notional"])
                 if limits["max_cumulative_quote_notional"] is not None
@@ -3278,11 +3358,15 @@ def apply_ingress_item(
             else CommandLifecycle.CONFIRMED_REJECTED
         )
         venue_order_state = observation.venue_order_state
-        if current.venue_order_state in {
-            VenueOrderState.FILLED,
-            VenueOrderState.CANCELLED,
-            VenueOrderState.REJECTED,
-        } and venue_order_state is VenueOrderState.OPEN:
+        if (
+            current.venue_order_state
+            in {
+                VenueOrderState.FILLED,
+                VenueOrderState.CANCELLED,
+                VenueOrderState.REJECTED,
+            }
+            and venue_order_state is VenueOrderState.OPEN
+        ):
             # A delayed submit acknowledgement cannot roll back an authenticated
             # terminal user-data update already applied to the managed order.
             venue_order_state = current.venue_order_state
@@ -3336,16 +3420,13 @@ def apply_ingress_item(
             "testnet-canonical-plan-admission-transition/v1", transition_payload
         )
     elif item.kind is IngressItemKind.TESTNET_FILL_REACTION_ADMISSION:
-        admission = item.testnet_fill_reaction_admission
-        if seed.environment != "testnet" or admission is None:
+        reaction = item.testnet_fill_reaction_admission
+        if seed.environment != "testnet" or reaction is None:
             raise ValueError("Testnet fill reaction requires the Testnet runtime")
-        if any(
-            existing.command_id == admission.intent.command_id
-            for existing in command_states
-        ):
+        if any(existing.command_id == reaction.intent.command_id for existing in command_states):
             raise ValueError("Testnet fill reaction repeats an existing managed command")
         changed = ManagedCommandState(
-            intent=admission.intent,
+            intent=reaction.intent,
             lifecycle=(
                 CommandLifecycle.DISPATCH_READY
                 if next_phase is RuntimePhase.OPERATING and not next_interlock
@@ -3361,15 +3442,15 @@ def apply_ingress_item(
         command_states = tuple([*command_states, changed])
         transition_payload = {
             "kind": "testnet-canonical-fill-reaction-admission/v1",
-            "admission_identity": admission.identity,
-            "preview_digest": admission.preview_digest,
-            "authorization_id": admission.authorization_id,
-            "source_execution_identity": admission.source_execution_identity,
-            "source_managed_order_id": admission.source_managed_order_id,
-            "decision_fingerprint": admission.decision_fingerprint,
-            "safety_fingerprint": admission.safety_fingerprint,
-            "consequence_proof_id": admission.consequence_proof_id,
-            "command_id": admission.intent.command_id,
+            "admission_identity": reaction.identity,
+            "preview_digest": reaction.preview_digest,
+            "authorization_id": reaction.authorization_id,
+            "source_execution_identity": reaction.source_execution_identity,
+            "source_managed_order_id": reaction.source_managed_order_id,
+            "decision_fingerprint": reaction.decision_fingerprint,
+            "safety_fingerprint": reaction.safety_fingerprint,
+            "consequence_proof_id": reaction.consequence_proof_id,
+            "command_id": reaction.intent.command_id,
         }
         transition_fingerprint = content_identity(
             "testnet-canonical-fill-reaction-transition/v1", transition_payload
@@ -3600,10 +3681,11 @@ class SQLiteModeIsolatedRuntime:
                 if (
                     testnet_context.limits.purpose != "order_lifecycle_smoke"
                     or quote is None
-                    or quote.symbol
-                    != f"{testnet_context.base_asset}{testnet_context.quote_asset}"
+                    or quote.symbol != f"{testnet_context.base_asset}{testnet_context.quote_asset}"
                 ):
-                    raise ValueError("epoch-free Testnet seed requires a matching diagnostic order scope")
+                    raise ValueError(
+                        "epoch-free Testnet seed requires a matching diagnostic order scope"
+                    )
             else:
                 configuration = seed.active_epoch.configuration
                 if (
@@ -3690,6 +3772,7 @@ class SQLiteModeIsolatedRuntime:
                 )
             if seed.environment != "ENGINEERING_PAPER":
                 raise ValueError("Paper capital safety policy requires the isolated Paper mode")
+            assert seed.active_epoch is not None
             paper_capital_safety_policy.assert_matches_run(
                 run_id=seed.run_id,
                 allocation_id=engineering_run_context.allocation_id,
@@ -3734,6 +3817,7 @@ class SQLiteModeIsolatedRuntime:
                     raise ValueError(
                         "engineering run context strategy configuration identity does not match the profile"
                     )
+                assert seed.active_epoch is not None
                 configuration = seed.active_epoch.configuration
                 if (
                     engineering_run_context.symbol != configuration.symbol
@@ -3762,6 +3846,7 @@ class SQLiteModeIsolatedRuntime:
                     raise ValueError(
                         "Engineering Paper execution policy assets differ from run context"
                     )
+                assert seed.active_epoch is not None
                 if (
                     engineering_profile.strategy_configuration_identity
                     != seed.active_epoch.configuration.configuration_id
@@ -3786,17 +3871,18 @@ class SQLiteModeIsolatedRuntime:
                 )
             self._engineering_execution_policy = engineering_execution_policy
         self._initialize()
+        allocation_context = (
+            engineering_run_context if engineering_run_context is not None else testnet_context
+        )
         self._allocation_journal = (
             SQLiteAllocationJournal(
                 self._path,
                 engineering_run_context.run_id
                 if engineering_run_context is not None
                 else seed.run_id,
-                engineering_run_context.allocation_id
-                if engineering_run_context is not None
-                else testnet_context.allocation_id,
+                allocation_context.allocation_id,
             )
-            if engineering_run_context is not None or testnet_context is not None
+            if allocation_context is not None
             else None
         )
 
@@ -3854,8 +3940,7 @@ class SQLiteModeIsolatedRuntime:
             raise TypeError("Testnet recovery overlap must be a tuple of typed observations")
         prior_trade_id = runtime.testnet_last_observed_trade_id
         if prior_trade_id is not None and not any(
-            type(observation) is TestnetExecution
-            and observation.trade_id == prior_trade_id
+            type(observation) is TestnetExecution and observation.trade_id == prior_trade_id
             for observation in authenticated_observations
         ):
             raise ValueError(
@@ -3915,15 +4000,11 @@ class SQLiteModeIsolatedRuntime:
             raise
         finally:
             connection.close()
-        runtime.recover(
-            recovered_at=recovered_at or DomainTime(datetime.now(timezone.utc))
-        )
+        runtime.recover(recovered_at=recovered_at or DomainTime(datetime.now(timezone.utc)))
         return runtime
 
     @classmethod
-    def load_testnet_seed_snapshot(
-        cls, path: str | Path
-    ) -> TestnetRuntimeSeedSnapshotV1:
+    def load_testnet_seed_snapshot(cls, path: str | Path) -> TestnetRuntimeSeedSnapshotV1:
         """Load immutable typed Testnet seed/context for pre-recovery reconciliation."""
         connection = sqlite3.connect(path)
         try:
@@ -3953,8 +4034,7 @@ class SQLiteModeIsolatedRuntime:
         connection = sqlite3.connect(path)
         try:
             row = connection.execute(
-                "SELECT marker_json FROM runtime_testnet_latest_account_marker "
-                "WHERE singleton = 1"
+                "SELECT marker_json FROM runtime_testnet_latest_account_marker WHERE singleton = 1"
             ).fetchone()
         except sqlite3.Error as exc:
             raise ValueError("database does not contain a persisted Testnet runtime") from exc
@@ -4458,7 +4538,8 @@ class SQLiteModeIsolatedRuntime:
             )
             connection.execute("BEGIN IMMEDIATE")
             testnet_budget_columns = {
-                str(row[1]) for row in connection.execute("PRAGMA table_info(runtime_testnet_budget)")
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(runtime_testnet_budget)")
             }
             if "readiness_started_at" not in testnet_budget_columns:
                 connection.execute(
@@ -4767,7 +4848,7 @@ class SQLiteModeIsolatedRuntime:
                 ).fetchone()
                 if stored_context is None:
                     anchor = self._testnet_readiness_started_at
-                    if type(anchor) is not DomainTime:
+                    if anchor is None or type(anchor) is not DomainTime:
                         raise ValueError(
                             "new Testnet runtime requires an authoritative readiness start time"
                         )
@@ -4803,9 +4884,7 @@ class SQLiteModeIsolatedRuntime:
                         (snapshot.schema_version, self._seed.seed_id, snapshot_json),
                     )
                 else:
-                    stored_snapshot = _decode_testnet_seed_snapshot(
-                        json.loads(str(stored_seed[2]))
-                    )
+                    stored_snapshot = _decode_testnet_seed_snapshot(json.loads(str(stored_seed[2])))
                     if (
                         str(stored_seed[0]) != snapshot.schema_version
                         or str(stored_seed[1]) != self._seed.seed_id
@@ -4932,12 +5011,16 @@ class SQLiteModeIsolatedRuntime:
         if processing_sequence != prior_sequence + 1:
             raise ValueError("Paper current evidence processing position is invalid")
         category = _paper_current_evidence_category(item)
-        column = {
-            "aggregate": "aggregate_ingress",
-            "depth": "depth_ingress",
-            "server": "server_ingress",
-            "exchange": "exchange_ingress",
-        }.get(category)
+        column = (
+            {
+                "aggregate": "aggregate_ingress",
+                "depth": "depth_ingress",
+                "server": "server_ingress",
+                "exchange": "exchange_ingress",
+            }.get(category)
+            if category is not None
+            else None
+        )
         assignments = "processing_watermark = ?"
         values: list[Any] = [processing_sequence]
         if column is not None:
@@ -5631,8 +5714,8 @@ class SQLiteModeIsolatedRuntime:
             }:
                 continue
             rung = rung_by_id.get(order.rung_id)
-            reservation = reservations.get(order.order_id)
-            if rung is None or reservation is None:
+            order_reservation = reservations.get(order.order_id)
+            if rung is None or order_reservation is None:
                 refuse(
                     "engineering_paper_current_safety_order_binding_invalid",
                     "order_rung_or_reservation",
@@ -5643,9 +5726,9 @@ class SQLiteModeIsolatedRuntime:
                     "engineering_paper_current_safety_order_price_missing",
                     "order_directional_price",
                 )
-            fully_backed = reservation.native_asset == (
+            fully_backed = order_reservation.native_asset == (
                 context.base_asset if order.side == "SELL" else context.quote_asset
-            ) and reservation.quantity == (
+            ) and order_reservation.quantity == (
                 order.requested_base_quantity
                 if order.side == "SELL"
                 else order.fixed_quote_principal
@@ -5977,7 +6060,7 @@ class SQLiteModeIsolatedRuntime:
             refusal_identity = content_identity(
                 "engineering-paper-current-safety-refusal/v1", reason_facts
             )
-            transition_payload = {
+            transition_payload: dict[str, object] = {
                 "kind": "paper-canonical-order-decision/v1",
                 "profile_kind": "ENGINEERING_PAPER",
                 "evidence_authority": "NON_QUALIFYING",
@@ -6139,7 +6222,7 @@ class SQLiteModeIsolatedRuntime:
                     decision = result.decision
                     refusal_reason = result.refusal_reason
 
-        new_intents = ()
+        new_intents: tuple[ManagedCommandIntent, ...] = ()
         if result is not None and result.refusal_reason is None:
             new_intents = to_managed_command_intents(result)
         follow_on_order_ids = (
@@ -6602,12 +6685,12 @@ class SQLiteModeIsolatedRuntime:
             for obligation in allocation.pair_obligations
         ):
             return False
-        for command in projection.command_states:
-            if command.intent.active_epoch_id != active_epoch.epoch_id:
+        for projected_command in projection.command_states:
+            if projected_command.intent.active_epoch_id != active_epoch.epoch_id:
                 continue
-            if command.lifecycle not in _TERMINAL_ORDER_COMMAND_LIFECYCLES:
+            if projected_command.lifecycle not in _TERMINAL_ORDER_COMMAND_LIFECYCLES:
                 return False
-            if command.venue_order_state is VenueOrderState.UNKNOWN:
+            if projected_command.venue_order_state is VenueOrderState.UNKNOWN:
                 raise _PaperTransitionEvidenceRefusal("paper_transition_command_outcome_unknown")
         pending_outbox = connection.execute("SELECT lifecycle FROM runtime_outbox").fetchall()
         if any(
@@ -6750,13 +6833,13 @@ class SQLiteModeIsolatedRuntime:
         cancellation_batch_ids: list[str] = []
         draining_paired_order_ids: list[str] = []
         command_by_order: dict[str, ManagedCommandState] = {}
-        for command in projection.command_states:
-            if command.intent.active_epoch_id == active_epoch.epoch_id:
+        for projected_command in projection.command_states:
+            if projected_command.intent.active_epoch_id == active_epoch.epoch_id:
                 command_by_order.setdefault(
-                    command.venue_order_id or command.managed_order_id,
-                    command,
+                    projected_command.venue_order_id or projected_command.managed_order_id,
+                    projected_command,
                 )
-                command_by_order.setdefault(command.managed_order_id, command)
+                command_by_order.setdefault(projected_command.managed_order_id, projected_command)
         for order in allocation.managed_orders:
             if order.grid_plan_epoch_id != active_epoch.epoch_id:
                 continue
@@ -7254,6 +7337,7 @@ class SQLiteModeIsolatedRuntime:
         )
         if admission_context is None:
             raise _PaperTransitionEvidenceRefusal("paper_transition_live_admission_context_missing")
+        assert self._seed.safety is not None
         facts = replace(
             self._seed.transition_facts(observation),
             admission_context=admission_context,
@@ -7719,7 +7803,7 @@ class SQLiteModeIsolatedRuntime:
                     reason="paper_safety_blocks_epoch_transition_cancellation",
                     transition_evaluation=transition.to_payload(),
                 )
-            transition_id = content_identity(
+            request_id = content_identity(
                 "engineering-paper-epoch-transition-request/v1",
                 {
                     "run_id": self._seed.run_id,
@@ -7731,7 +7815,7 @@ class SQLiteModeIsolatedRuntime:
             state = replace(
                 state,
                 phase=TransitionPhase.TRANSITION_REQUESTED,
-                transition_id=transition_id,
+                transition_id=request_id,
                 request_observation_id=observation.observation_id,
                 request_observation_time=observation.event_time,
                 transition_requested_at=committed_at,
@@ -7860,6 +7944,7 @@ class SQLiteModeIsolatedRuntime:
                     changed_commands=tuple([*entry.changed_commands, *changed_commands]),
                 )
         if reconciliation_complete:
+            assert projection.paper_epoch_transition_state is not None
             projection = replace(
                 projection,
                 paper_epoch_transition_state=replace(
@@ -8035,6 +8120,11 @@ class SQLiteModeIsolatedRuntime:
         with self._connect() as connection:
             return self._projection(connection)
 
+    def _require_allocation_journal(self) -> SQLiteAllocationJournal:
+        if self._allocation_journal is None:
+            raise ValueError("This operation requires an allocation journal")
+        return self._allocation_journal
+
     def allocation_projection(self) -> AllocationProjection:
         if self._allocation_journal is None:
             raise ValueError("allocation projection requires an Engineering Paper run context")
@@ -8093,11 +8183,16 @@ class SQLiteModeIsolatedRuntime:
         left = epoch.plan.rungs[int(exact.rung_id.removeprefix("rung:"))]
         right = epoch.plan.rungs[int(exact.paired_rung_id.removeprefix("rung:"))]
         if left.buy_price != exact.price or right.sell_price != exact.paired_price:
-            raise ValueError("the reviewed Testnet BUY and paired SELL prices diverge from the epoch")
+            raise ValueError(
+                "the reviewed Testnet BUY and paired SELL prices diverge from the epoch"
+            )
         return evaluate_adjacent_maker_cycle(
-            left=left, right=right, buy_quantity=exact.base_quantity.decimal,
+            left=left,
+            right=right,
+            buy_quantity=exact.base_quantity.decimal,
             principal=exact.fixed_quote_principal.decimal,
-            maker_fee=epoch.configuration.maker_fee, venue_rules=self._seed.venue_rules,
+            maker_fee=epoch.configuration.maker_fee,
+            venue_rules=self._seed.venue_rules,
         )
 
     def testnet_reviewed_initial_buy_cycles(self):
@@ -8110,7 +8205,9 @@ class SQLiteModeIsolatedRuntime:
         if row is None:
             return ()
         intents = (_decode_intent(item) for item in json.loads(str(row[0]))["intents"])
-        return tuple(self._testnet_initial_buy_cycle(intent) for intent in intents if intent.side == "BUY")
+        return tuple(
+            self._testnet_initial_buy_cycle(intent) for intent in intents if intent.side == "BUY"
+        )
 
     def _testnet_canonical_initial_plan(
         self,
@@ -8150,12 +8247,14 @@ class SQLiteModeIsolatedRuntime:
             "SELECT generation_json FROM runtime_testnet_market_generations WHERE active = 1"
         ).fetchall()
         if len(active_market_row) != 1:
-            raise ValueError("Testnet plan preview requires exactly one active public market generation")
-        market_generation = _decode_market_data_generation(
-            json.loads(str(active_market_row[0][0]))
-        )
+            raise ValueError(
+                "Testnet plan preview requires exactly one active public market generation"
+            )
+        market_generation = _decode_market_data_generation(json.loads(str(active_market_row[0][0])))
         if market_generation.source_name != "binance-testnet-public":
-            raise ValueError("Testnet plan preview market source is not the public Testnet namespace")
+            raise ValueError(
+                "Testnet plan preview market source is not the public Testnet namespace"
+            )
 
         latest_kline = None
         for (item_json,) in connection.execute(
@@ -8171,7 +8270,9 @@ class SQLiteModeIsolatedRuntime:
                 and item.market_event.interval == "1m"
                 and self._seed.active_epoch is not None
                 and item.market_event.symbol == self._seed.active_epoch.configuration.symbol
-                and (cause_event_key is None or item.market_event.source_event_key == cause_event_key)
+                and (
+                    cause_event_key is None or item.market_event.source_event_key == cause_event_key
+                )
             ):
                 latest_kline = item.market_event
                 break
@@ -8182,15 +8283,20 @@ class SQLiteModeIsolatedRuntime:
                 details={"cause_event_key": cause_event_key},
             )
         if latest_kline is None:
-            raise ValueError("Testnet initial plan requires an admitted closed Kline in the active generation")
+            raise ValueError(
+                "Testnet initial plan requires an admitted closed Kline in the active generation"
+            )
         if (
             latest_kline.received_time.value > previewed_at.value
             or latest_kline.event_time.value > previewed_at.value
         ):
-            raise ValueError("Testnet initial plan requires a closed Kline received by preview time")
+            raise ValueError(
+                "Testnet initial plan requires a closed Kline received by preview time"
+            )
         if (
             cause_event_key is None
-            and previewed_at.value - latest_kline.event_time.value > self._ingress_policy.max_freshness
+            and previewed_at.value - latest_kline.event_time.value
+            > self._ingress_policy.max_freshness
         ):
             raise TestnetStartRefusal(
                 "MARKET_EVIDENCE_STALE",
@@ -8206,7 +8312,9 @@ class SQLiteModeIsolatedRuntime:
             "FROM runtime_testnet_latest_bbo WHERE singleton = 1"
         ).fetchone()
         if bbo is None or str(bbo[0]) != market_generation.source_identity:
-            raise ValueError("Testnet initial plan requires a BBO from the active market generation")
+            raise ValueError(
+                "Testnet initial plan requires a BBO from the active market generation"
+            )
         if self._seed.active_epoch is None:
             raise ValueError("diagnostic Testnet runs do not admit strategy initial plans")
         if str(bbo[1]) != self._seed.active_epoch.configuration.symbol:
@@ -8229,17 +8337,23 @@ class SQLiteModeIsolatedRuntime:
                 },
             )
 
-        if connection.execute(
-            "SELECT 1 FROM runtime_testnet_account_states "
-            "WHERE observation_kind = 'account_snapshot' LIMIT 1"
-        ).fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM runtime_testnet_account_states "
+                "WHERE observation_kind = 'account_snapshot' LIMIT 1"
+            ).fetchone()
+            is None
+        ):
             raise ValueError("Testnet initial plan requires a persisted complete account snapshot")
         reconciliation_reason = self._testnet_account_reconciliation_reason(
             connection,
             at=readiness_at or previewed_at,
         )
         if reconciliation_reason is not None:
-            raise ValueError("Testnet initial plan is blocked by account reconciliation: " + reconciliation_reason)
+            raise ValueError(
+                "Testnet initial plan is blocked by account reconciliation: "
+                + reconciliation_reason
+            )
         if self._allocation_journal is None:
             raise ValueError("Testnet initial plan requires the durable allocation journal")
         allocation = self._allocation_journal._projection(connection)
@@ -8387,7 +8501,9 @@ class SQLiteModeIsolatedRuntime:
             assert intent.price is not None
             notional = intent.price.decimal * intent.quantity.decimal
             if notional > context.limits.max_order_quote_notional.decimal:
-                raise ValueError("canonical initial plan exceeds the Testnet per-order notional cap")
+                raise ValueError(
+                    "canonical initial plan exceeds the Testnet per-order notional cap"
+                )
             if context.limits.fill_observation_candidate is not None:
                 cycle = self._testnet_initial_buy_cycle(intent)
                 sell_notional = cycle.paired_sell_notional.decimal
@@ -8442,8 +8558,6 @@ class SQLiteModeIsolatedRuntime:
         diagnostic_readiness: TestnetDiagnosticReadinessV1 | None = None,
     ):
         """Persist a strategy or epoch-free diagnostic Testnet preview for review."""
-        from gridlab.runtime.testnet import TestnetPlanPreview
-
         self.testnet_context
         if not isinstance(previewed_at, DomainTime) or not isinstance(expires_at, DomainTime):
             raise TypeError("Testnet preview boundaries must be DomainTime values")
@@ -8461,7 +8575,9 @@ class SQLiteModeIsolatedRuntime:
             # a changed plan requires a new run.
             if self.is_testnet_diagnostic_order:
                 if safety_evaluation is not None or diagnostic_readiness is None:
-                    raise ValueError("diagnostic Testnet preview requires typed readiness and no strategy safety object")
+                    raise ValueError(
+                        "diagnostic Testnet preview requires typed readiness and no strategy safety object"
+                    )
                 preview, intents, decision_fingerprint, safety_fingerprint = (
                     self._testnet_diagnostic_initial_plan(
                         connection,
@@ -8546,7 +8662,9 @@ class SQLiteModeIsolatedRuntime:
                 "WHERE singleton = 1"
             ).fetchone()
             if row is None:
-                raise ValueError("Testnet initial plan must be explicitly previewed before confirmation")
+                raise ValueError(
+                    "Testnet initial plan must be explicitly previewed before confirmation"
+                )
             preview = TestnetPlanPreview.from_payload(json.loads(str(row[0])))
             if preview.schema_version != "testnet-plan-preview/v2":
                 raise ValueError("legacy v1 previews cannot authorize canonical Testnet placements")
@@ -8593,8 +8711,14 @@ class SQLiteModeIsolatedRuntime:
                     },
                 )
             if self.is_testnet_diagnostic_order:
-                if safety_evaluation is not None or type(diagnostic_readiness) is not TestnetDiagnosticReadinessV1:
-                    raise ValueError("diagnostic Testnet START requires current typed readiness only")
+                if (
+                    safety_evaluation is not None
+                    or diagnostic_readiness is None
+                    or type(diagnostic_readiness) is not TestnetDiagnosticReadinessV1
+                ):
+                    raise ValueError(
+                        "diagnostic Testnet START requires current typed readiness only"
+                    )
                 current_preview = preview
                 current_intents = saved_intents
                 decision_fingerprint = diagnostic_readiness.identity
@@ -8615,9 +8739,12 @@ class SQLiteModeIsolatedRuntime:
                 )
                 if (
                     len(current_intents) != 1
-                    or current_intents[0].command_kind is not CommandIntentKind.DIAGNOSTIC_LIMIT_ORDER
+                    or current_intents[0].command_kind
+                    is not CommandIntentKind.DIAGNOSTIC_LIMIT_ORDER
                 ):
-                    raise ValueError("diagnostic Testnet preview must contain exactly one diagnostic order")
+                    raise ValueError(
+                        "diagnostic Testnet preview must contain exactly one diagnostic order"
+                    )
                 self._validate_testnet_diagnostic_intent(
                     connection,
                     current_intents[0],
@@ -8631,16 +8758,22 @@ class SQLiteModeIsolatedRuntime:
             else:
                 if diagnostic_readiness is not None:
                     raise ValueError("strategy Testnet START cannot consume diagnostic readiness")
+                assert self._seed.active_epoch is not None
+                initial_intent = saved_intents[0].exact_order_intent if saved_intents else None
+                if saved_intents and initial_intent is None:
+                    raise ValueError("Testnet strategy preview requires an exact order intent")
                 fresh_preview_expiry = DomainTime(committed_at.value + timedelta(seconds=1))
-                current_preview, decision, current_intents, safety = self._testnet_canonical_initial_plan(
-                    connection,
-                    previewed_at=committed_at,
-                    expires_at=fresh_preview_expiry,
-                    readiness_at=committed_at,
-                    safety_evaluation=safety_evaluation,
-                    cause_event_key=(
-                        saved_intents[0].exact_order_intent.cause_id if saved_intents else None
-                    ),
+                current_preview, decision, current_intents, safety = (
+                    self._testnet_canonical_initial_plan(
+                        connection,
+                        previewed_at=committed_at,
+                        expires_at=fresh_preview_expiry,
+                        readiness_at=committed_at,
+                        safety_evaluation=safety_evaluation,
+                        cause_event_key=initial_intent.cause_id
+                        if initial_intent is not None
+                        else None,
+                    )
                 )
                 if (
                     safety.decision_time.value > committed_at.value
@@ -8715,7 +8848,8 @@ class SQLiteModeIsolatedRuntime:
                     changed = tuple(
                         name
                         for name in reviewed_terms.__dataclass_fields__
-                        if getattr(reviewed_fingerprint_terms, name) != getattr(reviewed_terms, name)
+                        if getattr(reviewed_fingerprint_terms, name)
+                        != getattr(reviewed_terms, name)
                     )
                     raise TestnetStartRefusal(
                         "PLAN_TERMS_CHANGED",
@@ -8806,7 +8940,8 @@ class SQLiteModeIsolatedRuntime:
                 or preview.allocation_id != context.allocation_id
                 or preview.configuration_id != configuration_id
                 or preview.epoch_id != self._seed.runtime_scope_id
-                or preview.risk_limits_identity != content_identity("testnet-run-limits/v1", context.limits)
+                or preview.risk_limits_identity
+                != content_identity("testnet-run-limits/v1", context.limits)
                 or preview.generation_id != context.generation_id
                 or preview.venue_rules_id != self._seed.venue_rules.evidence_id
             ):
@@ -8820,7 +8955,9 @@ class SQLiteModeIsolatedRuntime:
                     aggressive_allowed=False,
                     at=committed_at,
                 ):
-                    raise ValueError("Testnet authorization does not cover an exact canonical intent")
+                    raise ValueError(
+                        "Testnet authorization does not cover an exact canonical intent"
+                    )
             self._reserve_testnet_placement_intent_budget(connection, current_intents)
             intent_fingerprint = content_identity(
                 "testnet-authorized-command-intents/v1", current_intents
@@ -8868,13 +9005,17 @@ class SQLiteModeIsolatedRuntime:
                 _connection=connection,
             )
             if not receipt.admitted and not receipt.duplicate:
-                raise ValueError("Testnet plan admission was refused by durable ingress backpressure")
+                raise ValueError(
+                    "Testnet plan admission was refused by durable ingress backpressure"
+                )
             if receipt.duplicate:
                 existing_item = connection.execute(
                     "SELECT admission_item_id FROM runtime_testnet_plan_state WHERE singleton = 1"
                 ).fetchone()
                 if existing_item is None or existing_item[0] != item.item_id:
-                    raise ValueError("Testnet plan admission item conflicts with durable preview state")
+                    raise ValueError(
+                        "Testnet plan admission item conflicts with durable preview state"
+                    )
             auth_json = _json(authorization.to_payload())
             connection.execute(
                 "UPDATE runtime_testnet_plan_state SET authorization_json = ?, "
@@ -8966,6 +9107,8 @@ class SQLiteModeIsolatedRuntime:
         from gridlab.canonical.adaptation import PriorDecisionEvidence
         from gridlab.canonical.candle_simulation import build_observation_from_closed_candles
 
+        if self._seed.active_epoch is None:
+            raise ValueError("diagnostic Testnet runs do not admit adaptive strategy inputs")
         policy = self._seed.active_epoch.configuration.adaptation_policy
         interval = timedelta(minutes=1)
         if policy.observation_window % interval != timedelta(0):
@@ -8973,8 +9116,6 @@ class SQLiteModeIsolatedRuntime:
         expected_count = max(2, policy.observation_window // interval)
         if expected_count > 120:
             raise ValueError("Testnet adaptation policy exceeds the persisted 120-Kline window")
-        if self._seed.active_epoch is None:
-            raise ValueError("diagnostic Testnet runs do not admit adaptive strategy inputs")
         candles = self._read_testnet_closed_klines(
             connection, limit=120, generation_identity=generation.source_identity
         )
@@ -8982,9 +9123,7 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Testnet adaptation window lacks enough active-generation Klines")
         selected = candles[-expected_count:]
         open_times = tuple(candle.open_time_ms for candle in selected)
-        if open_times != tuple(
-            open_times[0] + index * 60_000 for index in range(expected_count)
-        ):
+        if open_times != tuple(open_times[0] + index * 60_000 for index in range(expected_count)):
             raise ValueError("Testnet adaptation window contains a closed-Kline gap")
         latest = selected[-1]
         if (
@@ -9012,7 +9151,9 @@ class SQLiteModeIsolatedRuntime:
             prior_decision=prior_decision,
         )
         if observation.event_time != latest.candle_bar.closed_at:
-            raise ValueError("Testnet adaptation observation does not end at the latest admitted Kline")
+            raise ValueError(
+                "Testnet adaptation observation does not end at the latest admitted Kline"
+            )
         return observation
 
     def _testnet_fill_consequence_source(
@@ -9038,7 +9179,9 @@ class SQLiteModeIsolatedRuntime:
             item = _decode_ingress_item(json.loads(str(ingress_row[0])))
             execution = item.testnet_execution
             if execution is None or execution.execution_identity != str(trade_identity):
-                raise ValueError("persisted Testnet trade identity has no matching execution ingress")
+                raise ValueError(
+                    "persisted Testnet trade identity has no matching execution ingress"
+                )
             if execution.account_scope_id != self.testnet_context.account_scope_id:
                 raise ValueError("Testnet consequence trade belongs to another account scope")
             if execution.generation_id != self.testnet_context.generation_id:
@@ -9057,7 +9200,7 @@ class SQLiteModeIsolatedRuntime:
         connection: sqlite3.Connection,
     ) -> tuple[TestnetFillConsequenceCandidateV1, ...]:
         projection = self._projection(connection)
-        allocation = self._allocation_journal._projection(connection)
+        allocation = self._require_allocation_journal()._projection(connection)
         strategy_order_ids = {
             state.intent.managed_order_id
             for state in projection.command_states
@@ -9357,10 +9500,17 @@ class SQLiteModeIsolatedRuntime:
                 connection,
                 managed_order_id=managed_order_id,
             )
-        if resolution is None or resolution.disposition is not TestnetFillConsequenceDisposition.ADMITTED:
-            raise RuntimeError("Testnet fill consequence admission did not commit its durable disposition")
+        if (
+            resolution is None
+            or resolution.disposition is not TestnetFillConsequenceDisposition.ADMITTED
+        ):
+            raise RuntimeError(
+                "Testnet fill consequence admission did not commit its durable disposition"
+            )
         if resolution.intent != intent:
-            raise RuntimeError("Testnet fill consequence disposition differs from its admitted command")
+            raise RuntimeError(
+                "Testnet fill consequence disposition differs from its admitted command"
+            )
         return resolution
 
     def _store_testnet_fill_consequence_outcome(
@@ -9419,9 +9569,9 @@ class SQLiteModeIsolatedRuntime:
         committed_at: DomainTime,
     ) -> ManagedCommandIntent:
         """Compatibility wrapper for callers with an already selected source trade."""
-        if not isinstance(source_execution_identity, str) or not source_execution_identity.startswith(
-            "sha256:"
-        ):
+        if not isinstance(
+            source_execution_identity, str
+        ) or not source_execution_identity.startswith("sha256:"):
             raise ValueError("Testnet fill reaction requires an exact trade identity")
         with self._connect() as connection:
             row = connection.execute(
@@ -9438,10 +9588,15 @@ class SQLiteModeIsolatedRuntime:
             committed_at=committed_at,
         )
         if resolution.disposition is TestnetFillConsequenceDisposition.NOT_ELIGIBLE:
-            raise ValueError("Testnet fill reaction requires one reconciled terminal FILLED execution")
+            raise ValueError(
+                "Testnet fill reaction requires one reconciled terminal FILLED execution"
+            )
         if resolution.source_execution_identity != source_execution_identity:
             raise ValueError("Testnet fill reaction source is not the final reconciled execution")
-        if resolution.disposition is not TestnetFillConsequenceDisposition.ADMITTED or resolution.intent is None:
+        if (
+            resolution.disposition is not TestnetFillConsequenceDisposition.ADMITTED
+            or resolution.intent is None
+        ):
             raise ValueError(resolution.reason or "Testnet fill consequence was not admitted")
         return resolution.intent
 
@@ -9473,9 +9628,9 @@ class SQLiteModeIsolatedRuntime:
         )
 
         context = self.testnet_context
-        if not isinstance(source_execution_identity, str) or not source_execution_identity.startswith(
-            "sha256:"
-        ):
+        if not isinstance(
+            source_execution_identity, str
+        ) or not source_execution_identity.startswith("sha256:"):
             raise ValueError("Testnet fill reaction requires an exact trade identity")
         if type(safety_evaluation) is not SafetyEvaluation:
             raise TypeError("Testnet fill reaction requires current formal SafetyEvaluation")
@@ -9517,7 +9672,9 @@ class SQLiteModeIsolatedRuntime:
             if existing is not None:
                 existing_intent = _decode_intent(json.loads(str(existing[0])))
                 if str(existing[1]) != expected_managed_order_id:
-                    raise ValueError("persisted Testnet consequence belongs to another managed order")
+                    raise ValueError(
+                        "persisted Testnet consequence belongs to another managed order"
+                    )
                 resolution_row = connection.execute(
                     "SELECT attempt_count FROM runtime_testnet_fill_consequences "
                     "WHERE managed_order_id = ?",
@@ -9536,9 +9693,12 @@ class SQLiteModeIsolatedRuntime:
                 connection.commit()
                 return existing_intent
 
-            if connection.execute(
-                "SELECT 1 FROM runtime_ingress WHERE processed = 0 LIMIT 1"
-            ).fetchone() is not None:
+            if (
+                connection.execute(
+                    "SELECT 1 FROM runtime_ingress WHERE processed = 0 LIMIT 1"
+                ).fetchone()
+                is not None
+            ):
                 raise ValueError(
                     "pending Testnet ingress must be reconciled before fill-reaction decision"
                 )
@@ -9548,7 +9708,7 @@ class SQLiteModeIsolatedRuntime:
                 "FROM runtime_testnet_budget WHERE singleton = 1"
             ).fetchone()
             projection = self._projection(connection)
-            allocation = self._allocation_journal._projection(connection)
+            allocation = self._require_allocation_journal()._projection(connection)
             if (
                 budget is None
                 or budget[1] is not None
@@ -9581,7 +9741,9 @@ class SQLiteModeIsolatedRuntime:
                 or execution.account_scope_id != context.account_scope_id
                 or execution.generation_id != context.generation_id
             ):
-                raise ValueError("Testnet fill reaction source facts conflict with durable trade identity")
+                raise ValueError(
+                    "Testnet fill reaction source facts conflict with durable trade identity"
+                )
             managed_order_id = str(trade[0])
             execution = replace(execution, managed_order_id=managed_order_id)
             binding = self._testnet_binding_row(
@@ -9590,9 +9752,15 @@ class SQLiteModeIsolatedRuntime:
                 venue_order_id=execution.venue_order_id,
             )
             if binding["managed_order_id"] != managed_order_id:
-                raise ValueError("Testnet fill reaction source no longer matches its order registry")
-            fills = tuple(fill for fill in allocation.fills if fill.fill_id == source_execution_identity)
-            orders = tuple(order for order in allocation.managed_orders if order.order_id == managed_order_id)
+                raise ValueError(
+                    "Testnet fill reaction source no longer matches its order registry"
+                )
+            fills = tuple(
+                fill for fill in allocation.fills if fill.fill_id == source_execution_identity
+            )
+            orders = tuple(
+                order for order in allocation.managed_orders if order.order_id == managed_order_id
+            )
             if (
                 len(fills) != 1
                 or len(orders) != 1
@@ -9602,18 +9770,27 @@ class SQLiteModeIsolatedRuntime:
                 or binding["order_status"] != "FILLED"
                 or binding["reconciliation_required"]
             ):
-                raise ValueError("Testnet fill reaction requires one reconciled terminal FILLED execution")
-            if connection.execute(
-                "SELECT 1 FROM runtime_testnet_unresolved_financial_facts WHERE execution_identity = ?",
-                (source_execution_identity,),
-            ).fetchone() is not None:
-                raise ValueError("unresolved Testnet financial facts cannot produce a follow-on order")
+                raise ValueError(
+                    "Testnet fill reaction requires one reconciled terminal FILLED execution"
+                )
+            if (
+                connection.execute(
+                    "SELECT 1 FROM runtime_testnet_unresolved_financial_facts WHERE execution_identity = ?",
+                    (source_execution_identity,),
+                ).fetchone()
+                is not None
+            ):
+                raise ValueError(
+                    "unresolved Testnet financial facts cannot produce a follow-on order"
+                )
 
             active_market = connection.execute(
                 "SELECT generation_json FROM runtime_testnet_market_generations WHERE active = 1"
             ).fetchall()
             if len(active_market) != 1:
-                raise ValueError("Testnet fill reaction requires one active public market generation")
+                raise ValueError(
+                    "Testnet fill reaction requires one active public market generation"
+                )
             market_generation = _decode_market_data_generation(json.loads(str(active_market[0][0])))
             if market_generation.source_name != "binance-testnet-public":
                 raise ValueError("Testnet fill reaction market generation is not public Testnet")
@@ -9648,7 +9825,9 @@ class SQLiteModeIsolatedRuntime:
                 > timedelta(seconds=5)
             ):
                 self._latch_testnet_stop("testnet_fill_reaction_active_generation_bbo_unready")
-                raise ValueError("Testnet fill reaction requires a fresh BBO from the active generation")
+                raise ValueError(
+                    "Testnet fill reaction requires a fresh BBO from the active generation"
+                )
 
             self._persist_testnet_safety_latches(
                 connection,
@@ -9678,6 +9857,7 @@ class SQLiteModeIsolatedRuntime:
                 generation_id=context.generation_id,
                 fill_id=execution.execution_identity,
             )
+            assert self._seed.active_epoch is not None
             fee_policy_id = content_identity(
                 "testnet-strategy-fee-policy/v1",
                 {
@@ -9735,7 +9915,8 @@ class SQLiteModeIsolatedRuntime:
                         }[order.state],
                         exposure_increasing=order.side == "BUY",
                         inventory_reducing=order.side == "SELL",
-                        terminal_proven=order.state in {
+                        terminal_proven=order.state
+                        in {
                             ManagedOrderState.CANCELLED,
                             ManagedOrderState.FILLED,
                         },
@@ -9743,7 +9924,8 @@ class SQLiteModeIsolatedRuntime:
                     )
                     for order in allocation.managed_orders
                     if order.grid_plan_epoch_id == self._seed.active_epoch.epoch_id
-                    and order.state in {
+                    and order.state
+                    in {
                         ManagedOrderState.ACTIVE,
                         ManagedOrderState.CANCELLATION_PENDING,
                         ManagedOrderState.OUTCOME_UNKNOWN,
@@ -9770,7 +9952,9 @@ class SQLiteModeIsolatedRuntime:
             )
             decision = decide_fill_reaction(request)
             if decision.refusal_reason is not None or len(decision.intents) != 1:
-                reason = decision.refusal_reason or "canonical_fill_reaction_did_not_return_one_intent"
+                reason = (
+                    decision.refusal_reason or "canonical_fill_reaction_did_not_return_one_intent"
+                )
                 raise ValueError("canonical Testnet fill reaction refused: " + reason)
             exact = decision.intents[0]
             if exact.cause_id != execution.execution_identity:
@@ -9809,7 +9993,9 @@ class SQLiteModeIsolatedRuntime:
                     or exact.origin_order_id != obligation.origin_order_id
                     or cycle.pair_obligation_id != obligation.obligation_id
                 ):
-                    raise ValueError("canonical replacement BUY does not bind to its SELL cycle fill")
+                    raise ValueError(
+                        "canonical replacement BUY does not bind to its SELL cycle fill"
+                    )
             else:
                 raise ValueError("canonical Testnet fill reaction returned an unsupported role")
 
@@ -9826,10 +10012,14 @@ class SQLiteModeIsolatedRuntime:
                 or preview.generation_id != context.generation_id
                 or preview.run_id != self._seed.run_id
                 or preview.allocation_id != context.allocation_id
-                or preview.configuration_id != self._seed.active_epoch.configuration.configuration_id
-                or preview.risk_limits_identity != content_identity("testnet-run-limits/v1", context.limits)
+                or preview.configuration_id
+                != self._seed.active_epoch.configuration.configuration_id
+                or preview.risk_limits_identity
+                != content_identity("testnet-run-limits/v1", context.limits)
             ):
-                raise ValueError("Testnet fill reaction plan context no longer matches its authorization")
+                raise ValueError(
+                    "Testnet fill reaction plan context no longer matches its authorization"
+                )
             correlation_id = content_identity(
                 "testnet-fill-reaction-correlation/v1",
                 {
@@ -9877,7 +10067,9 @@ class SQLiteModeIsolatedRuntime:
                 risk_limits_identity=content_identity("testnet-run-limits/v1", context.limits),
                 consequence_authorization=proof,
             ):
-                raise ValueError("Testnet consequence proof does not cover its exact canonical intent")
+                raise ValueError(
+                    "Testnet consequence proof does not cover its exact canonical intent"
+                )
             admission = TestnetFillReactionAdmissionV1(
                 schema_version="testnet-fill-reaction-admission/v1",
                 account_scope_id=context.account_scope_id,
@@ -9926,7 +10118,9 @@ class SQLiteModeIsolatedRuntime:
                 _connection=connection,
             )
             if not receipt.admitted and not receipt.duplicate:
-                raise ValueError("Testnet fill-reaction admission was refused by ingress backpressure")
+                raise ValueError(
+                    "Testnet fill-reaction admission was refused by ingress backpressure"
+                )
             self._reserve_testnet_placement_intent_budget(connection, (intent,))
             connection.execute(
                 "INSERT INTO runtime_testnet_consequence_authorizations "
@@ -9950,7 +10144,9 @@ class SQLiteModeIsolatedRuntime:
                 intent,
                 at=committed_at,
             ):
-                raise ValueError("persisted Testnet follow-on proof failed its runtime integrity check")
+                raise ValueError(
+                    "persisted Testnet follow-on proof failed its runtime integrity check"
+                )
             resolution_row = connection.execute(
                 "SELECT attempt_count FROM runtime_testnet_fill_consequences "
                 "WHERE managed_order_id = ?",
@@ -10018,9 +10214,8 @@ class SQLiteModeIsolatedRuntime:
                 raise ValueError("legacy Testnet previews cannot authorize continuation")
             if preview.preview_digest != preview_digest:
                 raise ValueError("Testnet continuation digest does not match the saved preview")
-            previous_authorization = TestnetPlanAuthorization.from_payload(
-                json.loads(str(row[4]))
-            )
+            previous_authorization = TestnetPlanAuthorization.from_payload(json.loads(str(row[4])))
+            assert self._seed.active_epoch is not None
             if (
                 previous_authorization.schema_version != "testnet-plan-authorization/v2"
                 or previous_authorization.preview_digest == ""
@@ -10060,13 +10255,10 @@ class SQLiteModeIsolatedRuntime:
                 raise ValueError("Testnet continuation requires an explicit confirmed safe START")
             readiness_started = _parse_domain_time(str(budget[0]))
             active_since = _parse_domain_time(str(budget[1]))
-            if (
-                continued_at.value < readiness_started.value
-                or (
-                    not context.limits.extended_strategy_duration
-                    and continued_at.value - readiness_started.value
-                    >= timedelta(seconds=context.limits.readiness_deadline_seconds)
-                )
+            if continued_at.value < readiness_started.value or (
+                not context.limits.extended_strategy_duration
+                and continued_at.value - readiness_started.value
+                >= timedelta(seconds=context.limits.readiness_deadline_seconds)
             ):
                 raise ValueError("Testnet continuation readiness deadline expired")
             active_until = DomainTime(
@@ -10102,8 +10294,7 @@ class SQLiteModeIsolatedRuntime:
             if len(open_order_bindings) > context.limits.max_open_managed_orders:
                 raise ValueError("Testnet continuation exceeds the managed open-order limit")
             command_states = {
-                state.intent.managed_order_id: state
-                for state in projection.command_states
+                state.intent.managed_order_id: state for state in projection.command_states
             }
             initial_command_ids = {intent.command_id for intent in saved_intents}
             bound_initial_command_ids = {
@@ -10122,7 +10313,13 @@ class SQLiteModeIsolatedRuntime:
                     "SELECT command_id FROM runtime_testnet_consequence_authorizations"
                 ).fetchall()
             }
-            for managed_order_id, command_id, venue_order_id, order_status, symbol in open_order_bindings:
+            for (
+                managed_order_id,
+                command_id,
+                venue_order_id,
+                order_status,
+                symbol,
+            ) in open_order_bindings:
                 state = command_states.get(str(managed_order_id))
                 if (
                     venue_order_id is None
@@ -10130,7 +10327,8 @@ class SQLiteModeIsolatedRuntime:
                     or str(order_status) not in {"NEW", "PARTIALLY_FILLED"}
                     or state is None
                     or state.intent.environment != "testnet"
-                    or state.intent.command_kind not in {
+                    or state.intent.command_kind
+                    not in {
                         CommandIntentKind.BOOTSTRAP_BUY,
                         CommandIntentKind.PLACE_RUNG_ORDER,
                     }
@@ -10156,16 +10354,19 @@ class SQLiteModeIsolatedRuntime:
                 safety = safety_evaluation
             else:
                 fresh_preview_expiry = DomainTime(continued_at.value + timedelta(seconds=1))
-                current_preview, decision, current_intents, safety = self._testnet_canonical_initial_plan(
-                    connection,
-                    previewed_at=continued_at,
-                    expires_at=fresh_preview_expiry,
-                    readiness_at=continued_at,
-                    safety_evaluation=safety_evaluation,
+                current_preview, decision, current_intents, safety = (
+                    self._testnet_canonical_initial_plan(
+                        connection,
+                        previewed_at=continued_at,
+                        expires_at=fresh_preview_expiry,
+                        readiness_at=continued_at,
+                        safety_evaluation=safety_evaluation,
+                    )
                 )
                 decision_fingerprint = decision.decision_id
             if (
-                type(safety) is not SafetyEvaluation
+                safety is None
+                or type(safety) is not SafetyEvaluation
                 or not safety.placement_allowed
                 or safety.posture is not SafetyPosture.NORMAL
                 or safety.global_stop_latched
@@ -10198,8 +10399,10 @@ class SQLiteModeIsolatedRuntime:
             if (
                 preview.run_id != self._seed.run_id
                 or preview.allocation_id != context.allocation_id
-                or preview.configuration_id != self._seed.active_epoch.configuration.configuration_id
-                or preview.risk_limits_identity != content_identity("testnet-run-limits/v1", context.limits)
+                or preview.configuration_id
+                != self._seed.active_epoch.configuration.configuration_id
+                or preview.risk_limits_identity
+                != content_identity("testnet-run-limits/v1", context.limits)
                 or preview.generation_id != context.generation_id
                 or preview.venue_rules_id != self._seed.venue_rules.evidence_id
             ):
@@ -10216,7 +10419,14 @@ class SQLiteModeIsolatedRuntime:
             }
             if len(intent_rows) != len(expected_by_command):
                 raise ValueError("Testnet authorized-intent registry has unexpected command rows")
-            for command_id, intent_json, fingerprint, authorization_id, old_digest, old_auth_json in intent_rows:
+            for (
+                command_id,
+                intent_json,
+                fingerprint,
+                authorization_id,
+                old_digest,
+                old_auth_json,
+            ) in intent_rows:
                 expected = expected_by_command.get(str(command_id))
                 if (
                     expected is None
@@ -10291,7 +10501,9 @@ class SQLiteModeIsolatedRuntime:
                         or previous_proof.intent_command_id != intent.command_id
                         or previous_proof.intent_fingerprint != str(intent_fingerprint)
                     ):
-                        raise ValueError("persisted pending consequence authorization is inconsistent")
+                        raise ValueError(
+                            "persisted pending consequence authorization is inconsistent"
+                        )
                     if not previous_proof.covers_intent(
                         previous_authorization,
                         intent,
@@ -10303,9 +10515,13 @@ class SQLiteModeIsolatedRuntime:
                         run_id=self._seed.run_id,
                         allocation_id=context.allocation_id,
                         configuration_id=self._seed.active_epoch.configuration.configuration_id,
-                        risk_limits_identity=content_identity("testnet-run-limits/v1", context.limits),
+                        risk_limits_identity=content_identity(
+                            "testnet-run-limits/v1", context.limits
+                        ),
                     ):
-                        raise ValueError("pending consequence proof no longer covers its exact intent")
+                        raise ValueError(
+                            "pending consequence proof no longer covers its exact intent"
+                        )
 
                     trade = connection.execute(
                         "SELECT exchange_trade_id, managed_order_id, ingress_sequence, "
@@ -10319,14 +10535,18 @@ class SQLiteModeIsolatedRuntime:
                         or str(trade[1]) != str(source_managed_order_id)
                         or trade[2] is None
                     ):
-                        raise ValueError("pending consequence source execution is not registry-bound")
+                        raise ValueError(
+                            "pending consequence source execution is not registry-bound"
+                        )
                     ingress_row = connection.execute(
                         "SELECT item_json FROM runtime_ingress "
                         "WHERE ingress_sequence = ? AND processed = 1",
                         (int(trade[2]),),
                     ).fetchone()
                     if ingress_row is None:
-                        raise ValueError("pending consequence source execution is not durably processed")
+                        raise ValueError(
+                            "pending consequence source execution is not durably processed"
+                        )
                     source_item = _decode_ingress_item(json.loads(str(ingress_row[0])))
                     source_execution = source_item.testnet_execution
                     if (
@@ -10336,7 +10556,9 @@ class SQLiteModeIsolatedRuntime:
                         or source_execution.account_scope_id != context.account_scope_id
                         or source_execution.generation_id != context.generation_id
                     ):
-                        raise ValueError("pending consequence source execution facts are inconsistent")
+                        raise ValueError(
+                            "pending consequence source execution facts are inconsistent"
+                        )
                     source_execution = replace(
                         source_execution,
                         managed_order_id=str(source_managed_order_id),
@@ -10352,7 +10574,9 @@ class SQLiteModeIsolatedRuntime:
                         or source_binding["reconciliation_required"]
                         or int(trade[0]) != previous_proof.source_trade_id
                     ):
-                        raise ValueError("pending consequence source order is not reconciled terminal evidence")
+                        raise ValueError(
+                            "pending consequence source order is not reconciled terminal evidence"
+                        )
                     proof = TestnetPlanConsequenceAuthorization.issue(
                         authorization,
                         intent,
@@ -10372,10 +10596,14 @@ class SQLiteModeIsolatedRuntime:
                         run_id=self._seed.run_id,
                         allocation_id=context.allocation_id,
                         configuration_id=self._seed.active_epoch.configuration.configuration_id,
-                        risk_limits_identity=content_identity("testnet-run-limits/v1", context.limits),
+                        risk_limits_identity=content_identity(
+                            "testnet-run-limits/v1", context.limits
+                        ),
                         consequence_authorization=proof,
                     ):
-                        raise ValueError("reissued consequence proof does not cover its exact intent")
+                        raise ValueError(
+                            "reissued consequence proof does not cover its exact intent"
+                        )
                     consequence_rebindings.append(
                         (
                             str(command_id),
@@ -10416,7 +10644,12 @@ class SQLiteModeIsolatedRuntime:
                         intent.command_id,
                     ),
                 )
-            for command_id, old_authorization_id, old_preview_digest, proof_json in consequence_rebindings:
+            for (
+                command_id,
+                old_authorization_id,
+                old_preview_digest,
+                proof_json,
+            ) in consequence_rebindings:
                 connection.execute(
                     "UPDATE runtime_testnet_consequence_authorizations SET authorization_id = ?, "
                     "preview_digest = ?, consequence_json = ? "
@@ -10431,7 +10664,9 @@ class SQLiteModeIsolatedRuntime:
                     ),
                 )
                 if connection.execute("SELECT changes()").fetchone()[0] != 1:
-                    raise ValueError("pending consequence authorization changed during continuation")
+                    raise ValueError(
+                        "pending consequence authorization changed during continuation"
+                    )
             connection.execute(
                 "INSERT INTO runtime_testnet_plan_continuations "
                 "(authorization_id, prior_authorization_id, preview_digest, operator_id, "
@@ -10496,12 +10731,11 @@ class SQLiteModeIsolatedRuntime:
             configuration_id = self._testnet_diagnostic_configuration_identity(readiness)
             symbol = f"{context.base_asset}{context.quote_asset}"
             matching_terms = tuple(
-                term for term in preview.order_intents
+                term
+                for term in preview.order_intents
                 if term.managed_order_id == intent.managed_order_id
             )
-            expected_fingerprints = tuple(
-                term.intent_fingerprint for term in preview.order_intents
-            )
+            expected_fingerprints = tuple(term.intent_fingerprint for term in preview.order_intents)
             if (
                 str(row[0]) != _json(_encode_intent(intent))
                 or authorization.authorization_id != str(row[2])
@@ -10512,14 +10746,16 @@ class SQLiteModeIsolatedRuntime:
                 or preview.allocation_id != context.allocation_id
                 or preview.epoch_id != self._seed.runtime_scope_id
                 or preview.configuration_id != configuration_id
-                or preview.risk_limits_identity != content_identity("testnet-run-limits/v1", context.limits)
+                or preview.risk_limits_identity
+                != content_identity("testnet-run-limits/v1", context.limits)
                 or preview.generation_id != context.generation_id
                 or preview.venue_rules_id != self._seed.venue_rules.evidence_id
                 or authorization.run_id != self._seed.run_id
                 or authorization.allocation_id != context.allocation_id
                 or authorization.epoch_id != self._seed.runtime_scope_id
                 or authorization.configuration_id != configuration_id
-                or authorization.risk_limits_identity != content_identity("testnet-run-limits/v1", context.limits)
+                or authorization.risk_limits_identity
+                != content_identity("testnet-run-limits/v1", context.limits)
                 or authorization.generation_id != context.generation_id
                 or authorization.intent_fingerprint != preview.intent_fingerprint
                 or authorization.allowed_intent_fingerprints != expected_fingerprints
@@ -10539,6 +10775,7 @@ class SQLiteModeIsolatedRuntime:
                 configuration_id=configuration_id,
                 risk_limits_identity=content_identity("testnet-run-limits/v1", context.limits),
             )
+        assert self._seed.active_epoch is not None
         if row is None:
             consequence_row = connection.execute(
                 "SELECT source_execution_identity, source_managed_order_id, intent_json, "
@@ -10577,14 +10814,18 @@ class SQLiteModeIsolatedRuntime:
                 or preview.generation_id != context.generation_id
                 or preview.run_id != self._seed.run_id
                 or preview.allocation_id != context.allocation_id
-                or preview.configuration_id != self._seed.active_epoch.configuration.configuration_id
-                or preview.risk_limits_identity != content_identity("testnet-run-limits/v1", context.limits)
+                or preview.configuration_id
+                != self._seed.active_epoch.configuration.configuration_id
+                or preview.risk_limits_identity
+                != content_identity("testnet-run-limits/v1", context.limits)
                 or preview.venue_rules_id != self._seed.venue_rules.evidence_id
                 or authorization.generation_id != context.generation_id
                 or authorization.run_id != self._seed.run_id
                 or authorization.allocation_id != context.allocation_id
-                or authorization.configuration_id != self._seed.active_epoch.configuration.configuration_id
-                or authorization.risk_limits_identity != content_identity("testnet-run-limits/v1", context.limits)
+                or authorization.configuration_id
+                != self._seed.active_epoch.configuration.configuration_id
+                or authorization.risk_limits_identity
+                != content_identity("testnet-run-limits/v1", context.limits)
             ):
                 return False
             return authorization.covers_intent(
@@ -10603,11 +10844,10 @@ class SQLiteModeIsolatedRuntime:
         if str(row[0]) != _json(_encode_intent(intent)):
             return False
         authorization = TestnetPlanAuthorization.from_payload(json.loads(str(row[4])))
-        expected_fingerprints = tuple(
-            term.intent_fingerprint for term in preview.order_intents
-        )
+        expected_fingerprints = tuple(term.intent_fingerprint for term in preview.order_intents)
         matching_terms = tuple(
-            term for term in preview.order_intents
+            term
+            for term in preview.order_intents
             if term.managed_order_id == intent.managed_order_id
         )
         if (
@@ -10618,13 +10858,16 @@ class SQLiteModeIsolatedRuntime:
             or preview.run_id != self._seed.run_id
             or preview.allocation_id != context.allocation_id
             or preview.configuration_id != self._seed.active_epoch.configuration.configuration_id
-            or preview.risk_limits_identity != content_identity("testnet-run-limits/v1", context.limits)
+            or preview.risk_limits_identity
+            != content_identity("testnet-run-limits/v1", context.limits)
             or preview.generation_id != context.generation_id
             or preview.venue_rules_id != self._seed.venue_rules.evidence_id
             or authorization.run_id != self._seed.run_id
             or authorization.allocation_id != context.allocation_id
-            or authorization.configuration_id != self._seed.active_epoch.configuration.configuration_id
-            or authorization.risk_limits_identity != content_identity("testnet-run-limits/v1", context.limits)
+            or authorization.configuration_id
+            != self._seed.active_epoch.configuration.configuration_id
+            or authorization.risk_limits_identity
+            != content_identity("testnet-run-limits/v1", context.limits)
             or authorization.intent_fingerprint != preview.intent_fingerprint
             or authorization.allowed_intent_fingerprints != expected_fingerprints
             or len(matching_terms) != 1
@@ -10649,7 +10892,7 @@ class SQLiteModeIsolatedRuntime:
         connection: sqlite3.Connection,
         *,
         command_id: str,
-    ):
+    ) -> TestnetPlanConsequenceAuthorization | None:
         from gridlab.runtime.testnet import TestnetPlanConsequenceAuthorization
 
         row = connection.execute(
@@ -10729,8 +10972,13 @@ class SQLiteModeIsolatedRuntime:
         from gridlab.runtime.testnet_clock_policy import TESTNET_CLOCK_POLICY, evaluate_clock_policy
 
         context = self.testnet_context
-        if not self.is_testnet_diagnostic_order or context.limits.purpose != "order_lifecycle_smoke":
-            raise ValueError("diagnostic readiness is restricted to the epoch-free Testnet smoke scope")
+        if (
+            not self.is_testnet_diagnostic_order
+            or context.limits.purpose != "order_lifecycle_smoke"
+        ):
+            raise ValueError(
+                "diagnostic readiness is restricted to the epoch-free Testnet smoke scope"
+            )
         if type(readiness) is not TestnetDiagnosticReadinessV1:
             raise TypeError("diagnostic Testnet order requires typed readiness evidence")
         if (
@@ -10766,17 +11014,20 @@ class SQLiteModeIsolatedRuntime:
             > TESTNET_CLOCK_POLICY.max_sample_age_seconds
             or readiness.clock_validation_age_seconds + elapsed_seconds
             > TESTNET_CLOCK_POLICY.max_sample_age_seconds
-            or readiness.clock_sample_round_trip_ms
-            > TESTNET_CLOCK_POLICY.max_sample_round_trip_ms
+            or readiness.clock_sample_round_trip_ms > TESTNET_CLOCK_POLICY.max_sample_round_trip_ms
             or readiness.clock_validation_round_trip_ms
             > TESTNET_CLOCK_POLICY.max_sample_round_trip_ms
             or readiness.clock_calibration_uncertainty_ms
             > TESTNET_CLOCK_POLICY.max_correction_uncertainty_ms
             or not clock_policy_result.accepted
         ):
-            raise ValueError("diagnostic clock calibration quality expired or exceeds the placement gate")
+            raise ValueError(
+                "diagnostic clock calibration quality expired or exceeds the placement gate"
+            )
         if self._testnet_account_reconciliation_reason(connection, at=at) is not None:
-            raise ValueError("diagnostic account snapshot is not reconciled against the allocation journal")
+            raise ValueError(
+                "diagnostic account snapshot is not reconciled against the allocation journal"
+            )
         row = connection.execute(
             "SELECT state_json FROM runtime_testnet_account_states "
             "WHERE observation_kind = 'account_snapshot' ORDER BY rowid DESC LIMIT 1"
@@ -10823,7 +11074,10 @@ class SQLiteModeIsolatedRuntime:
         context = self.testnet_context
         if previewed_at.value > datetime.now(timezone.utc) + timedelta(seconds=1):
             raise ValueError("diagnostic Testnet preview cannot be future-dated")
-        if expires_at.value <= previewed_at.value or expires_at.value - previewed_at.value > timedelta(seconds=120):
+        if (
+            expires_at.value <= previewed_at.value
+            or expires_at.value - previewed_at.value > timedelta(seconds=120)
+        ):
             raise ValueError("diagnostic Testnet preview lifetime must be from 1 to 120 seconds")
         allocation = self._validate_testnet_diagnostic_readiness(
             connection,
@@ -10847,9 +11101,9 @@ class SQLiteModeIsolatedRuntime:
         minimum_quantity = rules.minimum_quantity.decimal
         if max_quantity < minimum_quantity:
             raise ValueError("diagnostic order principal is below the venue minimum quantity")
-        quantity_steps = ((max_quantity - minimum_quantity) / rules.step_size.decimal).to_integral_value(
-            rounding=ROUND_DOWN
-        )
+        quantity_steps = (
+            (max_quantity - minimum_quantity) / rules.step_size.decimal
+        ).to_integral_value(rounding=ROUND_DOWN)
         quantity_decimal = minimum_quantity + quantity_steps * rules.step_size.decimal
         notional = limit_price_decimal * quantity_decimal
         if (
@@ -10862,7 +11116,9 @@ class SQLiteModeIsolatedRuntime:
             or rules.maximum_notional is not None
             and notional > rules.maximum_notional.decimal
         ):
-            raise ValueError("diagnostic order does not fit the venue filters and unchanged smoke caps")
+            raise ValueError(
+                "diagnostic order does not fit the venue filters and unchanged smoke caps"
+            )
         if allocation.balance(context.quote_asset, Account.AVAILABLE) < notional:
             raise ValueError("diagnostic order exceeds the allocated free quote balance")
         capital = self._testnet_managed_capital(connection, at=previewed_at)
@@ -10966,8 +11222,10 @@ class SQLiteModeIsolatedRuntime:
             or rules.maximum_notional is not None
             and notional > rules.maximum_notional.decimal
         ):
-            raise ValueError("saved diagnostic order is no longer eligible under the current quote or filters")
-        allocation = self._allocation_journal._projection(connection)
+            raise ValueError(
+                "saved diagnostic order is no longer eligible under the current quote or filters"
+            )
+        allocation = self._require_allocation_journal()._projection(connection)
         if allocation.balance(context.quote_asset, Account.AVAILABLE) < notional:
             raise ValueError("saved diagnostic order exceeds currently allocated free quote funds")
         capital = self._testnet_managed_capital(connection, at=at)
@@ -10980,8 +11238,7 @@ class SQLiteModeIsolatedRuntime:
         self.testnet_context
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT generation_json FROM runtime_testnet_market_generations "
-                "WHERE active = 1"
+                "SELECT generation_json FROM runtime_testnet_market_generations WHERE active = 1"
             ).fetchall()
         if len(rows) > 1:
             raise RuntimeError("multiple Testnet public market generations are active")
@@ -11010,6 +11267,7 @@ class SQLiteModeIsolatedRuntime:
         limit: int,
         generation_identity: str | None = None,
     ) -> tuple[MarketKline, ...]:
+        assert self._seed.active_epoch is not None
         symbol = self._seed.active_epoch.configuration.symbol
         rows = connection.execute(
             "SELECT item_json FROM runtime_ingress "
@@ -11033,12 +11291,9 @@ class SQLiteModeIsolatedRuntime:
             if existing is not None:
                 # REST and WebSocket observations can describe the same closed
                 # bar at different receipt times or in different generations.
-                if (
-                    existing.close_time_ms != candle.close_time_ms
-                    or any(
-                        Decimal(getattr(existing, field)) != Decimal(getattr(candle, field))
-                        for field in ("open", "high", "low", "close", "volume")
-                    )
+                if existing.close_time_ms != candle.close_time_ms or any(
+                    Decimal(getattr(existing, field)) != Decimal(getattr(candle, field))
+                    for field in ("open", "high", "low", "close", "volume")
                 ):
                     raise ValueError("persisted Testnet overlap contains conflicting closed Klines")
             by_open_time.setdefault(candle.open_time_ms, candle)
@@ -11072,10 +11327,18 @@ class SQLiteModeIsolatedRuntime:
             TestnetUnmanagedBalanceDeltaV1(
                 schema_version="testnet-unmanaged-balance-delta/v1",
                 asset=asset,
-                baseline_free=baseline_balance.free if baseline_balance else ExactDecimal.parse("0", kind="native_asset_quantity"),
-                baseline_locked=baseline_balance.locked if baseline_balance else ExactDecimal.parse("0", kind="native_asset_quantity"),
-                current_free=current_balance.free if current_balance else ExactDecimal.parse("0", kind="native_asset_quantity"),
-                current_locked=current_balance.locked if current_balance else ExactDecimal.parse("0", kind="native_asset_quantity"),
+                baseline_free=baseline_balance.free
+                if baseline_balance
+                else ExactDecimal.parse("0", kind="native_asset_quantity"),
+                baseline_locked=baseline_balance.locked
+                if baseline_balance
+                else ExactDecimal.parse("0", kind="native_asset_quantity"),
+                current_free=current_balance.free
+                if current_balance
+                else ExactDecimal.parse("0", kind="native_asset_quantity"),
+                current_locked=current_balance.locked
+                if current_balance
+                else ExactDecimal.parse("0", kind="native_asset_quantity"),
                 free_change=ExactDecimal.parse(
                     format(
                         (current_balance.free.decimal if current_balance else Decimal("0"))
@@ -11176,9 +11439,9 @@ class SQLiteModeIsolatedRuntime:
         if journal is None:
             raise ValueError("Testnet managed capital requires the run allocation journal")
         allocation = journal._projection(connection)
-        quote_total = allocation.balance(context.quote_asset, Account.AVAILABLE) + allocation.balance(
-            context.quote_asset, Account.RESERVED
-        )
+        quote_total = allocation.balance(
+            context.quote_asset, Account.AVAILABLE
+        ) + allocation.balance(context.quote_asset, Account.RESERVED)
         base_total = sum(
             (
                 allocation.balance(context.base_asset, account)
@@ -11214,7 +11477,9 @@ class SQLiteModeIsolatedRuntime:
                     or quote.symbol != f"{context.base_asset}{context.quote_asset}"
                     or quote.environment != "testnet"
                 ):
-                    raise ValueError("diagnostic base inventory has no retained Testnet REST quote mark")
+                    raise ValueError(
+                        "diagnostic base inventory has no retained Testnet REST quote mark"
+                    )
                 bid_price = quote.bid_price.decimal
             else:
                 row = connection.execute(
@@ -11222,11 +11487,10 @@ class SQLiteModeIsolatedRuntime:
                     "FROM runtime_testnet_latest_bbo WHERE singleton = 1"
                 ).fetchone()
                 if row is None:
-                    raise ValueError("Testnet base inventory cannot be valued without a current public bid")
-                if (
-                    str(row[0]) == ""
-                    or str(row[1]) != f"{context.base_asset}{context.quote_asset}"
-                ):
+                    raise ValueError(
+                        "Testnet base inventory cannot be valued without a current public bid"
+                    )
+                if str(row[0]) == "" or str(row[1]) != f"{context.base_asset}{context.quote_asset}":
                     raise ValueError("Testnet valuation BBO is not bound to the configured pair")
                 generation_row = connection.execute(
                     "SELECT active FROM runtime_testnet_market_generations "
@@ -11248,9 +11512,7 @@ class SQLiteModeIsolatedRuntime:
             with localcontext() as decimal_context:
                 decimal_context.prec = max(
                     64,
-                    len(base_total.as_tuple().digits)
-                    + len(bid_price.as_tuple().digits)
-                    + 8,
+                    len(base_total.as_tuple().digits) + len(bid_price.as_tuple().digits) + 8,
                 )
                 base_value = base_total * bid_price
         fee_value = Decimal("0")
@@ -11390,11 +11652,12 @@ class SQLiteModeIsolatedRuntime:
             return "testnet_initial_allocation_funding_missing"
         initially_allocated: dict[str, Decimal] = {}
         for posting in initial_funding.postings:
-            if (
-                posting.cause is PostingCause.ALLOCATION_FUNDING
-                and posting.account
-                in {Account.AVAILABLE, Account.INVENTORY, Account.RESERVED, Account.RETAINED}
-            ):
+            if posting.cause is PostingCause.ALLOCATION_FUNDING and posting.account in {
+                Account.AVAILABLE,
+                Account.INVENTORY,
+                Account.RESERVED,
+                Account.RETAINED,
+            }:
                 initially_allocated[posting.native_asset] = (
                     initially_allocated.get(posting.native_asset, Decimal("0"))
                     + posting.amount.decimal
@@ -11421,9 +11684,7 @@ class SQLiteModeIsolatedRuntime:
             expected[asset][1] += baseline_locked
         for asset in managed_assets:
             expected_free, expected_locked = expected[asset]
-            actual_free, actual_locked = observed.get(
-                asset, (Decimal("0"), Decimal("0"))
-            )
+            actual_free, actual_locked = observed.get(asset, (Decimal("0"), Decimal("0")))
             if (actual_free, actual_locked) != (expected_free, expected_locked):
                 return (
                     "testnet_account_snapshot_fee_reserve_or_unrelated_drift"
@@ -11487,9 +11748,9 @@ class SQLiteModeIsolatedRuntime:
             or at.value - observed_at.value > timedelta(seconds=5)
         ):
             return
-        quote_total = allocation.balance(context.quote_asset, Account.AVAILABLE) + allocation.balance(
-            context.quote_asset, Account.RESERVED
-        )
+        quote_total = allocation.balance(
+            context.quote_asset, Account.AVAILABLE
+        ) + allocation.balance(context.quote_asset, Account.RESERVED)
         base_total = sum(
             (
                 allocation.balance(context.base_asset, account)
@@ -11562,10 +11823,9 @@ class SQLiteModeIsolatedRuntime:
         if baseline_row is None or bbo is None or journal is None:
             return
         baseline_values = json.loads(str(baseline_row[1]))
-        if (
-            str(baseline_row[0]) != "testnet-loss-baseline/v1"
-            or content_identity("testnet-loss-baseline/v1", baseline_values) != str(baseline_row[2])
-        ):
+        if str(baseline_row[0]) != "testnet-loss-baseline/v1" or content_identity(
+            "testnet-loss-baseline/v1", baseline_values
+        ) != str(baseline_row[2]):
             raise ValueError("persisted Testnet loss baseline failed its identity check")
         received_at = _parse_domain_time(str(bbo[4]))
         observed_at = _parse_domain_time(str(bbo[3]))
@@ -11611,10 +11871,11 @@ class SQLiteModeIsolatedRuntime:
             ),
             Decimal("0"),
         )
-        quote_total = allocation.balance(context.quote_asset, Account.AVAILABLE) + allocation.balance(
-            context.quote_asset, Account.RESERVED
-        )
+        quote_total = allocation.balance(
+            context.quote_asset, Account.AVAILABLE
+        ) + allocation.balance(context.quote_asset, Account.RESERVED)
         bid = Decimal(str(bbo[2]))
+        assert self._seed.active_epoch is not None
         plan = self._seed.active_epoch.plan
         if plan.maximum_planned_inventory is None:
             return
@@ -11643,9 +11904,7 @@ class SQLiteModeIsolatedRuntime:
         baseline_values["last_valuation_mark_identity"] = mark_identity
         baseline_values["current_allocation_fingerprint"] = allocation.fingerprint
         baseline_values["current_allocation_processing_position"] = allocation.processing_position
-        updated_baseline_identity = content_identity(
-            "testnet-loss-baseline/v1", baseline_values
-        )
+        updated_baseline_identity = content_identity("testnet-loss-baseline/v1", baseline_values)
         connection.execute(
             "UPDATE runtime_testnet_loss_baseline SET baseline_json = ?, baseline_identity = ? "
             "WHERE singleton = 1",
@@ -11745,7 +12004,10 @@ class SQLiteModeIsolatedRuntime:
             if row is None:
                 return None
             generation = _decode_market_data_generation(json.loads(str(row[0])))
-            if generation.source_name != "binance-testnet-public" or generation.source_identity != identity:
+            if (
+                generation.source_name != "binance-testnet-public"
+                or generation.source_identity != identity
+            ):
                 return None
             continuity_identity = str(row[2]) if row[2] is not None else None
             value = (generation, bool(row[1]), continuity_identity)
@@ -11768,7 +12030,8 @@ class SQLiteModeIsolatedRuntime:
                 allocation_position = int(row[11])
                 if (
                     sequence != expected_sequence
-                    or symbol != f"{self.testnet_context.base_asset}{self.testnet_context.quote_asset}"
+                    or symbol
+                    != f"{self.testnet_context.base_asset}{self.testnet_context.quote_asset}"
                     or not baseline_identity.startswith("sha256:")
                     or not allocation_fingerprint.startswith("sha256:")
                     or allocation_position < 0
@@ -11803,7 +12066,10 @@ class SQLiteModeIsolatedRuntime:
                 ):
                     return None
                 reconciliation_chain: list[dict[str, str]] = []
-                if previous_generation_id is not None and generation_identity != previous_generation_id:
+                if (
+                    previous_generation_id is not None
+                    and generation_identity != previous_generation_id
+                ):
                     cursor_pair = loaded_generation
                     cursor = generation
                     visited: set[str] = set()
@@ -11845,7 +12111,12 @@ class SQLiteModeIsolatedRuntime:
                         cursor = predecessor
                         cursor_pair = predecessor_pair
                 bid = Decimal(bid_text)
-                if not bid.is_finite() or bid <= 0 or not conservative_equity.is_finite() or conservative_equity < 0:
+                if (
+                    not bid.is_finite()
+                    or bid <= 0
+                    or not conservative_equity.is_finite()
+                    or conservative_equity < 0
+                ):
                     return None
                 expected_hwm = max(expected_hwm, conservative_equity)
                 if stored_hwm != expected_hwm:
@@ -11979,7 +12250,9 @@ class SQLiteModeIsolatedRuntime:
                 and bid_received_at.value <= at.value
                 and at.value - bid_received_at.value <= timedelta(seconds=5)
                 and bid_observed_at is not None
-                and at.value - timedelta(seconds=5) <= bid_observed_at.value <= at.value + timedelta(seconds=1)
+                and at.value - timedelta(seconds=5)
+                <= bid_observed_at.value
+                <= at.value + timedelta(seconds=1)
             )
             current_mark_identity = (
                 content_identity(
@@ -12056,9 +12329,13 @@ class SQLiteModeIsolatedRuntime:
                 fee_values.append(
                     TestnetFeeReserveValuationV1(
                         asset=reserve.asset,
-                        quantity=ExactDecimal.parse(format(allocated_quantity, "f"), kind="native_asset_quantity"),
+                        quantity=ExactDecimal.parse(
+                            format(allocated_quantity, "f"), kind="native_asset_quantity"
+                        ),
                         bid_price=ExactDecimal.parse(format(fee_bid, "f"), kind="price"),
-                        quote_equivalent=ExactDecimal.parse(format(fee_quote, "f"), kind="quote_quantity"),
+                        quote_equivalent=ExactDecimal.parse(
+                            format(fee_quote, "f"), kind="quote_quantity"
+                        ),
                         generation_id=str(fee_bbo[0]),
                         observed_at=fee_observed_at,
                     )
@@ -12091,6 +12368,7 @@ class SQLiteModeIsolatedRuntime:
             if baseline_reason is None and values is not None and bid_decimal is not None:
                 base_total = sum(base_slots.values(), Decimal("0"))
                 quote_total = quote_available + quote_reserved
+                assert self._seed.active_epoch is not None
                 plan = self._seed.active_epoch.plan
                 if plan.maximum_planned_inventory is None:
                     baseline_reason = "testnet_maximum_inventory_baseline_missing"
@@ -12117,7 +12395,9 @@ class SQLiteModeIsolatedRuntime:
                         schema_version="loss-facts/v1",
                         initial_equity=ExactDecimal.from_payload(values["initial_equity"]),
                         risk_day_baseline=ExactDecimal.from_payload(values["risk_day_baseline"]),
-                        run_high_water_mark=ExactDecimal.from_payload(values["run_high_water_mark"]),
+                        run_high_water_mark=ExactDecimal.from_payload(
+                            values["run_high_water_mark"]
+                        ),
                         conservative_liquidation_equity=current_equity,
                         prior_daily_loss_latched=bool(values["prior_daily_loss_latched"]),
                         prior_run_drawdown_latched=bool(values["prior_run_drawdown_latched"]),
@@ -12135,15 +12415,29 @@ class SQLiteModeIsolatedRuntime:
             high_water_mark_evidence_identity=high_water_mark_evidence_identity,
             loss_facts=loss_facts,
             current_conservative_equity=current_equity,
-            current_quote_available=ExactDecimal.parse(format(quote_available, "f"), kind="native_asset_quantity"),
-            current_quote_reserved=ExactDecimal.parse(format(quote_reserved, "f"), kind="native_asset_quantity"),
-            current_base_available=ExactDecimal.parse(format(base_slots[Account.AVAILABLE], "f"), kind="native_asset_quantity"),
-            current_base_inventory=ExactDecimal.parse(format(base_slots[Account.INVENTORY], "f"), kind="native_asset_quantity"),
-            current_base_reserved=ExactDecimal.parse(format(base_slots[Account.RESERVED], "f"), kind="native_asset_quantity"),
-            current_base_retained=ExactDecimal.parse(format(base_slots[Account.RETAINED], "f"), kind="native_asset_quantity"),
+            current_quote_available=ExactDecimal.parse(
+                format(quote_available, "f"), kind="native_asset_quantity"
+            ),
+            current_quote_reserved=ExactDecimal.parse(
+                format(quote_reserved, "f"), kind="native_asset_quantity"
+            ),
+            current_base_available=ExactDecimal.parse(
+                format(base_slots[Account.AVAILABLE], "f"), kind="native_asset_quantity"
+            ),
+            current_base_inventory=ExactDecimal.parse(
+                format(base_slots[Account.INVENTORY], "f"), kind="native_asset_quantity"
+            ),
+            current_base_reserved=ExactDecimal.parse(
+                format(base_slots[Account.RESERVED], "f"), kind="native_asset_quantity"
+            ),
+            current_base_retained=ExactDecimal.parse(
+                format(base_slots[Account.RETAINED], "f"), kind="native_asset_quantity"
+            ),
             fee_reserve_quantities=context.fee_reserves,
             fee_reserve_valuations=tuple(sorted(fee_values, key=lambda item: item.asset)),
-            fee_reserve_quote_equivalent=ExactDecimal.parse(format(fee_value_total, "f"), kind="quote_quantity"),
+            fee_reserve_quote_equivalent=ExactDecimal.parse(
+                format(fee_value_total, "f"), kind="quote_quantity"
+            ),
             allocation_id=context.allocation_id,
             allocation_fingerprint=allocation.fingerprint,
             allocation_processing_position=allocation.processing_position,
@@ -12151,7 +12445,9 @@ class SQLiteModeIsolatedRuntime:
             managed_execution_identities=fill_identities,
             account_reconciliation=account_status,
             active_bbo_generation_id=str(bbo[0]) if bbo is not None and bbo_ready else None,
-            active_bbo_bid=ExactDecimal.parse(format(bid_decimal, "f"), kind="price") if bid_decimal is not None and bbo_ready else None,
+            active_bbo_bid=ExactDecimal.parse(format(bid_decimal, "f"), kind="price")
+            if bid_decimal is not None and bbo_ready
+            else None,
             active_bbo_observed_at=bid_observed_at if bbo_ready else None,
         )
 
@@ -12251,7 +12547,9 @@ class SQLiteModeIsolatedRuntime:
                 (venue_order_id,),
             ).fetchone()
         if row is None:
-            raise ValueError("authenticated Testnet observation has no durable client/venue binding")
+            raise ValueError(
+                "authenticated Testnet observation has no durable client/venue binding"
+            )
         names = (
             "client_order_id",
             "managed_order_id",
@@ -12274,7 +12572,9 @@ class SQLiteModeIsolatedRuntime:
         result = dict(zip(names, row, strict=True))
         result["payload"] = json.loads(str(result.pop("binding_json")))
         if result["venue_order_id"] is not None and str(result["venue_order_id"]) != venue_order_id:
-            raise ValueError("authenticated Testnet observation conflicts with bound venue order ID")
+            raise ValueError(
+                "authenticated Testnet observation conflicts with bound venue order ID"
+            )
         if result["venue_order_id"] is None:
             result["venue_order_id"] = venue_order_id
         return result
@@ -12394,9 +12694,12 @@ class SQLiteModeIsolatedRuntime:
             ).fetchone()
             if economics_row is None or str(economics_row[0]) != execution.economic_facts_identity:
                 raise ValueError("Testnet execution has no matching durable economic identity")
-            if economics_row[1] is not None and str(economics_row[1]) != binding["managed_order_id"]:
+            if (
+                economics_row[1] is not None
+                and str(economics_row[1]) != binding["managed_order_id"]
+            ):
                 raise ValueError("Testnet trade identity is already owned by another managed order")
-            allocation = self._allocation_journal._projection(connection)
+            allocation = self._require_allocation_journal()._projection(connection)
             order_records = [
                 order
                 for order in allocation.managed_orders
@@ -12404,13 +12707,13 @@ class SQLiteModeIsolatedRuntime:
             ]
             if len(order_records) != 1:
                 raise ValueError("Testnet trade binding has no canonical managed-order allocation")
-            order_record = order_records[0]
+            execution_order = order_records[0]
             existing_fill = next(
                 (fill for fill in allocation.fills if fill.fill_id == execution.execution_identity),
                 None,
             )
             if existing_fill is None:
-                terminal_before_execution = order_record.state in {
+                terminal_before_execution = execution_order.state in {
                     ManagedOrderState.FILLED,
                     ManagedOrderState.CANCELLED,
                     ManagedOrderState.RECONCILED_TERMINAL,
@@ -12501,7 +12804,7 @@ class SQLiteModeIsolatedRuntime:
                         fill_batch = cumulative_grid_fill_batch(
                             run_id=self._seed.run_id,
                             allocation_id=context.allocation_id,
-                            grid_plan_epoch_id=order_record.grid_plan_epoch_id,
+                            grid_plan_epoch_id=execution_order.grid_plan_epoch_id,
                             source_event_id=execution.execution_identity,
                             event_time=execution.exchange_transaction_time,
                             processing_position=allocation.processing_position + 1,
@@ -12512,26 +12815,28 @@ class SQLiteModeIsolatedRuntime:
                             quote_quantity=execution.last_quote_quantity,
                             fee_asset=fee_asset,
                             fee_quantity=execution.commission_quantity,
-                            order_id=order_record.order_id,
+                            order_id=execution_order.order_id,
                             fill_id=execution.execution_identity,
-                            lot_id=order_record.lot_id,
-                            origin_epoch_id=order_record.grid_plan_epoch_id,
+                            lot_id=execution_order.lot_id,
+                            origin_epoch_id=execution_order.grid_plan_epoch_id,
                             order_state=(
                                 ManagedOrderState.FILLED
                                 if total_base == original
                                 else ManagedOrderState.PARTIALLY_FILLED
                             ),
-                            paired_obligation_id=order_record.paired_obligation_id,
+                            paired_obligation_id=execution_order.paired_obligation_id,
                             reservation_obligation_id=reservation_obligation_id,
                             reservation_quantity=reservation_quantity,
                             reservation_terminal=terminal,
                             bootstrap_requirement_release_quantity=(
-                                reservation_quantity
-                                if execution.side == "SELL"
-                                else None
+                                reservation_quantity if execution.side == "SELL" else None
                             ),
                         )
-                        if terminal and execution.side == "BUY" and order_record.cumulative_base_quantity > 0:
+                        if (
+                            terminal
+                            and execution.side == "BUY"
+                            and execution_order.cumulative_base_quantity > 0
+                        ):
                             # The paired intent is decided after the full BUY.
                             # The journal can resize its unreserved virtual
                             # record without changing the execution postings.
@@ -12540,7 +12845,7 @@ class SQLiteModeIsolatedRuntime:
                             projected = apply_posting_batch(allocation, fill_batch)
                             if not projected.last_invariants.passed:
                                 raise ValueError("Testnet execution violates allocation invariants")
-                            self._allocation_journal.append_in_transaction(
+                            self._require_allocation_journal().append_in_transaction(
                                 connection, fill_batch
                             )
                             self._update_testnet_loss_high_water(
@@ -12550,7 +12855,9 @@ class SQLiteModeIsolatedRuntime:
                             binding["cumulative_base_quantity"] = format(total_base, "f")
                             binding["cumulative_quote_quantity"] = format(total_quote, "f")
                             if not terminal_before_execution:
-                                binding["order_status"] = "FILLED" if terminal else "PARTIALLY_FILLED"
+                                binding["order_status"] = (
+                                    "FILLED" if terminal else "PARTIALLY_FILLED"
+                                )
                             if update is not None:
                                 # An executionReport is admitted as one durable
                                 # item with its order update. Compare the newly
@@ -12576,8 +12883,7 @@ class SQLiteModeIsolatedRuntime:
                         except ValueError as exc:
                             binding["reconciliation_required"] = True
                             unresolved_reason = (
-                                "testnet_execution_allocation_reconciliation_required:"
-                                + str(exc)
+                                "testnet_execution_allocation_reconciliation_required:" + str(exc)
                             )
                             self._record_testnet_unresolved_financial_fact(
                                 connection,
@@ -12607,8 +12913,13 @@ class SQLiteModeIsolatedRuntime:
                 client_order_id=update.client_order_id,
                 venue_order_id=update.venue_order_id,
             )
-            if binding is not None and update_binding["client_order_id"] != binding["client_order_id"]:
-                raise ValueError("combined Testnet observations resolve to different managed orders")
+            if (
+                binding is not None
+                and update_binding["client_order_id"] != binding["client_order_id"]
+            ):
+                raise ValueError(
+                    "combined Testnet observations resolve to different managed orders"
+                )
             if binding is None:
                 binding = update_binding
             connection.execute(
@@ -12628,7 +12939,8 @@ class SQLiteModeIsolatedRuntime:
             )
             metadata_conflict = (
                 update.symbol != binding["symbol"]
-                or update.original_base_quantity.decimal != Decimal(str(binding["original_base_quantity"]))
+                or update.original_base_quantity.decimal
+                != Decimal(str(binding["original_base_quantity"]))
                 or update.account_scope_id != context.account_scope_id
                 or update.generation_id != context.generation_id
             )
@@ -12638,12 +12950,20 @@ class SQLiteModeIsolatedRuntime:
             incoming_terminal = update.order_status in terminal_statuses
             current_terminal = current_status in terminal_statuses
             authoritative_query = update.source_channel == "binance-testnet-rest-order-query"
-            newer = current_update_time is None or update.exchange_update_time.value > current_update_time.value
-            same_time = current_update_time is not None and update.exchange_update_time == current_update_time
+            newer = (
+                current_update_time is None
+                or update.exchange_update_time.value > current_update_time.value
+            )
+            same_time = (
+                current_update_time is not None
+                and update.exchange_update_time == current_update_time
+            )
             same_terminal_kind = (last_reported == "FILLED") == (update.order_status == "FILLED")
             terminal_conflict = (
-                (newer or same_time) and last_reported in terminal_statuses
-                and incoming_terminal and not same_terminal_kind
+                (newer or same_time)
+                and last_reported in terminal_statuses
+                and incoming_terminal
+                and not same_terminal_kind
             )
             if metadata_conflict or terminal_conflict:
                 # Retain the contradictory authenticated fact without letting it
@@ -12652,20 +12972,27 @@ class SQLiteModeIsolatedRuntime:
                 binding["reconciliation_required"] = True
                 connection.execute(
                     "UPDATE runtime_testnet_budget SET stop_reason = COALESCE(stop_reason, ?) WHERE singleton = 1",
-                    ("testnet_order_metadata_requires_reconciliation" if metadata_conflict
-                     else "testnet_conflicting_terminal_status_requires_reconciliation",),
+                    (
+                        "testnet_order_metadata_requires_reconciliation"
+                        if metadata_conflict
+                        else "testnet_conflicting_terminal_status_requires_reconciliation",
+                    ),
                 )
             elif (
-                not (current_terminal or last_reported in terminal_statuses) or incoming_terminal
-            ) and (
-                newer or (same_time and (
-                    (incoming_terminal and last_reported not in terminal_statuses)
-                    or (authoritative_query and binding["reconciliation_required"])
-                ))
-            ) and (
-                not binding["payload"].get("metadata_conflict", False) or authoritative_query
+                (not (current_terminal or last_reported in terminal_statuses) or incoming_terminal)
+                and (
+                    newer
+                    or (
+                        same_time
+                        and (
+                            (incoming_terminal and last_reported not in terminal_statuses)
+                            or (authoritative_query and binding["reconciliation_required"])
+                        )
+                    )
+                )
+                and (not binding["payload"].get("metadata_conflict", False) or authoritative_query)
             ):
-                allocation = self._allocation_journal._projection(connection)
+                allocation = self._require_allocation_journal()._projection(connection)
                 order_record = next(
                     (
                         order
@@ -12682,16 +13009,17 @@ class SQLiteModeIsolatedRuntime:
                 binding["reported_cumulative_quote_quantity"] = format(
                     update.cumulative_quote_quantity.decimal, "f"
                 )
-                reported_matches = (
-                    Decimal(str(binding["reported_cumulative_base_quantity"]))
-                    == Decimal(str(binding["cumulative_base_quantity"]))
-                    and Decimal(str(binding["reported_cumulative_quote_quantity"]))
-                    == Decimal(str(binding["cumulative_quote_quantity"]))
-                )
+                reported_matches = Decimal(
+                    str(binding["reported_cumulative_base_quantity"])
+                ) == Decimal(str(binding["cumulative_base_quantity"])) and Decimal(
+                    str(binding["reported_cumulative_quote_quantity"])
+                ) == Decimal(str(binding["cumulative_quote_quantity"]))
                 if authoritative_query and reported_matches:
                     binding["payload"].pop("metadata_conflict", None)
                 binding["payload"]["last_reported_status"] = update.order_status
-                binding["payload"]["terminal_confirmation_pending"] = incoming_terminal and not reported_matches
+                binding["payload"]["terminal_confirmation_pending"] = (
+                    incoming_terminal and not reported_matches
+                )
                 binding["reconciliation_required"] = not reported_matches
                 target_state = {
                     "NEW": ManagedOrderState.ACTIVE,
@@ -12712,16 +13040,25 @@ class SQLiteModeIsolatedRuntime:
                         ("testnet_unknown_order_status_requires_reconciliation",),
                     )
                 else:
-                    binding["last_exchange_update_time"] = update.exchange_update_time.identity_payload()
+                    binding["last_exchange_update_time"] = (
+                        update.exchange_update_time.identity_payload()
+                    )
                     binding["venue_order_id"] = update.venue_order_id
                     if target_state in {
                         ManagedOrderState.FILLED,
                         ManagedOrderState.CANCELLED,
                     }:
                         if reported_matches:
-                            if target_state is not ManagedOrderState.FILLED or order_record.state is not ManagedOrderState.FILLED:
+                            if (
+                                target_state is not ManagedOrderState.FILLED
+                                or order_record.state is not ManagedOrderState.FILLED
+                            ):
                                 if order_record.state is not target_state:
-                                    if target_state is ManagedOrderState.FILLED and order_record.state is not ManagedOrderState.PARTIALLY_FILLED:
+                                    if (
+                                        target_state is ManagedOrderState.FILLED
+                                        and order_record.state
+                                        is not ManagedOrderState.PARTIALLY_FILLED
+                                    ):
                                         binding["reconciliation_required"] = True
                                     else:
                                         terminal_batch = reservation_release_batch(
@@ -12732,19 +13069,24 @@ class SQLiteModeIsolatedRuntime:
                                             terminal_order_state=target_state,
                                         )
                                         if terminal_batch.postings:
-                                            self._allocation_journal.append_in_transaction(
+                                            self._require_allocation_journal().append_in_transaction(
                                                 connection, terminal_batch
                                             )
                             else:
                                 pass
                         else:
                             binding["reconciliation_required"] = True
-                    elif reported_matches and order_record.state not in {
-                        ManagedOrderState.FILLED,
-                        ManagedOrderState.CANCELLED,
-                        ManagedOrderState.RECONCILED_TERMINAL,
-                        ManagedOrderState.SUPPRESSED,
-                    } and order_record.state is not target_state:
+                    elif (
+                        reported_matches
+                        and order_record.state
+                        not in {
+                            ManagedOrderState.FILLED,
+                            ManagedOrderState.CANCELLED,
+                            ManagedOrderState.RECONCILED_TERMINAL,
+                            ManagedOrderState.SUPPRESSED,
+                        }
+                        and order_record.state is not target_state
+                    ):
                         state_batch = managed_order_state_batch(
                             run_id=self._seed.run_id,
                             allocation_id=context.allocation_id,
@@ -12758,16 +13100,32 @@ class SQLiteModeIsolatedRuntime:
                             state=target_state,
                             base_asset=order_record.base_asset,
                             quote_asset=order_record.quote_asset,
-                            requested_base_quantity=ExactDecimal.parse(format(order_record.requested_base_quantity, "f"), kind="native_asset_quantity"),
-                            fixed_quote_principal=ExactDecimal.parse(format(order_record.fixed_quote_principal, "f"), kind="native_asset_quantity"),
+                            requested_base_quantity=ExactDecimal.parse(
+                                format(order_record.requested_base_quantity, "f"),
+                                kind="native_asset_quantity",
+                            ),
+                            fixed_quote_principal=ExactDecimal.parse(
+                                format(order_record.fixed_quote_principal, "f"),
+                                kind="native_asset_quantity",
+                            ),
                             paired_rung_id=order_record.paired_rung_id,
-                            paired_price=ExactDecimal.parse(format(order_record.paired_price, "f"), kind="native_asset_quantity"),
-                            venue_quantity_step=ExactDecimal.parse(format(order_record.venue_quantity_step, "f"), kind="native_asset_quantity"),
-                            venue_minimum_quantity=ExactDecimal.parse(format(order_record.venue_minimum_quantity, "f"), kind="native_asset_quantity"),
+                            paired_price=ExactDecimal.parse(
+                                format(order_record.paired_price, "f"), kind="native_asset_quantity"
+                            ),
+                            venue_quantity_step=ExactDecimal.parse(
+                                format(order_record.venue_quantity_step, "f"),
+                                kind="native_asset_quantity",
+                            ),
+                            venue_minimum_quantity=ExactDecimal.parse(
+                                format(order_record.venue_minimum_quantity, "f"),
+                                kind="native_asset_quantity",
+                            ),
                             lot_id=order_record.lot_id,
                             paired_obligation_id=order_record.paired_obligation_id,
                         )
-                        self._allocation_journal.append_in_transaction(connection, state_batch)
+                        self._require_allocation_journal().append_in_transaction(
+                            connection, state_batch
+                        )
                     if not reported_matches and authoritative_query:
                         connection.execute(
                             "UPDATE runtime_testnet_budget SET stop_reason = COALESCE(stop_reason, ?) "
@@ -12833,11 +13191,15 @@ class SQLiteModeIsolatedRuntime:
         }.get(str(binding["order_status"]))
         if venue_order_state is None:
             return entry
-        if command.venue_order_state in {
-            VenueOrderState.FILLED,
-            VenueOrderState.CANCELLED,
-            VenueOrderState.REJECTED,
-        } and venue_order_state is VenueOrderState.OPEN:
+        if (
+            command.venue_order_state
+            in {
+                VenueOrderState.FILLED,
+                VenueOrderState.CANCELLED,
+                VenueOrderState.REJECTED,
+            }
+            and venue_order_state is VenueOrderState.OPEN
+        ):
             venue_order_state = command.venue_order_state
         lifecycle = (
             CommandLifecycle.CONFIRMED_REJECTED
@@ -12989,7 +13351,7 @@ class SQLiteModeIsolatedRuntime:
                 binding["order_status"] = "NEW"
         else:
             if binding["order_status"] == "SUBMISSION_PENDING":
-                allocation = self._allocation_journal._projection(connection)
+                allocation = self._require_allocation_journal()._projection(connection)
                 order_record = next(
                     order
                     for order in allocation.managed_orders
@@ -13009,7 +13371,9 @@ class SQLiteModeIsolatedRuntime:
                         terminal_order_state=ManagedOrderState.CANCELLED,
                     )
                     if release_batch.postings:
-                        self._allocation_journal.append_in_transaction(connection, release_batch)
+                        self._require_allocation_journal().append_in_transaction(
+                            connection, release_batch
+                        )
                 binding["order_status"] = "REJECTED"
         self._write_testnet_binding(connection, binding)
         return binding
@@ -13046,8 +13410,7 @@ class SQLiteModeIsolatedRuntime:
 
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT marker_json FROM runtime_testnet_latest_account_marker "
-                "WHERE singleton = 1"
+                "SELECT marker_json FROM runtime_testnet_latest_account_marker WHERE singleton = 1"
             ).fetchone()
         if row is None:
             return self.testnet_context.origin_account_marker
@@ -13109,11 +13472,15 @@ class SQLiteModeIsolatedRuntime:
 
         context = self.testnet_context
         if type(marker) is not TestnetAccountMarker:
-            raise TypeError("Testnet generation validation requires an authenticated account marker")
+            raise TypeError(
+                "Testnet generation validation requires an authenticated account marker"
+            )
         if type(credential) is not BinanceTestnetCredential:
             raise TypeError("Testnet generation validation requires the active Testnet credential")
         if marker.account_type != context.origin_account_marker.account_type:
-            raise ValueError("authenticated Testnet account type differs from the persisted generation")
+            raise ValueError(
+                "authenticated Testnet account type differs from the persisted generation"
+            )
         if not isinstance(observed_at, DomainTime):
             raise TypeError("Testnet account marker observation time must be DomainTime")
         if credential.credential_fingerprint != context.testnet_generation.credential_fingerprint:
@@ -13211,8 +13578,12 @@ class SQLiteModeIsolatedRuntime:
         if journal is None:
             raise ValueError("Testnet funding requires its allocation journal")
         if not source_event_id or not isinstance(inventory_assets, frozenset):
-            raise ValueError("Testnet allocation funding requires source and typed inventory assets")
-        if any(asset not in {context.base_asset, context.quote_asset} for asset in inventory_assets):
+            raise ValueError(
+                "Testnet allocation funding requires source and typed inventory assets"
+            )
+        if any(
+            asset not in {context.base_asset, context.quote_asset} for asset in inventory_assets
+        ):
             raise ValueError("Testnet grid inventory can only classify the base asset")
         fee_reserves = {reserve.asset: reserve.quantity for reserve in context.fee_reserves}
         if any(
@@ -13220,12 +13591,11 @@ class SQLiteModeIsolatedRuntime:
             for asset in assets
         ):
             raise ValueError("Testnet allocation includes an unconfigured third-asset fee reserve")
-        if any(
-            assets.get(asset) != quantity
-            for asset, quantity in fee_reserves.items()
-        ):
+        if any(assets.get(asset) != quantity for asset, quantity in fee_reserves.items()):
             raise ValueError("Testnet allocation must fund each configured fee reserve exactly")
-        if any(value.kind != "native_asset_quantity" or value.decimal <= 0 for value in assets.values()):
+        if any(
+            value.kind != "native_asset_quantity" or value.decimal <= 0 for value in assets.values()
+        ):
             raise ValueError("Testnet funding requires positive exact native asset quantities")
         if context.quote_asset not in assets:
             raise ValueError("Testnet allocation funding requires quote asset principal")
@@ -13234,7 +13604,7 @@ class SQLiteModeIsolatedRuntime:
         batch = allocation_funding_batch(
             run_id=self._seed.run_id,
             allocation_id=context.allocation_id,
-                grid_plan_epoch_id=self._seed.runtime_scope_id,
+            grid_plan_epoch_id=self._seed.runtime_scope_id,
             source_event_id=source_event_id,
             event_time=event_time,
             processing_position=1,
@@ -13284,21 +13654,29 @@ class SQLiteModeIsolatedRuntime:
             or not generation.source_identity.startswith("sha256:")
             or not generation.subscriptions
         ):
-            raise ValueError("Testnet market generation is not bound to the public Testnet endpoint")
+            raise ValueError(
+                "Testnet market generation is not bound to the public Testnet endpoint"
+            )
         trading_symbol = (
             self._seed.active_epoch.configuration.symbol.lower()
             if self._seed.active_epoch is not None
             else f"{context.base_asset}{context.quote_asset}".lower()
         )
-        fee_symbols = {f"{reserve.asset}{context.quote_asset}".lower() for reserve in context.fee_reserves}
+        fee_symbols = {
+            f"{reserve.asset}{context.quote_asset}".lower() for reserve in context.fee_reserves
+        }
         for subscription in generation.subscriptions:
             symbol, separator, stream = subscription.partition("@")
             if (
                 not separator
-                or symbol != trading_symbol and symbol not in fee_symbols
-                or symbol in fee_symbols and stream != "bookTicker"
+                or symbol != trading_symbol
+                and symbol not in fee_symbols
+                or symbol in fee_symbols
+                and stream != "bookTicker"
             ):
-                raise ValueError("Testnet market generation subscription escapes managed market symbols")
+                raise ValueError(
+                    "Testnet market generation subscription escapes managed market symbols"
+                )
         if generation.started_at.value > committed_at.value:
             raise ValueError("Testnet market generation cannot start after admission")
         connection = self._connect()
@@ -13321,9 +13699,13 @@ class SQLiteModeIsolatedRuntime:
             ).fetchone()
             if previous is None:
                 if generation.predecessor_identity is not None or generation.continuity != "new":
-                    raise ValueError("first Testnet market generation must start a fresh continuity chain")
+                    raise ValueError(
+                        "first Testnet market generation must start a fresh continuity chain"
+                    )
                 if gap_reconciliation_identity is not None:
-                    raise ValueError("first Testnet market generation has no reconnect reconciliation")
+                    raise ValueError(
+                        "first Testnet market generation has no reconnect reconciliation"
+                    )
             else:
                 prior_identity = str(previous[0])
                 if bool(previous[1]):
@@ -13334,12 +13716,19 @@ class SQLiteModeIsolatedRuntime:
                     raise ValueError("Testnet market reconnect must name the active predecessor")
                 if generation.continuity not in {"proven", "reconciled"}:
                     raise ValueError("Testnet market reconnect continuity has not been reconciled")
-                if not isinstance(gap_reconciliation_identity, str) or not gap_reconciliation_identity.startswith("sha256:"):
-                    raise ValueError("Testnet reconnect requires a durable REST-overlap reconciliation identity")
-                if connection.execute(
-                    "SELECT active FROM runtime_testnet_market_generations WHERE source_identity = ?",
-                    (prior_identity,),
-                ).fetchone() is None:
+                if not isinstance(
+                    gap_reconciliation_identity, str
+                ) or not gap_reconciliation_identity.startswith("sha256:"):
+                    raise ValueError(
+                        "Testnet reconnect requires a durable REST-overlap reconciliation identity"
+                    )
+                if (
+                    connection.execute(
+                        "SELECT active FROM runtime_testnet_market_generations WHERE source_identity = ?",
+                        (prior_identity,),
+                    ).fetchone()
+                    is None
+                ):
                     raise ValueError("Testnet market predecessor is not durably registered")
             connection.execute(
                 "INSERT INTO runtime_testnet_market_generations "
@@ -13362,7 +13751,9 @@ class SQLiteModeIsolatedRuntime:
         closed_at: DomainTime,
         reason: str,
     ) -> None:
-        if not isinstance(generation_identity, str) or not generation_identity.startswith("sha256:"):
+        if not isinstance(generation_identity, str) or not generation_identity.startswith(
+            "sha256:"
+        ):
             raise ValueError("Testnet market closure requires a generation identity")
         if not reason:
             raise ValueError("Testnet market generation closure requires a reason")
@@ -13408,18 +13799,27 @@ class SQLiteModeIsolatedRuntime:
         from gridlab.runtime.market_data import DepthDerivedBBOObservation, DepthDiff
 
         self.testnet_context
-        if not isinstance(market_event, (MarketKline, BestBidOffer, DepthDiff, DepthDerivedBBOObservation)):
-            raise ValueError("Testnet decision market admits only closed Klines and price-book evidence")
+        if not isinstance(
+            market_event, (MarketKline, BestBidOffer, DepthDiff, DepthDerivedBBOObservation)
+        ):
+            raise ValueError(
+                "Testnet decision market admits only closed Klines and price-book evidence"
+            )
         configured_symbol = (
             self._seed.active_epoch.configuration.symbol
             if self._seed.active_epoch is not None
             else f"{self.testnet_context.base_asset}{self.testnet_context.quote_asset}"
         )
-        fee_symbols = {f"{reserve.asset}{self.testnet_context.quote_asset}" for reserve in self.testnet_context.fee_reserves}
+        fee_symbols = {
+            f"{reserve.asset}{self.testnet_context.quote_asset}"
+            for reserve in self.testnet_context.fee_reserves
+        }
         if market_event.symbol != configured_symbol and not (
             isinstance(market_event, BestBidOffer) and market_event.symbol in fee_symbols
         ):
-            raise ValueError("Testnet market observation symbol is not a managed strategy or fee-mark symbol")
+            raise ValueError(
+                "Testnet market observation symbol is not a managed strategy or fee-mark symbol"
+            )
         connection = self._connect()
         try:
             row = connection.execute(
@@ -13427,7 +13827,9 @@ class SQLiteModeIsolatedRuntime:
                 (generation.source_identity,),
             ).fetchone()
             if row is None or not bool(row[0]):
-                raise ValueError("Testnet market observation requires its active registered generation")
+                raise ValueError(
+                    "Testnet market observation requires its active registered generation"
+                )
         finally:
             connection.close()
         item = make_market_data_ingress_item(
@@ -13465,9 +13867,13 @@ class SQLiteModeIsolatedRuntime:
             )
             for observation in observations
         ):
-            raise ValueError("authenticated Testnet event belongs to a different account scope or generation")
+            raise ValueError(
+                "authenticated Testnet event belongs to a different account scope or generation"
+            )
         if execution is not None and execution.managed_order_id is not None:
-            raise ValueError("Testnet managed-order ownership is resolved only from the durable registry")
+            raise ValueError(
+                "Testnet managed-order ownership is resolved only from the durable registry"
+            )
         if any(
             observation is not None and observation.received_time.value > admitted_at.value
             for observation in observations
@@ -13501,16 +13907,18 @@ class SQLiteModeIsolatedRuntime:
                     (
                         execution.execution_identity,
                         execution.economic_facts_identity,
-                        _json({
-                            key: (
-                                value.to_payload()
-                                if isinstance(value, ExactDecimal)
-                                else value.identity_payload()
-                                if isinstance(value, DomainTime)
-                                else value
-                            )
-                            for key, value in execution.economic_facts.items()
-                        }),
+                        _json(
+                            {
+                                key: (
+                                    value.to_payload()
+                                    if isinstance(value, ExactDecimal)
+                                    else value.identity_payload()
+                                    if isinstance(value, DomainTime)
+                                    else value
+                                )
+                                for key, value in execution.economic_facts.items()
+                            }
+                        ),
                         execution.trade_id,
                         receipt.ingress_sequence,
                     ),
@@ -13562,20 +13970,28 @@ class SQLiteModeIsolatedRuntime:
             or native_id in account_marker.known_order_ids
             or account_state.observation_kind != "account_snapshot"
         ):
-            raise ValueError("legacy Testnet identity recovery needs matching unfilled terminal evidence")
+            raise ValueError(
+                "legacy Testnet identity recovery needs matching unfilled terminal evidence"
+            )
         for observation in (terminal, order_by_native, account_state):
             if (
                 observation.environment != "testnet"
                 or observation.account_scope_id != context.account_scope_id
                 or observation.generation_id != context.generation_id
-                or not timedelta(0) <= observed_at.value - observation.received_time.value <= timedelta(seconds=15)
+                or not timedelta(0)
+                <= observed_at.value - observation.received_time.value
+                <= timedelta(seconds=15)
             ):
-                raise ValueError("legacy Testnet identity recovery evidence has invalid scope or receipt time")
+                raise ValueError(
+                    "legacy Testnet identity recovery evidence has invalid scope or receipt time"
+                )
         if any(
             order.source_channel != "binance-testnet-rest-order-query"
             for order in (terminal, order_by_native)
         ):
-            raise ValueError("legacy Testnet identity recovery requires authenticated REST order queries")
+            raise ValueError(
+                "legacy Testnet identity recovery requires authenticated REST order queries"
+            )
 
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -13587,12 +14003,15 @@ class SQLiteModeIsolatedRuntime:
                 raise ValueError("legacy Testnet identity recovery requires latched operator STOP")
             prior_audit = connection.execute(
                 "SELECT recovery_identity, recovery_json FROM runtime_testnet_order_identity_recoveries "
-                "WHERE client_order_id = ?", (client_id,),
+                "WHERE client_order_id = ?",
+                (client_id,),
             ).fetchone()
             if prior_audit is not None:
                 record = json.loads(prior_audit[1])
                 persisted = self._testnet_binding_row(
-                    connection, client_order_id=client_id, venue_order_id=native_id,
+                    connection,
+                    client_order_id=client_id,
+                    venue_order_id=native_id,
                 )
                 if (
                     record["venue_order_id"] != native_id
@@ -13609,15 +14028,25 @@ class SQLiteModeIsolatedRuntime:
                 latest_marker=self.latest_testnet_account_marker,
             )
             account_proof = ledger.observe_with_result(
-                account_marker, at=observed_at, reconciled_terminal_order_ids=(native_id,),
+                account_marker,
+                at=observed_at,
+                reconciled_terminal_order_ids=(native_id,),
             )
             if account_proof.reset_detected or account_proof.reconciliation_required:
-                raise ValueError("legacy Testnet recovery account marker does not reconcile with the generation")
+                raise ValueError(
+                    "legacy Testnet recovery account marker does not reconcile with the generation"
+                )
             binding = self._testnet_binding_row(
-                connection, client_order_id=client_id, venue_order_id=client_id,
+                connection,
+                client_order_id=client_id,
+                venue_order_id=client_id,
             )
             placement = next(
-                (state for state in projection.command_states if state.command_id == binding["command_id"]),
+                (
+                    state
+                    for state in projection.command_states
+                    if state.command_id == binding["command_id"]
+                ),
                 None,
             )
             if (
@@ -13628,8 +14057,10 @@ class SQLiteModeIsolatedRuntime:
                 or placement.intent.environment != "testnet"
                 or placement.intent.managed_order_id != binding["managed_order_id"]
                 or managed_client_order_id(placement.intent) != client_id
-                or placement.intent.command_kind not in {
-                    CommandIntentKind.BOOTSTRAP_BUY, CommandIntentKind.PLACE_RUNG_ORDER,
+                or placement.intent.command_kind
+                not in {
+                    CommandIntentKind.BOOTSTRAP_BUY,
+                    CommandIntentKind.PLACE_RUNG_ORDER,
                 }
                 or placement.intent.side != side
                 or placement.intent.price is None
@@ -13638,21 +14069,37 @@ class SQLiteModeIsolatedRuntime:
                 or binding["symbol"] != terminal.symbol
                 or binding["order_status"] != "NEW"
                 or binding["reconciliation_required"]
-                or any(Decimal(binding[key]) != 0 for key in (
-                    "cumulative_base_quantity", "cumulative_quote_quantity",
-                    "reported_cumulative_base_quantity", "reported_cumulative_quote_quantity",
-                ))
+                or any(
+                    Decimal(binding[key]) != 0
+                    for key in (
+                        "cumulative_base_quantity",
+                        "cumulative_quote_quantity",
+                        "reported_cumulative_base_quantity",
+                        "reported_cumulative_quote_quantity",
+                    )
+                )
             ):
-                raise ValueError("legacy Testnet identity recovery does not match the durable placement")
-            if connection.execute(
-                "SELECT 1 FROM runtime_testnet_order_bindings WHERE client_order_id != ? "
-                "AND (venue_order_id = ? OR order_status NOT IN ('FILLED','CANCELED','EXPIRED','REJECTED'))",
-                (client_id, native_id),
-            ).fetchone() is not None:
-                raise ValueError("legacy Testnet identity recovery found a conflicting or additional open order")
-            allocation_before = self._allocation_journal._projection(connection)
-            if any(fill.order_id == binding["managed_order_id"] for fill in allocation_before.fills):
-                raise ValueError("legacy Testnet identity recovery cannot repair an order with recorded fills")
+                raise ValueError(
+                    "legacy Testnet identity recovery does not match the durable placement"
+                )
+            if (
+                connection.execute(
+                    "SELECT 1 FROM runtime_testnet_order_bindings WHERE client_order_id != ? "
+                    "AND (venue_order_id = ? OR order_status NOT IN ('FILLED','CANCELED','EXPIRED','REJECTED'))",
+                    (client_id, native_id),
+                ).fetchone()
+                is not None
+            ):
+                raise ValueError(
+                    "legacy Testnet identity recovery found a conflicting or additional open order"
+                )
+            allocation_before = self._require_allocation_journal()._projection(connection)
+            if any(
+                fill.order_id == binding["managed_order_id"] for fill in allocation_before.fills
+            ):
+                raise ValueError(
+                    "legacy Testnet identity recovery cannot repair an order with recorded fills"
+                )
             reservation_before = allocation_before.reservation(binding["reservation_id"])
 
             binding["venue_order_id"] = native_id
@@ -13665,7 +14112,9 @@ class SQLiteModeIsolatedRuntime:
                 make_testnet_ingress_item(account_state=account_state),
             ):
                 receipt = self.admit_transport_observation(
-                    item, committed_at=observed_at, _connection=connection,
+                    item,
+                    committed_at=observed_at,
+                    _connection=connection,
                 )
                 if not (receipt.admitted or receipt.duplicate):
                     raise ValueError("legacy Testnet recovery evidence was refused by ingress")
@@ -13673,9 +14122,13 @@ class SQLiteModeIsolatedRuntime:
                 if self.process_next(committed_at=observed_at, _connection=connection) is None:
                     break
             if connection.execute("SELECT 1 FROM runtime_ingress WHERE processed = 0").fetchone():
-                raise ValueError("legacy Testnet identity recovery could not drain its bounded ingress")
+                raise ValueError(
+                    "legacy Testnet identity recovery could not drain its bounded ingress"
+                )
             final_binding = self._testnet_binding_row(
-                connection, client_order_id=client_id, venue_order_id=native_id,
+                connection,
+                client_order_id=client_id,
+                venue_order_id=native_id,
             )
             reason = self._testnet_account_reconciliation_reason(connection, at=observed_at)
             projection_after = self._projection(connection)
@@ -13684,17 +14137,23 @@ class SQLiteModeIsolatedRuntime:
                 or final_binding["reconciliation_required"]
                 or reason is not None
                 or not projection_after.dispatch_interlock_active
-                or any(state.lifecycle in {
-                    CommandLifecycle.DISPATCH_READY, CommandLifecycle.DISPATCHING,
-                    CommandLifecycle.OUTCOME_UNKNOWN, CommandLifecycle.RECONCILING,
-                    CommandLifecycle.UNRESOLVED,
-                } for state in projection_after.command_states)
+                or any(
+                    state.lifecycle
+                    in {
+                        CommandLifecycle.DISPATCH_READY,
+                        CommandLifecycle.DISPATCHING,
+                        CommandLifecycle.OUTCOME_UNKNOWN,
+                        CommandLifecycle.RECONCILING,
+                        CommandLifecycle.UNRESOLVED,
+                    }
+                    for state in projection_after.command_states
+                )
             ):
                 raise ValueError(
                     "legacy Testnet identity recovery did not reconcile terminal state: "
                     + (reason or "unsettled_order_or_command")
                 )
-            allocation_after = self._allocation_journal._projection(connection)
+            allocation_after = self._require_allocation_journal()._projection(connection)
             reservation_after = allocation_after.reservation(binding["reservation_id"])
             if (
                 reservation_after.state is not ReservationState.RECONCILED_TERMINAL
@@ -13702,7 +14161,9 @@ class SQLiteModeIsolatedRuntime:
                 or reservation_before.quantity <= 0
                 or allocation_before.fills != allocation_after.fills
             ):
-                raise ValueError("legacy Testnet identity recovery did not release only the outstanding reservation")
+                raise ValueError(
+                    "legacy Testnet identity recovery did not release only the outstanding reservation"
+                )
             record = {
                 "schema_version": "testnet-terminal-identity-recovery/v1",
                 "operator_id": operator_id,
@@ -13777,14 +14238,17 @@ class SQLiteModeIsolatedRuntime:
             if (
                 placement.environment != "testnet"
                 or placement.managed_order_id != managed_order_id
-                or placement.command_kind not in {
+                or placement.command_kind
+                not in {
                     CommandIntentKind.DIAGNOSTIC_LIMIT_ORDER,
                     CommandIntentKind.BOOTSTRAP_BUY,
                     CommandIntentKind.PLACE_RUNG_ORDER,
                 }
                 or placement.price is None
             ):
-                raise ValueError("Testnet cancel placement evidence does not match the durable registry")
+                raise ValueError(
+                    "Testnet cancel placement evidence does not match the durable registry"
+                )
             request = TestnetCancelRequestV1(
                 schema_version="testnet-cancel-request/v1",
                 account_scope_id=context.account_scope_id,
@@ -13809,7 +14273,9 @@ class SQLiteModeIsolatedRuntime:
                 prior_item = _decode_ingress_item(json.loads(str(existing[0])))
                 prior_request = prior_item.testnet_cancel_request
                 if prior_request is None or prior_request.identity != request.identity:
-                    raise ValueError("Testnet cancel request identity conflicts with persisted evidence")
+                    raise ValueError(
+                        "Testnet cancel request identity conflicts with persisted evidence"
+                    )
                 connection.commit()
                 return _testnet_cancel_intent(prior_request)
             event = CanonicalEvent.create(
@@ -14324,7 +14790,7 @@ class SQLiteModeIsolatedRuntime:
             source_ingress_sequence=ingress_sequence,
             processing_sequence=processing_sequence,
             snapshot_identity=snapshot_identity,
-            valuation_policy_identity=source_facts["valuation_policy_identity"],
+            valuation_policy_identity=valuation_policy_identity,
             liquidation_cost_policy_identity=liquidation_policy.identity,
             maximum_age_microseconds=age_microseconds,
             observed_at=observation.event_time,
@@ -14547,6 +15013,8 @@ class SQLiteModeIsolatedRuntime:
             CommandLifecycle.RECONCILING,
             CommandLifecycle.UNRESOLVED,
         }
+        if self._seed.safety is None:
+            raise TypeError("formal operator controls require a formal SafetyEvaluation")
         return OperatorControlFacts(
             decision_time=at,
             environment=self._seed.environment,
@@ -14814,10 +15282,7 @@ class SQLiteModeIsolatedRuntime:
     ) -> OperatorCommandPreview:
         if kind is OperatorCommandKind.START:
             return self._start_preview(projection, at=at)
-        if (
-            kind is OperatorCommandKind.OPERATOR_STOP
-            and self.is_testnet_diagnostic_order
-        ):
+        if kind is OperatorCommandKind.OPERATOR_STOP and self.is_testnet_diagnostic_order:
             return self._testnet_diagnostic_stop_preview(
                 projection,
                 disposition=disposition,
@@ -14876,9 +15341,7 @@ class SQLiteModeIsolatedRuntime:
         return OperatorCommandPreview(
             action="OPERATOR_STOP",
             availability=(
-                PreviewAvailability.PREVIEW_REQUIRED
-                if supported
-                else PreviewAvailability.BLOCKED
+                PreviewAvailability.PREVIEW_REQUIRED if supported else PreviewAvailability.BLOCKED
             ),
             confirmation_required=True,
             environment_bound=True,
@@ -15330,17 +15793,17 @@ class SQLiteModeIsolatedRuntime:
                 limits = self._testnet_context.limits
                 continuing_extended = limits.extended_strategy_duration and budget[1] is not None
                 deadline = (
-                    _parse_domain_time(str(budget[1])).value + timedelta(seconds=limits.active_duration_seconds)
-                    if continuing_extended else
-                    readiness_started.value + timedelta(seconds=limits.readiness_deadline_seconds)
+                    _parse_domain_time(str(budget[1])).value
+                    + timedelta(seconds=limits.active_duration_seconds)
+                    if continuing_extended
+                    else readiness_started.value
+                    + timedelta(seconds=limits.readiness_deadline_seconds)
                 )
-                if (
-                    confirmed_at.value < readiness_started.value
-                    or confirmed_at.value >= deadline
-                ):
+                if confirmed_at.value < readiness_started.value or confirmed_at.value >= deadline:
                     reason = (
-                        "testnet_active_duration_expired" if continuing_extended else
-                        "testnet_readiness_deadline_expired"
+                        "testnet_active_duration_expired"
+                        if continuing_extended
+                        else "testnet_readiness_deadline_expired"
                     )
                     connection.execute(
                         "UPDATE runtime_testnet_budget SET stop_reason = ? WHERE singleton = 1",
@@ -15585,6 +16048,7 @@ class SQLiteModeIsolatedRuntime:
             event_time = evidence.server_time
             stream = "server-time"
         else:
+            assert self._seed.active_epoch is not None
             configuration = self._seed.active_epoch.configuration
             if (
                 evidence.endpoint
@@ -15652,12 +16116,16 @@ class SQLiteModeIsolatedRuntime:
                     raise ValueError("Testnet market generation is not active and registered")
             else:
                 if self._engineering_run_identity is None:
-                    raise ValueError("market-data ingress requires an Engineering Paper run identity")
+                    raise ValueError(
+                        "market-data ingress requires an Engineering Paper run identity"
+                    )
                 if (
                     generation.source_identity
                     != self._engineering_run_identity.market_data_generation_identity
                 ):
-                    raise ValueError("market-data generation identity does not match the run identity")
+                    raise ValueError(
+                        "market-data generation identity does not match the run identity"
+                    )
                 if (
                     generation.predecessor_identity is not None
                     or generation.continuity != "new"
@@ -15708,6 +16176,7 @@ class SQLiteModeIsolatedRuntime:
             if isinstance(evidence, BinanceServerTimeEvidenceV1):
                 expected_endpoint = BINANCE_PUBLIC_SERVER_TIME_ENDPOINT
             else:
+                assert self._seed.active_epoch is not None
                 configuration = self._seed.active_epoch.configuration
                 expected_endpoint = (
                     BINANCE_PUBLIC_REST_ENDPOINT
@@ -16055,6 +16524,8 @@ class SQLiteModeIsolatedRuntime:
                 if journal._projection(connection).processing_position != 0:
                     raise ValueError("Engineering Paper allocation is already committed")
                 if self._engineering_execution_policy is not None:
+                    assert self._engineering_profile is not None
+                    assert self._engineering_run_identity is not None
                     snapshot_store = EngineeringPaperSnapshotStore(
                         connection,
                         profile=self._engineering_profile,
@@ -16131,7 +16602,9 @@ class SQLiteModeIsolatedRuntime:
             ):
                 generation = item.market_data_generation
                 if generation is None or generation.source_name != "binance-testnet-public":
-                    raise ValueError("Testnet valuation BBO requires its registered public generation")
+                    raise ValueError(
+                        "Testnet valuation BBO requires its registered public generation"
+                    )
                 active_generation = connection.execute(
                     "SELECT active FROM runtime_testnet_market_generations "
                     "WHERE source_identity = ?",
@@ -16160,7 +16633,7 @@ class SQLiteModeIsolatedRuntime:
                 elif item.event.schema == "binance-testnet-public-bbo/v1":
                     source_payload = payload.get("source_payload")
                     source_payload_sha256 = payload.get("source_payload_sha256")
-                    expected_payload = {
+                    expected_bbo_payload = {
                         "kind": "BBO",
                         "symbol": observation.symbol,
                         "bid_price": observation.bid_price,
@@ -16176,7 +16649,7 @@ class SQLiteModeIsolatedRuntime:
                         and hashlib.sha256(source_payload.encode("utf-8")).hexdigest()
                         == source_payload_sha256
                         and item.event.causation_id == source_payload_sha256
-                        and payload == expected_payload
+                        and payload == expected_bbo_payload
                     )
                 elif item.event.schema == "binance-testnet-rest-depth-bbo/v1":
                     from gridlab.runtime.testnet_bbo import (
@@ -16230,19 +16703,24 @@ class SQLiteModeIsolatedRuntime:
                         "FROM runtime_testnet_fee_bbos WHERE symbol = ?",
                         (observation.symbol,),
                     ).fetchone()
-                should_store = current_bbo is None or _parse_domain_time(
-                    str(current_bbo[0])
-                ).value <= observation.received_time.value
+                should_store = (
+                    current_bbo is None
+                    or _parse_domain_time(str(current_bbo[0])).value
+                    <= observation.received_time.value
+                )
                 if (
                     item.event.schema == "binance-testnet-rest-depth-bbo/v1"
                     and current_bbo is not None
                     and str(current_bbo[2]) == generation.source_identity
                     and (
                         not should_store
-                        or _parse_domain_time(str(current_bbo[1])).value > observation.event_time.value
+                        or _parse_domain_time(str(current_bbo[1])).value
+                        > observation.event_time.value
                     )
                 ):
-                    raise ValueError("Testnet REST depth quote was superseded by a newer durable mark")
+                    raise ValueError(
+                        "Testnet REST depth quote was superseded by a newer durable mark"
+                    )
                 if should_store and observation.symbol == configured_symbol:
                     connection.execute(
                         "INSERT INTO runtime_testnet_latest_bbo "
@@ -16704,8 +17182,9 @@ class SQLiteModeIsolatedRuntime:
     def _testnet_uncovered_buy_count(connection: sqlite3.Connection) -> int:
         # A binding is created at dispatch, so authorized pending BUYs must
         # participate even before a binding or allocation order exists.
-        return int(connection.execute(
-            """
+        return int(
+            connection.execute(
+                """
             WITH authorized AS (
                 SELECT command_id, intent_json FROM runtime_testnet_authorized_intents
                 UNION
@@ -16727,7 +17206,8 @@ class SQLiteModeIsolatedRuntime:
                 AND json_extract(a.intent_json, '$.exact_order_intent.origin_order_id') = buys.order_id
             )
             """
-        ).fetchone()[0])
+            ).fetchone()[0]
+        )
 
     def _reserve_testnet_placement_intent_budget(
         self,
@@ -16751,7 +17231,9 @@ class SQLiteModeIsolatedRuntime:
                 raise ValueError("Testnet placement budget cannot admit another environment")
             prior = unique.get(intent.command_id)
             if prior is not None and prior != intent:
-                raise ValueError("Testnet placement command identity conflicts within one admission")
+                raise ValueError(
+                    "Testnet placement command identity conflicts within one admission"
+                )
             unique[intent.command_id] = intent
         if not unique:
             return
@@ -16818,9 +17300,7 @@ class SQLiteModeIsolatedRuntime:
                 "WHERE managed_order_id = ?",
                 (intent.managed_order_id,),
             ).fetchone()
-            if bound is None or str(bound[1]) in {
-                "FILLED", "CANCELED", "REJECTED", "EXPIRED"
-            }:
+            if bound is None or str(bound[1]) in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
                 raise ValueError("Testnet cancellation is not bound to a known open managed order")
             return
         if intent.command_kind not in {
@@ -16881,9 +17361,8 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Testnet placement readiness deadline expired")
         if dispatched_at.value < active_since.value:
             raise ValueError("Testnet dispatch time predates explicit START")
-        if (
-            dispatched_at.value - active_since.value
-            >= timedelta(seconds=context.limits.active_duration_seconds)
+        if dispatched_at.value - active_since.value >= timedelta(
+            seconds=context.limits.active_duration_seconds
         ):
             connection.execute(
                 "UPDATE runtime_testnet_budget SET stop_reason = ? WHERE singleton = 1",
@@ -16899,13 +17378,18 @@ class SQLiteModeIsolatedRuntime:
                 "UPDATE runtime_testnet_budget SET stop_reason = ? WHERE singleton = 1",
                 (reconciliation_reason,),
             )
-            raise ValueError("Testnet placement is blocked by account reconciliation: " + reconciliation_reason)
+            raise ValueError(
+                "Testnet placement is blocked by account reconciliation: " + reconciliation_reason
+            )
 
         client_order_id = managed_client_order_id(intent)
-        if connection.execute(
-            "SELECT 1 FROM runtime_testnet_order_bindings WHERE client_order_id = ?",
-            (client_order_id,),
-        ).fetchone() is not None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM runtime_testnet_order_bindings WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+            is not None
+        ):
             raise ValueError("Testnet placement client order ID is already bound")
         open_orders = int(
             connection.execute(
@@ -16940,13 +17424,17 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Testnet SELL requires canonical lot provenance")
         epoch_id = intent.proposed_epoch_id or intent.active_epoch_id
         rung_id = (
-            exact_order.rung_id if exact_order is not None
-            else "diagnostic" if is_diagnostic
+            exact_order.rung_id
+            if exact_order is not None
+            else "diagnostic"
+            if is_diagnostic
             else "bootstrap"
         )
         paired_rung_id = (
-            exact_order.paired_rung_id if exact_order is not None
-            else "diagnostic-paired" if is_diagnostic
+            exact_order.paired_rung_id
+            if exact_order is not None
+            else "diagnostic-paired"
+            if is_diagnostic
             else "bootstrap"
         )
         paired_price = exact_order.paired_price if exact_order is not None else intent.price
@@ -16960,9 +17448,7 @@ class SQLiteModeIsolatedRuntime:
             if exact_order is not None and exact_order.lot_id is not None
             else content_identity("testnet-managed-order-lot/v1", intent.managed_order_id)
         )
-        reservation_id = content_identity(
-            "testnet-order-reservation/v1", intent.managed_order_id
-        )
+        reservation_id = content_identity("testnet-order-reservation/v1", intent.managed_order_id)
         base_quantity = ExactDecimal.parse(
             format(intent.quantity.decimal, "f"), kind="native_asset_quantity"
         )
@@ -16975,7 +17461,7 @@ class SQLiteModeIsolatedRuntime:
         rules = self._seed.venue_rules
         from gridlab.accounting.allocation import managed_order_state_batch
 
-        allocation = self._allocation_journal._projection(connection)
+        allocation = self._require_allocation_journal()._projection(connection)
         source_id = content_identity(
             "testnet-order-reservation-source/v1",
             {"command_id": command_id, "managed_order_id": intent.managed_order_id},
@@ -17006,8 +17492,7 @@ class SQLiteModeIsolatedRuntime:
                 or existing_target_order.base_asset != context.base_asset
                 or existing_target_order.quote_asset != context.quote_asset
                 or existing_target_order.lot_id != lot_id
-                or existing_target_order.paired_obligation_id
-                != exact_order.paired_obligation_id
+                or existing_target_order.paired_obligation_id != exact_order.paired_obligation_id
                 or existing_target_order.venue_quantity_step != rules.step_size.decimal
                 or existing_target_order.venue_minimum_quantity != rules.minimum_quantity.decimal
                 or exact_order.role == "paired_sell"
@@ -17064,7 +17549,11 @@ class SQLiteModeIsolatedRuntime:
                 if intent.side == "BUY"
                 else fixed_native
             ),
-            fee_asset=(exact_order.fee_asset if exact_order and exact_order.fee_asset else context.quote_asset),
+            fee_asset=(
+                exact_order.fee_asset
+                if exact_order and exact_order.fee_asset
+                else context.quote_asset
+            ),
             fee_rate=ExactDecimal.parse("0", kind="rate"),
             lot_id=lot_id if intent.side == "SELL" else None,
             origin_epoch_id=epoch_id if intent.side == "SELL" else None,
@@ -17080,7 +17569,7 @@ class SQLiteModeIsolatedRuntime:
         projected = apply_posting_batch(allocation, batch)
         if not projected.last_invariants.passed:
             raise ValueError("Testnet placement reservation failed allocation invariants")
-        self._allocation_journal.append_in_transaction(connection, batch)
+        self._require_allocation_journal().append_in_transaction(connection, batch)
 
         binding_payload = {
             "schema_version": "testnet-managed-order-binding/v1",
@@ -17130,7 +17619,10 @@ class SQLiteModeIsolatedRuntime:
         )
 
     def _testnet_dispatch_quote_is_current(
-        self, connection: sqlite3.Connection, *, at: DomainTime,
+        self,
+        connection: sqlite3.Connection,
+        *,
+        at: DomainTime,
     ) -> bool:
         context = self.testnet_context
         mark = connection.execute(
@@ -17142,7 +17634,9 @@ class SQLiteModeIsolatedRuntime:
             (f"{context.base_asset}{context.quote_asset}",),
         ).fetchone()
         return mark is not None and all(
-            timedelta(0) <= at.value - _parse_domain_time(str(timestamp)).value <= timedelta(seconds=5)
+            timedelta(0)
+            <= at.value - _parse_domain_time(str(timestamp)).value
+            <= timedelta(seconds=5)
             for timestamp in mark
         )
 
@@ -17176,8 +17670,11 @@ class SQLiteModeIsolatedRuntime:
             ).fetchall()
             testnet_budget_row = None
             if is_testnet:
-                if getattr(adapter, "environment", None) != "testnet":
-                    raise ValueError("Testnet runtime requires an environment-bound Testnet adapter")
+                if not _is_testnet_adapter(adapter):
+                    raise ValueError(
+                        "Testnet runtime requires an environment-bound Testnet adapter"
+                    )
+                testnet_adapter = adapter
                 testnet_budget_row = connection.execute(
                     "SELECT stop_reason FROM runtime_testnet_budget WHERE singleton = 1"
                 ).fetchone()
@@ -17192,19 +17689,20 @@ class SQLiteModeIsolatedRuntime:
             for candidate in candidate_rows:
                 candidate_intent = _decode_intent(json.loads(candidate[1]))
                 if is_testnet:
+                    assert testnet_budget_row is not None
                     is_cancel = (
                         candidate_intent.command_kind is CommandIntentKind.CANCEL_MANAGED_ORDER
                     )
                     if (
-                        (projection.dispatch_interlock_active or testnet_budget_row[0] is not None)
-                        and not is_cancel
-                    ):
+                        projection.dispatch_interlock_active or testnet_budget_row[0] is not None
+                    ) and not is_cancel:
                         continue
                     if (
                         not is_cancel
                         and (
                             candidate_intent.schema_version == "runtime-command-intent/v3"
-                            or candidate_intent.command_kind is CommandIntentKind.DIAGNOSTIC_LIMIT_ORDER
+                            or candidate_intent.command_kind
+                            is CommandIntentKind.DIAGNOSTIC_LIMIT_ORDER
                         )
                         and not self._testnet_authorization_covers_intent(
                             connection,
@@ -17213,12 +17711,16 @@ class SQLiteModeIsolatedRuntime:
                         )
                     ):
                         continue
-                    if is_cancel and connection.execute(
-                        "SELECT 1 FROM runtime_testnet_order_bindings "
-                        "WHERE managed_order_id = ? AND venue_order_id IS NOT NULL "
-                        "AND order_status NOT IN ('FILLED', 'CANCELED', 'REJECTED', 'EXPIRED')",
-                        (candidate_intent.managed_order_id,),
-                    ).fetchone() is None:
+                    if (
+                        is_cancel
+                        and connection.execute(
+                            "SELECT 1 FROM runtime_testnet_order_bindings "
+                            "WHERE managed_order_id = ? AND venue_order_id IS NOT NULL "
+                            "AND order_status NOT IN ('FILLED', 'CANCELED', 'REJECTED', 'EXPIRED')",
+                            (candidate_intent.managed_order_id,),
+                        ).fetchone()
+                        is None
+                    ):
                         continue
                 transition_state = projection.paper_epoch_transition_state
                 if (
@@ -17364,7 +17866,7 @@ class SQLiteModeIsolatedRuntime:
                 intent, attempt_number=attempt_number, dispatched_at=dispatched_at
             )
         else:
-            result = adapter.dispatch(
+            result = testnet_adapter.dispatch(
                 intent,
                 attempt_number=attempt_number,
                 dispatched_at=dispatched_at,
@@ -18154,6 +18656,9 @@ class SQLiteModeIsolatedRuntime:
                     raise PaperSnapshotStoreError(
                         "committed Engineering Paper allocation has no stored snapshot"
                     )
+                assert self._engineering_run_context is not None
+                assert self._engineering_profile is not None
+                assert self._engineering_run_identity is not None
                 snapshot_store = EngineeringPaperSnapshotStore(
                     connection,
                     profile=self._engineering_profile,
@@ -18597,6 +19102,7 @@ class SQLiteModeIsolatedRuntime:
             )
         )
 
+        assert self._seed.admission_context is not None and self._seed.safety is not None
         sections.append(
             summary(
                 section=ReconciliationSectionKind.FEES,

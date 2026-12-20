@@ -14,6 +14,7 @@ from gridlab.accounting.allocation import (
     apply_posting_batch,
     cumulative_grid_fill_batch,
     managed_order_state_batch,
+    reservation_release_batch,
     spot_fill_batch,
 )
 from gridlab.canonical.events import DomainTime
@@ -121,6 +122,24 @@ def open_order_batches(*, side: str = "BUY", fee_asset: str = "EUR", fee_rate: s
     )
     accepted = replace(accepted, postings=(*accepted.postings, *reservation.postings))
     return funding, accepted, order_id
+
+
+@pytest.mark.parametrize("side", ["BUY", "SELL"])
+def test_terminal_reservation_cannot_be_released_twice(side: str) -> None:
+    projection, order_id = open_order_projection(side=side)
+    at = DomainTime(datetime(2026, 12, 6, 0, 1, tzinfo=timezone.utc))
+    release = reservation_release_batch(
+        allocation=projection, order_id=order_id, source_event_id="cancel", event_time=at,
+    )
+    settled = apply_posting_batch(projection, release)
+    assert settled.last_invariants.passed
+    assert settled.reservation("reservation:1").state is ReservationState.RECONCILED_TERMINAL
+    assert settled.balance("EUR", Account.AVAILABLE) == Decimal("1000")
+    assert settled.balance("BTC", Account.INVENTORY) == Decimal("2")
+    with pytest.raises(ValueError, match="already reconciled"):
+        reservation_release_batch(
+            allocation=settled, order_id=order_id, source_event_id="cancel-repeat", event_time=at,
+        )
 
 
 def test_buy_cancellation_releases_the_exact_quote_reservation() -> None:

@@ -1,0 +1,18 @@
+{
+  "purpose": "supervised_testnet_campaign",
+  "order_authority": false,
+  "environment": "testnet",
+  "account_fixture": "local-supervised-spot-testnet",
+  "quote_asset": "USDT",
+  "total_quote": "670.1740276",
+  "outside_quote": "605.1740276",
+  "max_open_buy_notional": "60.00",
+  "grids": [
+    {
+      "grid_id": "diagnostic-btc",
+      "allocation_id": "diagnostic-btc-allocation",
+      "allocated_quote": "65.00",
+      "profile_file": "btc-private.json"
+    }
+  ]
+}

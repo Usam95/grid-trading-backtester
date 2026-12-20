@@ -258,6 +258,7 @@ def required_hard_gate_manifest_for(qualification_track: str) -> tuple[dict[str,
         or gate.get("claim_scope") != "cross_symbol_generalization"
     )
 
+
 Records = list[dict[str, Any]]
 Month = tuple[int, int]
 
@@ -620,9 +621,7 @@ def _rolling_test_day_observations(
                     raise ValueError("rolling test execution contains a malformed candle")
                 timestamp = _parse(record["timestamp"])
                 if not start <= timestamp < end:
-                    raise ValueError(
-                        "rolling test candle falls outside its declared test interval"
-                    )
+                    raise ValueError("rolling test candle falls outside its declared test interval")
                 day = timestamp.date().isoformat()
                 key = (symbol, day)
                 previous = first_records.get(key)
@@ -639,12 +638,11 @@ def _rolling_test_day_observations(
                     "source_execution_id": execution.get("source_execution_id"),
                 }
                 label = labels.get((timestamp.year, timestamp.month))
-                classified = (
-                    isinstance(label, tuple) and len(label) == 2 and None not in label
-                )
+                classified = isinstance(label, tuple) and len(label) == 2 and None not in label
                 if not classified:
                     unclassified.add(key)
                     label = (None, None)
+                assert label is not None
                 trend, volatility = label
                 observed[key] = {
                     "symbol": symbol,
@@ -673,8 +671,7 @@ def _rolling_regime_day_coverage(
     observations = [item for item in observations if item.get("classified") is True]
     proposed = [item for item in observations if item["symbol"] == proposed_symbol]
     proposed_trends = {
-        trend: sum(item["trend"] == trend for item in proposed)
-        for trend in REGIME_TRENDS
+        trend: sum(item["trend"] == trend for item in proposed) for trend in REGIME_TRENDS
     }
     proposed_volatility = {
         volatility: sum(item["volatility"] == volatility for item in proposed)
@@ -796,9 +793,7 @@ def _rolling_test_attribution_contract(
     source_executions: list[dict[str, Any]] = []
     errors: list[str] = []
     for symbol in sorted(executions_by_symbol):
-        executions = sorted(
-            executions_by_symbol[symbol], key=lambda item: int(item.get("fold", 0))
-        )
+        executions = sorted(executions_by_symbol[symbol], key=lambda item: int(item.get("fold", 0)))
         folds = [item.get("fold") for item in executions]
         if symbol in verified_symbols and folds != list(range(1, ROLLING_FOLDS + 1)):
             errors.append(
@@ -829,7 +824,9 @@ def _rolling_test_attribution_contract(
                 or reset.get("state_empty_before_training") is not True
                 or reset.get("cross_fold_state_carried") is not False
             ):
-                errors.append(f"{symbol} fold {execution.get('fold')} lacks an independent reset proof")
+                errors.append(
+                    f"{symbol} fold {execution.get('fold')} lacks an independent reset proof"
+                )
             try:
                 start = _parse(test.get("start"))
                 end = _parse(test.get("end_exclusive"))
@@ -848,9 +845,7 @@ def _rolling_test_attribution_contract(
                     "test_data_identity": execution["test_data_identity"],
                     "test_range_identity": execution["test_range_identity"],
                     "configuration_identity": execution.get("configuration_identity"),
-                    "selected_configuration_identity": execution[
-                        "selected_configuration_identity"
-                    ],
+                    "selected_configuration_identity": execution["selected_configuration_identity"],
                     "execution_configuration_identity": execution[
                         "execution_configuration_identity"
                     ],
@@ -1412,11 +1407,7 @@ def _execution_budget(
     walk_forward_runs = sum(1 for item in symbol_results if item.get("status") == "VERIFIED")
     candidate_evaluation_runs = walk_forward_runs * ROLLING_FOLDS * 2 * candidate_count
     fold_test_runs = walk_forward_runs * ROLLING_FOLDS * 3
-    producer_runs = (
-        1 + ROLLING_FOLDS * (1 + len(STRESS_NAMES))
-        if primary_path_executed
-        else 0
-    )
+    producer_runs = 1 + ROLLING_FOLDS * (1 + len(STRESS_NAMES)) if primary_path_executed else 0
     return {
         "fold_candidate_evaluation_runs": candidate_evaluation_runs,
         "fold_candidate_count": candidate_count,
@@ -1491,9 +1482,7 @@ def _regime_cells(
 ) -> list[dict[str, Any]]:
     """Attribute only canonical rolling test executions to the nine cells."""
     cells: list[dict[str, Any]] = []
-    coverage_by_cell = {
-        item["cell"]: item for item in coverage["proposed_symbol"]["cells"]
-    }
+    coverage_by_cell = {item["cell"]: item for item in coverage["proposed_symbol"]["cells"]}
     for trend in REGIME_TRENDS:
         for volatility in REGIME_VOLATILITIES:
             name = f"{trend}:{volatility}"
@@ -1542,12 +1531,8 @@ def _regime_cells(
                     "net_flow_adjusted_return": net / initial_cash,
                     "net_minus_realized_pnl": net - realized,
                     "attribution_basis": "realized_completed_cycle_pnl_by_close_month",
-                    "flow_adjusted_return": (
-                        realized / initial_cash if enough_days else None
-                    ),
-                    "risk": {
-                        "max_drawdown": _drawdown_of(series) if enough_days else None
-                    },
+                    "flow_adjusted_return": (realized / initial_cash if enough_days else None),
+                    "risk": {"max_drawdown": _drawdown_of(series) if enough_days else None},
                     "coverage_passed": coverage_item["passed"],
                 }
             )
@@ -1590,9 +1575,7 @@ def _positive_regime_cell_concentration(
     }
 
     expected_cells = {
-        f"{trend}:{volatility}"
-        for trend in REGIME_TRENDS
-        for volatility in REGIME_VOLATILITIES
+        f"{trend}:{volatility}" for trend in REGIME_TRENDS for volatility in REGIME_VOLATILITIES
     }
     by_name: dict[str, Decimal] = {}
     for cell in cells:
@@ -1605,12 +1588,16 @@ def _positive_regime_cell_concentration(
             or isinstance(raw_result, bool)
             or not isinstance(raw_result, (int, float, Decimal))
         ):
-            result["reason"] = "one or more regime cells have missing or invalid net-result evidence"
+            result["reason"] = (
+                "one or more regime cells have missing or invalid net-result evidence"
+            )
             return result
         try:
             net_result = Decimal(str(raw_result))
         except (InvalidOperation, ValueError):
-            result["reason"] = "one or more regime cells have missing or invalid net-result evidence"
+            result["reason"] = (
+                "one or more regime cells have missing or invalid net-result evidence"
+            )
             return result
         if not net_result.is_finite():
             result["reason"] = "one or more regime cells have non-finite net-result evidence"
@@ -1621,14 +1608,12 @@ def _positive_regime_cell_concentration(
         result["reason"] = "all nine regime cells are required to evaluate concentration"
         return result
     if not isinstance(quote_asset, str) or not quote_asset.strip():
-        result["reason"] = "the proposed symbol quote asset is unavailable, so result units cannot be verified"
+        result["reason"] = (
+            "the proposed symbol quote asset is unavailable, so result units cannot be verified"
+        )
         return result
 
-    positive = [
-        (name, value)
-        for name, value in by_name.items()
-        if value > Decimal(0)
-    ]
+    positive = [(name, value) for name, value in by_name.items() if value > Decimal(0)]
     denominator = sum((value for _, value in positive), Decimal(0))
     result["denominator"] = float(denominator)
     result["positive_cell_results"] = [
@@ -1696,9 +1681,7 @@ def _adaptation(
     for state in ADAPTATION_STATES:
         months = sorted(month for month, value in state_of.items() if value == state)
         realized = sum(monthly_pnl.get(month, 0.0) for month in months)
-        state_days = [
-            item for item in observations if item["adaptation_state"] == state
-        ]
+        state_days = [item for item in observations if item["adaptation_state"] == state]
         states.append(
             {
                 "state": state,
@@ -1851,13 +1834,9 @@ def _aggregate_rolling_stress(
         ]
         results = [float(row["result"]) for row in rows if row.get("result") is not None]
         baseline_results = [
-            float(row["baseline_result"])
-            for row in rows
-            if row.get("baseline_result") is not None
+            float(row["baseline_result"]) for row in rows if row.get("baseline_result") is not None
         ]
-        drawdowns = [
-            float(row["drawdown"]) for row in rows if row.get("drawdown") is not None
-        ]
+        drawdowns = [float(row["drawdown"]) for row in rows if row.get("drawdown") is not None]
         settings.append(
             {
                 "name": name,
@@ -1888,9 +1867,7 @@ def _aggregate_rolling_stress(
                 and len(rows) == len(fold_stresses)
                 and all(row.get("within_risk") is True for row in rows),
                 "terminal_stop": any(row.get("terminal_stop") is True for row in rows),
-                "completed_cycles": sum(
-                    int(row.get("completed_cycles", 0) or 0) for row in rows
-                ),
+                "completed_cycles": sum(int(row.get("completed_cycles", 0) or 0) for row in rows),
                 "source_execution_ids": [fold.get("source_execution_id") for fold in fold_stresses],
                 "folds": [
                     {
@@ -2051,15 +2028,11 @@ def panel_regime_adverse_evidence(
     started = time.monotonic()
     raw_base = dict(base or {})
     qualification_track = raw_base.get("qualification_track", "symbol_specific")
-    qualification_policy_id = raw_base.get(
-        "qualification_policy_id", QUALIFICATION_POLICY_ID
-    )
+    qualification_policy_id = raw_base.get("qualification_policy_id", QUALIFICATION_POLICY_ID)
     if qualification_track not in QUALIFICATION_TRACKS:
         raise ValueError(f"unsupported qualification track: {qualification_track!r}")
     if qualification_policy_id != QUALIFICATION_POLICY_ID:
-        raise ValueError(
-            f"unsupported qualification policy: {qualification_policy_id!r}"
-        )
+        raise ValueError(f"unsupported qualification policy: {qualification_policy_id!r}")
     raw_panel_data = raw_base.pop("panel_data", None)
     raw_data_value = raw_base.get("data")
     raw_data: dict[str, Any] = raw_data_value if isinstance(raw_data_value, dict) else {}
@@ -2102,9 +2075,7 @@ def panel_regime_adverse_evidence(
 
         rolling_executions_by_symbol[symbol] = []
 
-        def capture_execution(
-            execution: dict[str, Any], *, current_symbol: str = symbol
-        ) -> None:
+        def capture_execution(execution: dict[str, Any], *, current_symbol: str = symbol) -> None:
             rolling_executions_by_symbol[current_symbol].append(execution)
 
         symbol_results.append(
@@ -2119,9 +2090,7 @@ def panel_regime_adverse_evidence(
         )
 
     verified_symbols = {
-        str(item["symbol"])
-        for item in symbol_results
-        if item.get("status") == "VERIFIED"
+        str(item["symbol"]) for item in symbol_results if item.get("status") == "VERIFIED"
     }
     rolling_test_attribution, attribution_errors = _rolling_test_attribution_contract(
         rolling_executions_by_symbol,
@@ -2130,9 +2099,7 @@ def panel_regime_adverse_evidence(
     )
     if attribution_errors:
         unverified.append("rolling_test_attribution")
-    labels_by_symbol = {
-        symbol: label_months(_records(base, symbol)) for symbol in symbols
-    }
+    labels_by_symbol = {symbol: label_months(_records(base, symbol)) for symbol in symbols}
     try:
         rolling_day_observations, duplicate_days, unclassified_test_days = (
             _rolling_test_day_observations(
@@ -2491,9 +2458,7 @@ def panel_regime_adverse_evidence(
     volatility_parameters = VolatilityParameters()
     labels = labels_by_symbol.get(proposed, {})
     proposed_test_months = {
-        _month_of(item["date"])
-        for item in rolling_day_observations
-        if item["symbol"] == proposed
+        _month_of(item["date"]) for item in rolling_day_observations if item["symbol"] == proposed
     }
     labels = {month: labels[month] for month in proposed_test_months if month in labels}
     proposed_observations = [
@@ -2519,8 +2484,7 @@ def panel_regime_adverse_evidence(
             if day in observed_dates and day not in net_pnl_by_day:
                 net_pnl_by_day[day] = daily_pnl
     rolling_flow_adjusted_return = sum(
-        float(item.get("flow_adjusted_return", 0.0))
-        for item in proposed_executions
+        float(item.get("flow_adjusted_return", 0.0)) for item in proposed_executions
     )
 
     # --- Regime evidence ---------------------------------------------------
@@ -2558,6 +2522,12 @@ def panel_regime_adverse_evidence(
     for index, execution in enumerate(proposed_executions):
         stress_start = 0.8 + 0.12 * index / max(len(proposed_executions), 1)
         stress_span = 0.12 / max(len(proposed_executions), 1)
+
+        def report_stress(
+            stage: str, fraction: float, low: float = stress_start, span: float = stress_span
+        ) -> None:
+            _tick(stage, low + fraction * span)
+
         fold_stresses.append(
             {
                 "fold": execution["fold"],
@@ -2568,9 +2538,7 @@ def panel_regime_adverse_evidence(
                     execution["execution_spec"],
                     execution["test_records"],
                     execution["execution_result"],
-                    progress=lambda stage, fraction, low=stress_start, span=stress_span: _tick(
-                        stage, low + fraction * span
-                    ),
+                    progress=report_stress,
                 ),
             }
         )
@@ -2737,7 +2705,12 @@ def panel_regime_adverse_evidence(
     )
     buy_and_hold = sum(
         float(
-            (((execution["execution_result"].get("benchmarks") or {}).get("buy_and_hold") or {}).get("total_return", 0.0))
+            (
+                (
+                    (execution["execution_result"].get("benchmarks") or {}).get("buy_and_hold")
+                    or {}
+                ).get("total_return", 0.0)
+            )
             or 0.0
         )
         for execution in proposed_executions
@@ -2817,8 +2790,7 @@ def panel_regime_adverse_evidence(
                 ),
             },
             "required_gate_manifest": [
-                copy.deepcopy(gate)
-                for gate in required_hard_gate_manifest_for(qualification_track)
+                copy.deepcopy(gate) for gate in required_hard_gate_manifest_for(qualification_track)
             ],
         },
         "method": {
@@ -2875,9 +2847,7 @@ def panel_regime_adverse_evidence(
                 )
             ),
             "calendar_coverage_complete": calendar_coverage_complete,
-            "calendar_gap_facts": copy.deepcopy(
-                primary_development.get("calendar_facts") or {}
-            ),
+            "calendar_gap_facts": copy.deepcopy(primary_development.get("calendar_facts") or {}),
             "analytical_cells_separate_from_adaptation_states": True,
             "coverage_is_non_duplicated": True,
         },
@@ -2947,8 +2917,7 @@ def panel_regime_adverse_evidence(
                 "unclassified_test_days": proposed_unclassified_days,
                 "net_flow_adjusted_attributed_to_cells": attributed_net,
                 "net_flow_adjusted_test_result": rolling_net_pnl,
-                "net_minus_realized_attributed_result": attributed_net
-                - attributed_realized,
+                "net_minus_realized_attributed_result": attributed_net - attributed_realized,
                 "realized_only_and_net_results_are_distinct": True,
                 "note": (
                     "Only rolling test-fold economics are attributed. Training candles warm "

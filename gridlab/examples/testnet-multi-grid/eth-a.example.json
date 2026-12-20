@@ -1,0 +1,12 @@
+{
+  "purpose": "offline_design_example_only",
+  "order_authority": false,
+  "grid_id": "eth-a",
+  "symbol": "ETHUSDT",
+  "level_count_including_bounds": 3,
+  "spacing": "GEOMETRIC",
+  "principal_usdt": "10.00",
+  "fee_reserve_usdt_within_allocation": "1.00",
+  "local_max_open_buy_notional_usdt": "18.00",
+  "closed_candle_interval": "1m"
+}

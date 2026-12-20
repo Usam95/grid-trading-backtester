@@ -29,6 +29,9 @@ _NON_EXECUTION_KEYS = {
     "panel_data",
     "panel_contract",
     "panel_space",
+    # Qualification is bound independently from the execution assumptions.
+    "qualification_track",
+    "qualification_policy_id",
     "n_trials",
     "dataset_identities",
     "execution",
@@ -62,8 +65,7 @@ def execution_configuration_payload(
     data = _data_section(normalized)
     execution = {key: value for key, value in normalized.items() if key not in _NON_EXECUTION_KEYS}
     effective_configuration = {
-        key: normalized[key]
-        for key in ("fees", "slippage", "fill", "exchange_rules")
+        key: normalized[key] for key in ("fees", "slippage", "fill", "exchange_rules")
     }
     execution["symbol"] = str(normalized.get("symbol") or data.get("symbol") or "UNKNOWN").upper()
     return {

@@ -20,6 +20,9 @@ from gridlab.engine.engine import BacktestEngine
 from gridlab.strategy.base import Strategy
 
 from test_ticket56_parameter_search import _inputs
+from test_ticket56_parameter_search import (
+    isolate_planner_tests_from_workstation_capacity as isolate_planner_tests_from_workstation_capacity,
+)
 from test_ticket64_research_job_lifecycle import _job
 
 
@@ -281,9 +284,13 @@ def test_canonical_search_executor_receives_progress_callback(tmp_path: Path, mo
 
         @staticmethod
         def model_dump(**_kwargs):
-            return {"real": True}
+            return {
+                "provenance": {
+                    "execution_identity": job.trials[0].planned_execution_identity,
+                },
+            }
 
-    def executor(*_args, progress_callback):
+    def executor(*_args, progress_callback, **_kwargs):
         progress_callback(0, 100)
         progress_callback(50, 100)
         progress_callback(100, 100)
@@ -295,9 +302,9 @@ def test_canonical_search_executor_receives_progress_callback(tmp_path: Path, mo
 
     with SqliteStudioRunStore(database) as store:
         final = store.get_research_search_job(job.id)
-    assert reports == [(0, 100), (50, 100), (100, 100)]
     assert final is not None
-    assert final.status == "COMPLETED"
+    assert final.status == "COMPLETED", final.error
+    assert reports == [(0, 100), (50, 100), (100, 100)], final.trials
     assert final.work_completed == 100
     assert final.work_total == 100
     assert final.activity_state == "TERMINAL"

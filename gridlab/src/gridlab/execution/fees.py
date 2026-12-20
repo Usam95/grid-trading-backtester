@@ -5,6 +5,7 @@ triggered stop orders pay the taker fee. Modeling these separately matters a
 lot for grid trading, where the entire edge can be a few basis points per
 round-trip and most fills are maker fills.
 """
+
 from __future__ import annotations
 
 from gridlab.config.models import FeeConfig

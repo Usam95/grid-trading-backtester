@@ -12,7 +12,10 @@ from backend.research_capacity import load_capacity_calibration
 from backend.research_search import _hard_gate_passes, build_search_identity, build_search_plan
 from backend.schemas import ResearchSearchDomain, ResearchSearchRequest, ResearchSearchTrial
 from backend.studio_runs import SqliteStudioRunStore
-from test_ticket56_parameter_search import _inputs
+from test_ticket56_parameter_search import (
+    _inputs,
+    isolate_planner_tests_from_workstation_capacity,
+)
 from test_ticket57_results_workspace import _project
 from test_ticket64_research_job_lifecycle import _job
 from test_ticket79_capacity import _report
@@ -80,13 +83,13 @@ def test_artifact_summary_mismatch_is_rejected_before_result_read(tmp_path: Path
         store.save_research_search_job(job)
         payload = json.loads(
             store._connection.execute(
-                "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
+                "SELECT trial_json FROM studio_research_search_job_trials WHERE job_id = ? AND trial_ordinal = 0",
                 (job.id,),
             ).fetchone()[0]
         )
-        payload["trials"][0]["result_summary"]["engine"]["symbol"] = "CORRUPTED"
+        payload["result_summary"]["engine"]["symbol"] = "CORRUPTED"
         store._connection.execute(
-            "UPDATE studio_research_search_jobs SET payload_json = ? WHERE job_id = ?",
+            "UPDATE studio_research_search_job_trials SET trial_json = ? WHERE job_id = ? AND trial_ordinal = 0",
             (json.dumps(payload), job.id),
         )
         store._connection.commit()
@@ -145,6 +148,7 @@ def test_dirty_capacity_report_is_rejected(tmp_path: Path) -> None:
     payload = json.loads(report.read_text(encoding="utf-8"))
     payload["environment"]["git_status"] = "dirty"
     payload["environment"]["git_dirty_at_start"] = True
+    payload["environment"].pop("capacity_scope_status", None)
     report.write_text(json.dumps(payload), encoding="utf-8")
 
     calibration = load_capacity_calibration(report)
@@ -154,7 +158,8 @@ def test_dirty_capacity_report_is_rejected(tmp_path: Path) -> None:
 
 
 def test_staged_search_executes_distinct_finalist_replays_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    isolate_planner_tests_from_workstation_capacity: None,
 ) -> None:
     database, seeded = _job(tmp_path, statuses=["PENDING"] * 4)
     project, selection, configuration, benchmark = _inputs()
@@ -239,7 +244,7 @@ def test_staged_search_executes_distinct_finalist_replays_only(
             submitted_configuration=SimpleNamespace(effective_identity=expected[level]),
             model_dump=lambda **_kwargs: {
                 "schema_version": "gridlab-run-evidence/v3",
-                "provenance": {"computed": True},
+                "provenance": {"computed": True, "portable_reuse": True},
                 "hard_gates": {"all_passed": True},
                 "submitted_configuration": {
                     "effective_identity": expected[level]
@@ -247,7 +252,9 @@ def test_staged_search_executes_distinct_finalist_replays_only(
                 "engine": {
                     "metrics": {
                         "total_return": "0.10",
+                        "median_quarterly_return": "0.10",
                         "max_drawdown": "-0.01",
+                        "drawdown_policy_identity": "gridlab-causal-mark-v1",
                     }
                 },
             },

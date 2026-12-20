@@ -20,7 +20,7 @@ from gridlab.core.events import OrderPlacedEvent
 from gridlab.engine.engine import BacktestEngine
 from gridlab.strategy.base import Strategy
 
-from conftest import ds, make_candles
+from engine_candles import ds, make_candles
 
 
 class SeedOnceStrategy(Strategy):

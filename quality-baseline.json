@@ -114,6 +114,7 @@
         "gridlab.persistence": {"line_percent": 100.0, "branch_percent": 100.0, "covered_lines": 296, "covered_branches": 48},
         "gridlab.research": {"line_percent": 90.4348, "branch_percent": 71.875, "covered_lines": 208, "covered_branches": 46},
         "gridlab.results": {"line_percent": 87.6993, "branch_percent": 64.8649, "covered_lines": 385, "covered_branches": 96},
+        "gridlab.runtime": {"line_percent": 81.6099, "branch_percent": 65.9256, "covered_lines": 29240, "covered_branches": 9608},
         "gridlab.strategy": {"line_percent": 85.258, "branch_percent": 71.875, "covered_lines": 347, "covered_branches": 69}
       }
     }

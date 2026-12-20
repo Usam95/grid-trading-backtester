@@ -29,11 +29,12 @@ from gridlab.canonical.order_decisions import (
     decide_initial_orders,
 )
 from gridlab.canonical.configuration import Spacing
+from gridlab.canonical.epoch_transition import EpochTransitionEvaluation
 from gridlab.config.models import GridConfig
 from gridlab.config.config import BacktestConfig
 from gridlab.core.actions import EngineAction, GridOrderIntent, ReplacementSuppressionIntent
 from gridlab.core.enums import MarketType, Side
-from gridlab.core.models import Fill
+from gridlab.core.models import Candle, Fill
 from gridlab.execution.exchange_rules import ExchangeQuantizer
 from gridlab.strategy.base import Strategy, StrategyContext
 from gridlab.strategy.policies.base import (
@@ -225,6 +226,7 @@ class GridStrategy(Strategy):
                 range_policy = RollingRange(lookback=gc.lookback)
             recenter: RecenterPolicy = DriftRecenter(drift_frac=gc.recenter_drift_frac or 0.25)
         else:
+            assert gc.lower is not None and gc.upper is not None
             range_policy = StaticRange(gc.lower, gc.upper)
             recenter = (
                 DriftRecenter(gc.recenter_drift_frac)
@@ -258,7 +260,7 @@ class GridStrategy(Strategy):
 
     # ------------------------------------------------------------------ hooks
 
-    def prepare_run(self, candles: Sequence[object], config: BacktestConfig | None = None) -> None:
+    def prepare_run(self, candles: Sequence[Candle], config: BacktestConfig | None = None) -> None:
         """Optional engine hook for regime-aware runs.
 
         Legacy paths ignore this hook. Regime-aware runs cache the full
@@ -270,11 +272,13 @@ class GridStrategy(Strategy):
             self._backtest_config = config
         if not self._regime_mode or self._regime_policy is None:
             return
-        self._regime_policy.prepare_run(candles, config or self._backtest_config or BacktestConfig())
+        self._regime_policy.prepare_run(
+            candles, config or self._backtest_config or BacktestConfig()
+        )
 
     def prepare_run_cached(
         self,
-        candles: Sequence[object],
+        candles: Sequence[Candle],
         config: BacktestConfig | None,
         prepared_data: object,
     ) -> None:
@@ -378,8 +382,7 @@ class GridStrategy(Strategy):
             or self._regime_mode
             or self.direction != "long"
             or type(self.range_policy) is not StaticRange
-            or type(self.spacing_policy)
-            not in {ArithmeticSpacing, GeometricSpacing}
+            or type(self.spacing_policy) not in {ArithmeticSpacing, GeometricSpacing}
             or type(self.filter_policy) is not NoFilter
             or type(self.exit_policy) is not NoExit
             or type(self.recenter_policy) is not NoRecenter
@@ -460,7 +463,8 @@ class GridStrategy(Strategy):
             if evaluation is None:
                 return True
             if (
-                evaluation.schema_version != "epoch-transition-evaluation/v1"
+                not isinstance(evaluation, EpochTransitionEvaluation)
+                or evaluation.schema_version != "epoch-transition-evaluation/v1"
                 or evaluation.active_epoch_id != active_epoch_id
             ):
                 return False
@@ -468,17 +472,13 @@ class GridStrategy(Strategy):
             # a proposed epoch is held. The producer owns side-specific
             # permissions. A repeated initial placement must wait until the
             # existing epoch is again the active placement authority.
-            return (
-                request.cause.kind is DecisionKind.FILL
-                or (
-                    evaluation.current_phase.value == "ACTIVE"
-                    and evaluation.refusal_reason is None
-                )
+            return request.cause.kind is DecisionKind.FILL or (
+                evaluation.current_phase.value == "ACTIVE" and evaluation.refusal_reason is None
             )
         evaluation = request.transition_evaluation
         return bool(
             request.cause.kind is DecisionKind.INITIAL
-            and evaluation is not None
+            and isinstance(evaluation, EpochTransitionEvaluation)
             and evaluation.schema_version == "epoch-transition-evaluation/v1"
             and evaluation.active_epoch_id == active_epoch_id
             and evaluation.proposed_epoch_id == request.epoch.epoch_id
@@ -599,7 +599,10 @@ class GridStrategy(Strategy):
                     batch_invalid = True
                     break
                 intent_ids.add(intent.strategy_intent_id)
-                if request.cause.kind is DecisionKind.INITIAL and intent.side not in request.initial_roles:
+                if (
+                    request.cause.kind is DecisionKind.INITIAL
+                    and intent.side not in request.initial_roles
+                ):
                     self.exact_decision_refusals.append("exact_initial_role_not_selected_by_input")
                     batch_invalid = True
                     break
@@ -717,14 +720,10 @@ class GridStrategy(Strategy):
             return None
 
         config = self._backtest_config
-        quantizer = (
-            ExchangeQuantizer(config.exchange_rules) if config is not None else None
-        )
+        quantizer = ExchangeQuantizer(config.exchange_rules) if config is not None else None
         reference_price = ctx.candle.close
         activation_indexes = [
-            index
-            for index, price in enumerate(levels)
-            if abs(price - reference_price) <= _EPS
+            index for index, price in enumerate(levels) if abs(price - reference_price) <= _EPS
         ]
         if len(activation_indexes) > 1:
             self._last_plan_admission_failure = (
@@ -767,10 +766,7 @@ class GridStrategy(Strategy):
                 {"levels": tuple(normalized_levels)},
             )
             return None
-        if any(
-            right < left
-            for left, right in zip(normalized_levels, normalized_levels[1:])
-        ):
+        if any(right < left for left, right in zip(normalized_levels, normalized_levels[1:])):
             self._last_plan_admission_failure = (
                 "venue_quantization_broke_rung_ordering",
                 {"levels": tuple(normalized_levels)},
@@ -829,31 +825,22 @@ class GridStrategy(Strategy):
             admitted_quantities.append(quantity)
 
         maker_fee = Decimal(str(config.fees.maker)) if config is not None else Decimal("0")
-        for index, (buy_price, sell_price) in enumerate(
-            zip(buy_prices, sell_prices[1:])
-        ):
+        for index, (buy_price, sell_price) in enumerate(zip(buy_prices, sell_prices[1:])):
             for quantity in (admitted_quantities[index], admitted_quantities[index + 1]):
                 if quantizer is not None and quantizer.enabled:
                     buy_order = quantizer.apply(buy_price, quantity, side=Side.BUY)
                     sell_order = quantizer.apply(sell_price, quantity, side=Side.SELL)
                     if not buy_order.ok or not sell_order.ok:
-                        reason = (
-                            buy_order.reason if not buy_order.ok else sell_order.reason
-                        )
+                        reason = buy_order.reason if not buy_order.ok else sell_order.reason
                         self._last_plan_admission_failure = (
                             f"exchange_rules_rejected_paired_cycle:{reason}",
                             {"lower_rung_index": index, "quantity": quantity},
                         )
                         return None
                 quantity_value = Decimal(str(quantity))
-                cycle_result = (
-                    Decimal(str(sell_price))
-                    * quantity_value
-                    * (Decimal("1") - maker_fee)
-                    - Decimal(str(buy_price))
-                    * quantity_value
-                    * (Decimal("1") + maker_fee)
-                )
+                cycle_result = Decimal(str(sell_price)) * quantity_value * (
+                    Decimal("1") - maker_fee
+                ) - Decimal(str(buy_price)) * quantity_value * (Decimal("1") + maker_fee)
                 if cycle_result <= 0:
                     self._last_plan_admission_failure = (
                         "adjacent_cycle_not_positive_after_maker_fees",
@@ -1076,19 +1063,27 @@ class GridStrategy(Strategy):
             qty = float(action.qty or 0.0)
             price = float(action.price)
             if qty <= 0 or price <= 0:
-                return False, "candidate order has non-positive price or quantity", {"orders": order_details}
+                return (
+                    False,
+                    "candidate order has non-positive price or quantity",
+                    {"orders": order_details},
+                )
             if quantizer.enabled:
                 result = quantizer.apply(price, qty, side=action.side)
                 if not result.ok:
-                    return False, f"exchange rules rejected candidate order: {result.reason}", {
-                        "orders": order_details,
-                        "rejected_order": {
-                            "side": action.side.value if action.side is not None else None,
-                            "price": price,
-                            "qty": qty,
-                            "reason": result.reason,
+                    return (
+                        False,
+                        f"exchange rules rejected candidate order: {result.reason}",
+                        {
+                            "orders": order_details,
+                            "rejected_order": {
+                                "side": action.side.value if action.side is not None else None,
+                                "price": price,
+                                "qty": qty,
+                                "reason": result.reason,
+                            },
                         },
-                    }
+                    )
                 qty = result.qty
                 price = result.price
             notional = qty * price
@@ -1108,22 +1103,34 @@ class GridStrategy(Strategy):
                 sell_qty += qty
 
         if buy_cost > available_cash + 1e-9:
-            return False, "candidate plan exceeds available quote holdings", {
-                "available_cash": available_cash,
-                "required_cash": buy_cost,
-                "orders": order_details,
-            }
+            return (
+                False,
+                "candidate plan exceeds available quote holdings",
+                {
+                    "available_cash": available_cash,
+                    "required_cash": buy_cost,
+                    "orders": order_details,
+                },
+            )
         if sell_qty > available_base + 1e-9:
-            return False, "candidate plan exceeds available base holdings", {
+            return (
+                False,
+                "candidate plan exceeds available base holdings",
+                {
+                    "available_base": available_base,
+                    "required_base": sell_qty,
+                    "orders": order_details,
+                },
+            )
+        return (
+            True,
+            "candidate plan validated",
+            {
+                "available_cash": available_cash,
                 "available_base": available_base,
-                "required_base": sell_qty,
                 "orders": order_details,
-            }
-        return True, "candidate plan validated", {
-            "available_cash": available_cash,
-            "available_base": available_base,
-            "orders": order_details,
-        }
+            },
+        )
 
     def _active_buy_cancels(self, ctx: StrategyContext) -> list[EngineAction]:
         return [
@@ -1256,13 +1263,17 @@ class GridStrategy(Strategy):
             )
             if actions and self.plan is not None and self.epochs:
                 previous_epoch_index = self._transition_record["previous_epoch_index"]
-                if previous_epoch_index is not None and 0 <= previous_epoch_index < len(self.epochs):
+                if previous_epoch_index is not None and 0 <= previous_epoch_index < len(
+                    self.epochs
+                ):
                     self.epochs[previous_epoch_index]["active"] = False
                 epoch_record = self.epochs[-1]
                 epoch_record.update(
                     {
                         "status": "activated",
-                        "transition_from_epoch_index": self._transition_record["previous_epoch_index"],
+                        "transition_from_epoch_index": self._transition_record[
+                            "previous_epoch_index"
+                        ],
                         "transition_record_index": self._transition_record["epoch_index"],
                         "regime_state": state,
                     }
@@ -1452,7 +1463,7 @@ class GridStrategy(Strategy):
         plan = self.plan
         assert plan is not None
         actions: list[EngineAction] = []
-        reaction_order: list[tuple[str, object]] = []
+        reaction_order: list[tuple[str, int | list[EngineAction]]] = []
         active_tags = {o.client_tag for o in ctx.open_orders if o.client_tag}
         top = len(plan.levels) - 1
         buy_rungs_touched: dict[int, Fill] = {}
@@ -1551,10 +1562,16 @@ class GridStrategy(Strategy):
                         )
                         active_tags.add(f"grid:{j}")
                     elif self.direction != "short" and not policy_allows_buy:
-                        decision_method = getattr(self.filter_policy, "replacement_buy_denial", None)
+                        decision_method = getattr(
+                            self.filter_policy, "replacement_buy_denial", None
+                        )
                         decision = decision_method(ctx) if decision_method is not None else None
                         provenance = fill.grid_provenance
-                        if decision is not None and provenance is not None and provenance.paired_obligation_id:
+                        if (
+                            decision is not None
+                            and provenance is not None
+                            and provenance.paired_obligation_id
+                        ):
                             sell_reactions.append(
                                 EngineAction.suppress_replacement(
                                     ReplacementSuppressionIntent(
@@ -1585,14 +1602,11 @@ class GridStrategy(Strategy):
             origin_rung = paired_rung - 1
             if origin_rung >= 0:
                 active_pair_quantity_by_origin[origin_rung] = (
-                    active_pair_quantity_by_origin.get(origin_rung, 0.0)
-                    + order.remaining_qty
+                    active_pair_quantity_by_origin.get(origin_rung, 0.0) + order.remaining_qty
                 )
 
         for origin_rung, total in self._unpaired_base_by_rung.items():
-            pending = max(
-                0.0, total - active_pair_quantity_by_origin.get(origin_rung, 0.0)
-            )
+            pending = max(0.0, total - active_pair_quantity_by_origin.get(origin_rung, 0.0))
             if pending <= _EPS:
                 self._pending_paired_sell_qty_by_rung.pop(origin_rung, None)
             else:
@@ -1603,9 +1617,11 @@ class GridStrategy(Strategy):
 
         for reaction_kind, payload in reaction_order:
             if reaction_kind == "actions":
-                actions.extend(payload)  # type: ignore[arg-type]
+                assert isinstance(payload, list)
+                actions.extend(payload)
                 continue
-            origin_rung = int(payload)
+            assert isinstance(payload, int)
+            origin_rung = payload
             fill = buy_rungs_touched[origin_rung]
             paired_rung = origin_rung + 1
             if not self.filter_policy.allow(Side.SELL, ctx):
@@ -1670,8 +1686,7 @@ class GridStrategy(Strategy):
         actions: list[EngineAction] = []
         net = ctx.account.base_inventory
         spot_mode = (
-            self._backtest_config is not None
-            and self._backtest_config.market_type.value == "SPOT"
+            self._backtest_config is not None and self._backtest_config.market_type.value == "SPOT"
         )
         if spot_mode and net <= _EPS:
             for order in ctx.open_orders:
@@ -1690,12 +1705,11 @@ class GridStrategy(Strategy):
         desired_qty = qty
         if (
             spot_mode
+            and self._backtest_config is not None
             and self._backtest_config.exchange_rules.enabled
             and self._backtest_config.exchange_rules.step_size > 0
         ):
-            desired_qty = ExchangeQuantizer(
-                self._backtest_config.exchange_rules
-            ).quantize_qty(qty)
+            desired_qty = ExchangeQuantizer(self._backtest_config.exchange_rules).quantize_qty(qty)
         self._untradeable_exit_base_qty = max(0.0, qty - desired_qty)
 
         if desired_qty <= _EPS:
@@ -1713,9 +1727,7 @@ class GridStrategy(Strategy):
             stop_order: bool,
         ) -> None:
             stored_price = self._stop_price if stop_order else self._take_price
-            existing = next(
-                (order for order in ctx.open_orders if order.client_tag == tag), None
-            )
+            existing = next((order for order in ctx.open_orders if order.client_tag == tag), None)
             existing_price = (
                 (existing.stop_price if stop_order else existing.price)
                 if existing is not None

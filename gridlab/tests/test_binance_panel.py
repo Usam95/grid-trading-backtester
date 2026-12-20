@@ -25,6 +25,7 @@ from gridlab.data.binance_panel import (
     _iter_analysis_snapshot_rows,
     create_production_analysis_snapshot_manifest,
     create_production_snapshot_manifest,
+    create_production_snapshot_with_candles,
     iter_production_analysis_snapshot_candles,
     load_production_activation_observation,
     load_production_analysis_snapshot_candles,
@@ -498,7 +499,7 @@ def test_sync_publishes_monthly_partitions_and_snapshot_ranges(tmp_path: Path) -
     assert len([item for item in btc["partitions"] if item["active"]]) == 3
 
     eth = next(item for item in archive["datasets"] if item["symbol"] == "ETHEUR")
-    snapshot = create_production_snapshot_manifest(
+    snapshot, in_memory = create_production_snapshot_with_candles(
         tmp_path,
         eth["dataset_id"],
         datetime(2025, 1, 2, tzinfo=timezone.utc),
@@ -509,6 +510,7 @@ def test_sync_publishes_monthly_partitions_and_snapshot_ranges(tmp_path: Path) -
     assert snapshot["base_asset"] == "ETH"
     assert snapshot["partition_identities"]
     candles = load_production_snapshot_candles(Path(snapshot["manifest_path"]))
+    assert in_memory == candles
     assert len(candles) == 33 * 1440
     assert candles[0].timestamp == datetime(2025, 1, 2, tzinfo=timezone.utc)
     assert candles[-1].timestamp == datetime(2025, 2, 3, 23, 59, tzinfo=timezone.utc)

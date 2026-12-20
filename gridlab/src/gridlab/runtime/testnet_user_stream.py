@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from threading import Event
 from typing import Any, Protocol
 
 from gridlab.canonical.events import DomainTime
@@ -24,8 +25,11 @@ TESTNET_USER_STREAM_CHANNEL = "binance-testnet-user-data-websocket-api"
 
 
 class TestnetUserStreamCredential(Protocol):
-    api_key: str
-    api_secret: str
+    @property
+    def api_key(self) -> str: ...
+
+    @property
+    def api_secret(self) -> str: ...
 
 
 class TestnetUserStreamError(RuntimeError):
@@ -108,6 +112,18 @@ class TestnetUserDataStreamConnection:
         self._clock = clock
         self._closed = False
 
+    def begin_liveness_probe(self) -> Event | None:
+        """Return the Ping acknowledgment event when this transport supports it."""
+        ping = getattr(self._session, "ping", None)
+        if self._closed or ping is None:
+            return None
+        try:
+            return ping()
+        except Exception as exc:
+            raise TestnetStreamTransportError(
+                "Testnet user-data liveness probe failed", cause=exc
+            ) from exc
+
     def receive(self) -> TestnetUserDataFrame:
         if self._closed:
             raise TestnetStreamTransportError("Testnet user-data connection is closed")
@@ -137,7 +153,9 @@ class TestnetUserDataStreamConnection:
         if not isinstance(event, Mapping):
             raise TestnetStreamTransportError("Testnet user-data frame omitted its event object")
         if type(subscription_id) is not int or subscription_id != self.subscription_id:
-            raise TestnetStreamTransportError("Testnet user-data frame has an unexpected subscription ID")
+            raise TestnetStreamTransportError(
+                "Testnet user-data frame has an unexpected subscription ID"
+            )
         event_type = event.get("e")
         if event_type == "eventStreamTerminated":
             raise TestnetStreamTransportError("Binance terminated the Testnet user-data stream")
@@ -233,7 +251,10 @@ class BinanceSpotTestnetUserDataStreamClient:
                     "Testnet user-data subscription response was not received",
                     cause=exc,
                 ) from exc
-            if not isinstance(raw, str) or len(raw.encode("utf-8")) > self._config.max_message_bytes:
+            if (
+                not isinstance(raw, str)
+                or len(raw.encode("utf-8")) > self._config.max_message_bytes
+            ):
                 raise TestnetStreamTransportError("Testnet subscription response was invalid")
             try:
                 response = json.loads(raw, object_pairs_hook=_unique_pairs)
@@ -256,6 +277,10 @@ class BinanceSpotTestnetUserDataStreamClient:
             return subscription_id
 
 
+class _StreamConnector(Protocol):
+    def connect(self) -> TestnetUserDataStreamConnection: ...
+
+
 class TestnetUserDataStreamSupervisor:
     """Reconnect a private stream and block post-gap delivery until REST overlap.
 
@@ -268,7 +293,7 @@ class TestnetUserDataStreamSupervisor:
 
     def __init__(
         self,
-        client: BinanceSpotTestnetUserDataStreamClient,
+        client: _StreamConnector,
         *,
         max_reconnects: int = 3,
         reconnect_initial_seconds: float = 0.25,

@@ -9,10 +9,13 @@ from gridlab.canonical.events import DomainTime
 from gridlab.runtime import testnet_application as app, testnet_bbo as bbo
 from gridlab.runtime.binance_public import (
     BinanceCaptureMetrics,
+    BinanceDepthSnapshotRecord,
+    BinanceHttpResponse,
     BinanceConnectorIncident,
     BinanceGenerationClosed,
     BinanceGenerationStarted,
     normalize_binance_public_message,
+    parse_binance_depth_snapshot,
 )
 from gridlab.runtime.market_data import CaptureQuality, DepthDecision, MarketDataGeneration, MarketIncident
 from gridlab.runtime.testnet_private_api import TestnetApiError as ApiError, TestnetRestEvidence as RestEvidence
@@ -94,6 +97,47 @@ class RecordedQuotes:
     def bridge(self):
         assert self.selector.observe_market(self.depth(100))
         assert self.selector.observe_market(self.ticker())
+
+
+@pytest.mark.parametrize("response_id", [99, 101])
+def test_rest_fallback_uses_accepted_snapshot_floor_in_quiet_stream(response_id):
+    market = RecordedQuotes()
+    market.selector.poll()
+    assert market.work is None
+    snapshot = parse_binance_depth_snapshot(
+        BinanceHttpResponse(200, {}, json.dumps(market.book(update_id=100)).encode()),
+        symbol="ETHUSDT", limit=5, received_time=market.now(), max_response_bytes=4096,
+    )
+    market.selector.observe_market(BinanceDepthSnapshotRecord(
+        market.generation.source_identity, snapshot, DepthDecision.ACCEPT,
+    ))
+    market.next_body = market.book(update_id=response_id)
+    market.selector.poll()
+    market.finish_read()
+    result = market.selector.poll()
+    assert market.calls == 1
+    assert (result is not None) == (response_id >= snapshot.last_update_id)
+
+
+def test_quiet_market_leaves_time_for_recovery_before_quote_expiry():
+    from types import SimpleNamespace
+
+    from gridlab.runtime.testnet_campaign_venue import TestnetCampaignGridIO
+
+    market = RecordedQuotes()
+    market.bridge()
+    market.tick = 1.19
+    market.selector.poll()
+    assert market.work is None
+    market.tick = 1.2
+    market.selector.poll()
+    assert market.work is not None
+    market.finish_read()
+    quote = market.selector.poll()
+    grid = SimpleNamespace(last_quote_event=quote, profile=SimpleNamespace(symbol=quote.symbol))
+    assert TestnetCampaignGridIO._validated_bbo(grid, market.now()) is not None
+    market.tick = 6.6
+    assert TestnetCampaignGridIO._validated_bbo(grid, market.now()) is None
 
 
 def test_rest_confirms_unchanged_book_through_seventeen_seconds_of_ticker_silence():
@@ -206,6 +250,14 @@ def test_snapshot_behind_depth_gets_only_one_earlier_retry(retry_update):
         market.tick = 5
         market.selector.poll()
         assert market.work is None
+        # A superseded response is not a transport outage. Resume normal
+        # refresh cadence after the single accelerated retry.
+        market.tick = 5.5
+        market.selector.poll()
+        assert market.work is not None
+        market.next_body = market.book(update_id=103)
+        market.finish_read()
+        assert market.selector.poll().source_sequence == 103
 
 
 def test_rest_selection_rejects_late_receipt_even_if_book_is_unchanged():

@@ -1012,6 +1012,7 @@ def test_ticket164_rest_bootstrap_kline_is_admitted_to_testnet_runtime(tmp_path)
 )
 def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_orders(
     tmp_path,
+    monkeypatch,
     max_new_placement_intents: int,
     first_sell: str | None,
     operator_stop: bool,
@@ -1034,6 +1035,7 @@ def test_ticket164_fill_reaction_requires_full_fill_and_queues_canonical_paired_
         max_new_placement_intents=max_new_placement_intents,
         minimum_notional="5",
     )
+    _use_fixture_valuation_time(monkeypatch, previewed_at)
     assert placed.side == "BUY"
     assert placed.exact_order_intent is not None
     assert len(runtime.command_states()) == 1
@@ -3166,7 +3168,7 @@ def test_ticket164_diagnostic_order_preview_start_and_durable_dispatch(tmp_path)
 
 
 def test_ticket164_canonical_strategy_preview_persists_exact_terms_and_reuses_digest(tmp_path) -> None:
-    boundary = DomainTime(datetime.now(timezone.utc) - timedelta(seconds=1))
+    boundary = DomainTime(datetime(2025, 1, 2, 12, 0, 12, tzinfo=timezone.utc))
     seed = _seed(boundary, rung_count=6, maximum_quote_capital="100")
     safety_time = DomainTime(boundary.value + timedelta(milliseconds=100))
     fresh_safety = replace(
@@ -3338,7 +3340,7 @@ def test_ticket164_canonical_strategy_preview_persists_exact_terms_and_reuses_di
         committed_at=DomainTime(boundary.value + timedelta(milliseconds=32)),
     )
 
-    previewed_at = DomainTime(datetime.now(timezone.utc))
+    previewed_at = DomainTime(boundary.value + timedelta(seconds=1))
     preview = runtime.testnet_initial_plan_preview(
         previewed_at=previewed_at,
         expires_at=DomainTime(previewed_at.value + timedelta(seconds=90)),
@@ -3868,8 +3870,21 @@ def test_ticket164_strategy_restart_continues_with_reconciled_open_order(
     assert adapter.calls == 1
 
 
+def _use_fixture_valuation_time(monkeypatch, preview):
+    """Keep the valuation clock on the recorded timeline even under coverage instrumentation."""
+    from gridlab.runtime import isolated
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (preview.value + timedelta(seconds=1)).astimezone(tz)
+
+    monkeypatch.setattr(isolated, "datetime", FixtureClock)
+
+
 def test_ticket164_restart_rebinds_pending_consequence_with_reconciled_open_order(
     tmp_path,
+    monkeypatch,
 ) -> None:
     from gridlab.runtime.testnet import (
         decode_testnet_account_state,
@@ -3939,7 +3954,8 @@ def test_ticket164_restart_rebinds_pending_consequence_with_reconciled_open_orde
             ],
         }
 
-    refreshed_account_at = DomainTime(datetime.now(timezone.utc) + timedelta(milliseconds=10))
+    _use_fixture_valuation_time(monkeypatch, _previewed_at)
+    refreshed_account_at = DomainTime(_previewed_at.value + timedelta(milliseconds=110))
     refreshed_account_payload = account_payload(refreshed_account_at)
     refreshed_account = decode_testnet_account_state(
         refreshed_account_payload,
@@ -3960,7 +3976,7 @@ def test_ticket164_restart_rebinds_pending_consequence_with_reconciled_open_orde
 
     # Persist a venue binding for every initially authorized strategy order so
     # continuation can retain one unrelated reconciled/open strategy order.
-    dispatch_at = DomainTime(datetime.now(timezone.utc) + timedelta(milliseconds=10))
+    dispatch_at = DomainTime(_previewed_at.value + timedelta(milliseconds=120))
     initial_command_ids = {intent.command_id for intent in initial_intents}
     while True:
         acknowledgement = runtime.dispatch_next(adapter, dispatched_at=dispatch_at)

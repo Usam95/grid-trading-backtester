@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import time
 
 import pytest
@@ -221,7 +222,7 @@ def test_staged_job_pool_is_reused_and_closed_when_coordinator_exits(
             repository_root=tmp_path,
             trial_executor=None,
             workers=2,
-            claimed=object(),
+            claimed=SimpleNamespace(preview=SimpleNamespace(validation_plan={})),
             worker_id="ticket161-test-owner",
             cache_scope=object(),
         )

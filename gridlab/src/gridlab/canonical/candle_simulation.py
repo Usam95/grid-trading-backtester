@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 
+from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import (
     AdaptationObservation,
     AdaptationState,
@@ -75,8 +76,10 @@ class CandleBar:
     complete: bool = True
 
     def __post_init__(self) -> None:
-        if self.sequence <= 0:
+        if type(self.sequence) is not int or self.sequence <= 0:
             raise ValueError("candle sequence must be positive")
+        if type(self.complete) is not bool:
+            raise ValueError("candle completeness must be boolean")
         expected = (
             (self.open, "price"),
             (self.high, "price"),
@@ -109,7 +112,7 @@ class CandleLimitOrder:
     resting_after_sequence: int
 
     def __post_init__(self) -> None:
-        if not self.order_id:
+        if not isinstance(self.order_id, str) or not self.order_id.strip():
             raise ValueError("order id is required")
         if self.side not in {"BUY", "SELL"}:
             raise ValueError("candle limit order side must be BUY or SELL")
@@ -117,7 +120,7 @@ class CandleLimitOrder:
             raise ValueError("candle limit price must be a positive exact price")
         if self.remaining_quantity.kind != "base_quantity" or self.remaining_quantity.decimal <= 0:
             raise ValueError("candle limit quantity must be a positive base quantity")
-        if self.resting_after_sequence < 0:
+        if type(self.resting_after_sequence) is not int or self.resting_after_sequence < 0:
             raise ValueError("resting sequence must be non-negative")
 
 
@@ -150,6 +153,10 @@ def resolve_candle_limit_fills(
     candle: CandleBar,
     mode: CandleSimulationMode,
 ) -> dict[str, CandleFillOutcome]:
+    if not candle.complete:
+        raise ValueError("fills require a complete candle")
+    if len({order.order_id for order in orders}) != len(orders):
+        raise ValueError("duplicate candle order identity")
     remaining_volume = candle.volume.decimal * mode.eligible_volume_fraction.decimal
     results: dict[str, CandleFillOutcome] = {}
     eligible: list[CandleLimitOrder] = []
@@ -227,6 +234,12 @@ def build_observation_from_closed_candles(
     window = admitted[-expected_count:]
     if len(window) < expected_count:
         raise ValueError("closed candle history is shorter than the observation window")
+    if any(
+        later.sequence != earlier.sequence + 1
+        or later.closed_at.value - earlier.closed_at.value != interval
+        for earlier, later in zip(window, window[1:])
+    ):
+        raise ValueError("closed candle history must be consecutive")
     first = window[0]
     last = window[-1]
     reference_price = last.close
@@ -234,18 +247,18 @@ def build_observation_from_closed_candles(
     volatility = (
         max(item.high.decimal for item in window) - min(item.low.decimal for item in window)
     ) / first.close.decimal
-    classifications = [_classify(window[:index], policy) for index in range(2, len(window) + 1)]
-    confirmation_states = classifications[-policy.confirmation_count :]
-    if len(confirmation_states) < policy.confirmation_count:
-        confirmation_states = [_classify(window, policy)] * policy.confirmation_count
+    if len(window) <= policy.confirmation_count:
+        raise ValueError("each confirmation requires a distinct observed change")
     confirmations = tuple(
         ConfirmationEvidence(
             schema_version="adaptation-confirmation/v1",
-            state=state,
-            observation_id=f"sha256:{position:064x}",
-            decision_time=window[-policy.confirmation_count + position - 1].closed_at,
+            state=_classify(window[:end], policy),
+            observation_id=content_identity(
+                "closed-candle-confirmation/v1", (source, policy, window[:end])
+            ),
+            decision_time=window[end - 1].closed_at,
         )
-        for position, state in enumerate(confirmation_states, start=1)
+        for end in range(len(window) - policy.confirmation_count + 1, len(window) + 1)
     )
     return AdaptationObservation(
         schema_version="adaptation-observation/v1",

@@ -1,0 +1,12 @@
+{
+  "purpose": "offline_design_example_only",
+  "order_authority": false,
+  "grid_id": "btc-b",
+  "symbol": "BTCUSDT",
+  "level_count_including_bounds": 5,
+  "spacing": "GEOMETRIC",
+  "principal_usdt": "12.50",
+  "fee_reserve_usdt_within_allocation": "2.00",
+  "local_max_open_buy_notional_usdt": "19.00",
+  "closed_candle_interval": "1m"
+}

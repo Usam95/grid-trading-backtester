@@ -1,0 +1,23 @@
+{
+  "purpose": "offline_design_example_only",
+  "order_authority": false,
+  "account_fixture": "synthetic-account-v9",
+  "quote_asset": "USDT",
+  "total_quote": "150.00",
+  "outside_quote": "15.00",
+  "max_open_buy_notional": "20.00",
+  "grids": [
+    {
+      "grid_id": "eth-a",
+      "allocation_id": "allocation-eth-a",
+      "allocated_quote": "60.00",
+      "profile_file": "eth-a.example.json"
+    },
+    {
+      "grid_id": "btc-b",
+      "allocation_id": "allocation-btc-b",
+      "allocated_quote": "75.00",
+      "profile_file": "btc-b.example.json"
+    }
+  ]
+}

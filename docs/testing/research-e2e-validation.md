@@ -132,6 +132,19 @@ qualification from a clean committed source tree:
 .\.venv\Scripts\python.exe tools\qualify_ticket92.py
 ```
 
+The current qualification envelope covers at most 32 requested candidates and
+32 projected canonical replays, including stage expansion, with up to 129,600
+bars and eight finalists. The workload version invalidates older measurements.
+If the exact-input predecessor report is unavailable, run
+`tools/benchmark_ticket79.py` first to measure the current 32-candidate family.
+Use the backend's resulting capacity status to decide whether to run Ticket 59.
+
+When running the complete gate from an integration worktree, set
+`GRIDLAB_TEST_PRODUCTION_ARCHIVE` to the verified archive for Python's
+archive-backed contract tests. Set `TICKET59_ARCHIVE` and `TICKET59_DATABASE`
+for the mandatory browser run. Use an isolated browser database. The Python
+archive override applies only to the modules that explicitly request it.
+
 The requalification refreshes
 `analysis-reports/research-capacity-qualification.{json,md}`. Documentation,
 frontend-only, test-only, or report-only edits do not change the declared Search

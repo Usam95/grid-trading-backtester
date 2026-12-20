@@ -24,6 +24,7 @@ from backend.research_performance_exposure import (
 from backend.schemas import ResearchSearchJob
 from gridlab.canonical._identity import content_identity
 from gridlab.research.panel_robustness import TICKET17_CONCENTRATION_GATE_ID
+from gridlab.research.qualification_policy import QUALIFICATION_POLICY_ID
 
 
 def _concentration_summary(source_execution_ids: list[str]) -> dict[str, object]:
@@ -396,6 +397,8 @@ def _bound_ticket17(job: ResearchSearchJob, ordinal: int):
                 "execution_configuration_identity": "ticket17-execution-a",
                 "development_dataset_identity": "daily-development-a",
             },
+            "qualification_track": "symbol_specific",
+            "qualification_policy_id": QUALIFICATION_POLICY_ID,
             "data_window_contracts": {symbol: symbol_contract},
             "evidence_scope": {
                 "classification": "development_rolling_test_evidence",
@@ -543,7 +546,7 @@ def test_distinct_strict_and_daily_identities_can_pass_candidate_binding_policy(
     monkeypatch.setattr(
         policy,
         "evaluate_gate_matrix",
-        lambda _artifact: [
+        lambda _artifact, **_kwargs: [
             SimpleNamespace(
                 name="synthetic_economic_gates",
                 status="PASSED",
@@ -555,7 +558,9 @@ def test_distinct_strict_and_daily_identities_can_pass_candidate_binding_policy(
 
     result = decide_search_candidates(job, evidence, development)
 
-    assert result["decision_status"] == "ELIGIBLE"
+    assert result["decision_status"] == "ELIGIBLE", [
+        candidate["reasons"] for candidate in result["rejected_candidates"]
+    ]
     assert [candidate["ordinal"] for candidate in result["eligible_candidates"]]
     assert all(
         candidate["eligible"]

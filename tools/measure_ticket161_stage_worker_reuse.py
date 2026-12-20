@@ -42,7 +42,8 @@ from backend.research_search_parallel import (  # noqa: E402
     WorkerResult,
     read_staged_artifact,
 )
-from backend.schemas import GridLabRunRequest, GridLabRunSubmissionSpec  # noqa: E402
+from backend.schemas import BootstrapSpec, GridLabRunRequest  # noqa: E402
+from backend.schemas import GridLabRunSubmissionSpec, GridSpec  # noqa: E402
 from backend.studio_analysis import DatasetAnalysisService  # noqa: E402
 from gridlab.data.binance_panel import read_synchronized_production_archive  # noqa: E402
 from multiprocessing.connection import PipeConnection  # noqa: E402
@@ -173,12 +174,8 @@ def _market_rows(bars: int) -> pa.Table:
     lows: list[float] = []
     closes: list[float] = []
     for index in range(bars):
-        center = 100.0 + amplitude * math.sin(
-            (index + 161) * 2.0 * math.pi / 18.0
-        )
-        next_center = 100.0 + amplitude * math.sin(
-            (index + 162) * 2.0 * math.pi / 18.0
-        )
+        center = 100.0 + amplitude * math.sin((index + 161) * 2.0 * math.pi / 18.0)
+        next_center = 100.0 + amplitude * math.sin((index + 162) * 2.0 * math.pi / 18.0)
         opens.append(center)
         closes.append(next_center)
         highs.append(max(center, next_center) + 0.04)
@@ -192,7 +189,10 @@ def _market_rows(bars: int) -> pa.Table:
             "close": closes,
             "volume": [1.0] * bars,
             "close_time": pa.array(
-                [stamp + timedelta(minutes=1) - timedelta(milliseconds=1) for stamp in timestamps],
+                [
+                    stamp + timedelta(minutes=1) - timedelta(milliseconds=1)
+                    for stamp in timestamps
+                ],
                 type=pa.timestamp("us", tz="UTC"),
             ),
             "quote_volume": closes,
@@ -324,7 +324,9 @@ def _write_fixture_archive(root: Path, *, bars: int) -> dict[str, Any]:
     }
 
 
-def _build_tasks(archive_root: Path, *, bars: int, staging_root: Path) -> list[SearchWorkerTask]:
+def _build_tasks(
+    archive_root: Path, *, bars: int, staging_root: Path
+) -> list[SearchWorkerTask]:
     print("fixture setup: start", flush=True)
     _write_fixture_archive(archive_root, bars=bars)
     print("fixture setup: archive written", flush=True)
@@ -343,14 +345,14 @@ def _build_tasks(archive_root: Path, *, bars: int, staging_root: Path) -> list[S
         levels = 8 + ordinal
         spec = GridLabRunSubmissionSpec(
             initial_cash=10_000.0,
-            grid={
-                "levels": levels,
-                "lower": 98.0,
-                "upper": 102.0,
-                "direction": "neutral",
-                "spacing": "arithmetic",
-            },
-            bootstrap={"base_fraction": 0.0},
+            grid=GridSpec(
+                levels=levels,
+                lower=98.0,
+                upper=102.0,
+                direction="neutral",
+                spacing="arithmetic",
+            ),
+            bootstrap=BootstrapSpec(base_fraction=0.0),
         )
         request = GridLabRunRequest(
             dataset_identity=selection.dataset_identity,
@@ -360,7 +362,9 @@ def _build_tasks(archive_root: Path, *, bars: int, staging_root: Path) -> list[S
             strict_replay=True,
             spec=spec,
         )
-        configuration_identity = _sha256(spec.model_dump_json(exclude_none=True).encode())
+        configuration_identity = _sha256(
+            spec.model_dump_json(exclude_none=True).encode()
+        )
         trial = {
             "ordinal": ordinal,
             "parameters": {"grid.levels": levels},
@@ -558,17 +562,15 @@ def _run_strategy(
             explicit_cleanup_seconds = time.perf_counter() - cleanup_started
     wall_seconds = time.perf_counter() - strategy_started
     process_starts = sum(pool.process_start_count for pool in pools)
-    process_start_call_seconds = sum(
-        sum(pool.process_start_seconds) for pool in pools
-    )
+    process_start_call_seconds = sum(sum(pool.process_start_seconds) for pool in pools)
     worker_ready_seconds = [
         value for pool in pools for value in pool.worker_ready_seconds
     ]
     dispatch_seconds = [value for pool in pools for value in pool.dispatch_seconds]
     cleanup_seconds = [value for pool in pools for value in pool.cleanup_seconds]
-    process_pids = sorted({
-        pid for record in records if (pid := record.get("worker_pid")) is not None
-    })
+    process_pids = sorted(
+        {pid for record in records if (pid := record.get("worker_pid")) is not None}
+    )
     return {
         "strategy": strategy,
         "replicate": replicate,
@@ -643,16 +645,14 @@ def evaluate(*, bars: int, workers: int) -> dict[str, Any]:
         print("measurement: building canonical tasks", flush=True)
         base_tasks = _build_tasks(archive_root, bars=bars, staging_root=staging_root)
         print(f"measurement: built {len(base_tasks)} canonical tasks", flush=True)
-        execution_order = []
+        execution_order: list[tuple[str, int]] = []
         for replicate in range(1, REPLICATES + 1):
             strategies = (
                 ("per_stage", "job_scoped_reuse")
                 if replicate % 2 == 1
                 else ("job_scoped_reuse", "per_stage")
             )
-            execution_order.extend(
-                (strategy, replicate) for strategy in strategies
-            )
+            execution_order.extend((strategy, replicate) for strategy in strategies)
         runs: list[dict[str, Any]] = []
         results_by_replicate: dict[int, dict[str, Any]] = {
             replicate: {} for replicate in range(1, REPLICATES + 1)
@@ -674,7 +674,9 @@ def evaluate(*, bars: int, workers: int) -> dict[str, Any]:
             for replicate, strategies in results_by_replicate.items()
         }
         if not all(item["identical"] for item in parity.values()):
-            raise RuntimeError("worker lifecycle strategies produced different identities")
+            raise RuntimeError(
+                "worker lifecycle strategies produced different identities"
+            )
         counts = {
             strategy: _summary(
                 [
@@ -740,7 +742,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=ROOT / "analysis-reports" / "ticket-161-stage-worker-reuse-evaluation.json",
+        default=ROOT
+        / "analysis-reports"
+        / "ticket-161-stage-worker-reuse-evaluation.json",
     )
     args = parser.parse_args(argv)
     if not 64 <= args.bars <= 512:

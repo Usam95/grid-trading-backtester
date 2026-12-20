@@ -59,7 +59,11 @@ def project_ticket16_ranking_metrics(
     drawdown_policies: set[str | None] = set()
     for fold in rolling:
         results = fold.get("results")
-        policy = results.get("drawdown_policy_identity") if isinstance(results, Mapping) else None
+        policy = (
+            results.get("drawdown_policy_identity")
+            if isinstance(results, Mapping)
+            else None
+        )
         drawdown_policies.add(policy if isinstance(policy, str) and policy else None)
     orders = [
         _decimal_at(fold, "results.max_concurrent_effective_orders", integer=True)
@@ -106,7 +110,7 @@ def apply_ticket16_ranking_metrics(
     projection = project_ticket16_ranking_metrics(artifact)
     # This is an ephemeral ranking view. Keep the durable Search summary on the
     # input trial untouched and remove any stale nested metric fallbacks.
-    summary = {"metrics": dict(projection.metrics)}
+    summary: dict[str, Any] = {"metrics": dict(projection.metrics)}
     if projection.drawdown_policy_identity:
         summary["drawdown_policy_identity"] = projection.drawdown_policy_identity
     return trial.model_copy(update={"result_summary": summary})

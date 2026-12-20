@@ -9,9 +9,9 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "python ../../tools/run_studio_for_browser.py --port 8013",
+    command: "python -B ../../tools/run_studio_for_browser.py --port 8013 --offline-testnet-report",
     url: "http://127.0.0.1:8013/api/health",
     reuseExistingServer: false,
-    timeout: 30_000,
+    timeout: 60_000,
   },
 });

@@ -12,7 +12,7 @@ from gridlab.engine.engine import BacktestEngine
 from gridlab.strategy.grid import GridStrategy
 from gridlab.strategy.policies.sizing import FixedQuoteSizing
 
-from conftest import ds, make_candles
+from engine_candles import ds, make_candles
 
 
 def _cfg(**kw):

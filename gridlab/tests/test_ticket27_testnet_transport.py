@@ -94,10 +94,10 @@ def test_urllib_testnet_rest_transport_parses_success_errors_and_http_error(monk
         def __init__(self, status: int, headers: Message | dict[str, str], payload: bytes):
             self.status = status
             self.headers = headers
-            self._payload = payload
+            self._payload = io.BytesIO(payload)
 
-        def read(self) -> bytes:
-            return self._payload
+        def read(self, size: int = -1) -> bytes:
+            return self._payload.read(size)
 
         def __enter__(self) -> "FakeResponse":
             return self
@@ -134,7 +134,9 @@ def test_urllib_testnet_rest_transport_parses_success_errors_and_http_error(monk
     monkeypatch.setattr(urllib.request, "urlopen", fake_url_error)
     with pytest.raises(TestnetTransportError) as excinfo:
         transport.request("GET", "/api/v3/time")
-    assert "boom" in excinfo.value.reason
+    # Raw transport details can include signed request data.
+    assert excinfo.value.reason == "testnet REST transport failed"
+    assert "boom" not in str(excinfo.value)
 
     def fake_http_error(request: urllib.request.Request, timeout: float):
         body = io.BytesIO(json.dumps({"code": -1003, "msg": "Too many requests"}).encode("utf-8"))

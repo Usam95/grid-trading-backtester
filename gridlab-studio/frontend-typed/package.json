@@ -12,7 +12,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --pretty false",
-    "test": "vitest run",
+    "test": "vitest run --pool=threads --no-experimental.fsModuleCache",
     "test:browser": "playwright test",
     "contracts:generate": "openapi-typescript openapi.json -o src/api/schema.d.ts",
     "verify": "pnpm run contracts:generate && pnpm run typecheck && pnpm run test && pnpm run build && pnpm run test:browser"

@@ -5,6 +5,7 @@ A strategy is pure with respect to money: it observes a read-only snapshot
 mutates the ledger or the order book directly. This makes strategies trivially
 unit-testable and keeps the engine the single authority over state.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 @dataclass(slots=True)
 class StrategyContext:
     """Read-only snapshot passed to `Strategy.on_bar` each candle."""
+
     candle: Candle
     account: AccountState
     open_orders: Sequence[Order]

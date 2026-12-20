@@ -1,0 +1,24 @@
+{
+  "purpose": "supervised_testnet_campaign",
+  "order_authority": false,
+  "environment": "testnet",
+  "account_fixture": "local-supervised-spot-testnet",
+  "quote_asset": "USDT",
+  "total_quote": "670.1740276",
+  "outside_quote": "580.1740276",
+  "max_open_buy_notional": "40.00",
+  "grids": [
+    {
+      "grid_id": "diagnostic-btc",
+      "allocation_id": "final-btcusdt",
+      "allocated_quote": "45.00",
+      "profile_file": "btc-protected.json"
+    },
+    {
+      "grid_id": "diagnostic-eth",
+      "allocation_id": "final-ethusdt",
+      "allocated_quote": "45.00",
+      "profile_file": "eth-adaptive.json"
+    }
+  ]
+}

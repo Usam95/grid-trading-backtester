@@ -5,11 +5,13 @@ it returns a list of `EngineAction` objects that the engine validates and
 applies. This keeps the engine the single authority over money and order state,
 and keeps strategies pure and testable.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
+from math import isfinite
 from typing import Optional
 
 from gridlab.core.enums import Side, OrderType, TimeInForce
@@ -31,14 +33,20 @@ class GridOrderIntent:
     def __post_init__(self) -> None:
         if not self.grid_plan_epoch_id or not self.rung_id or not self.paired_rung_id:
             raise ValueError("grid order intent requires epoch and rung identities")
-        if self.paired_price <= 0:
+        if (
+            isinstance(self.paired_price, bool)
+            or not isfinite(self.paired_price)
+            or self.paired_price <= 0
+        ):
             raise ValueError("grid order intent paired price must be positive")
         if self.role not in {"origin_buy", "paired_sell", "seeded_sell"}:
             raise ValueError("unsupported grid order intent role")
         if self.role == "paired_sell" and not self.origin_order_id:
             raise ValueError("paired sell intent requires its origin order identity")
         if (self.fixed_quote_principal is None) != (self.strategy_intent_id is None):
-            raise ValueError("exact grid intent requires both principal and strategy intent identity")
+            raise ValueError(
+                "exact grid intent requires both principal and strategy intent identity"
+            )
         if self.fixed_quote_principal is not None:
             if not isinstance(self.fixed_quote_principal, Decimal):
                 raise TypeError("exact fixed quote principal must be Decimal")
@@ -64,8 +72,22 @@ class ReplacementSuppressionIntent:
     bar_index: int
 
     def __post_init__(self) -> None:
-        if not all((self.causal_order_id, self.grid_plan_epoch_id, self.policy_decision_id, self.policy_id, self.reason, self.observed_state, self.classifier_version, self.policy_config_id, self.snapshot_identity)):
-            raise ValueError("replacement suppression intent requires complete policy and fill identity")
+        if not all(
+            (
+                self.causal_order_id,
+                self.grid_plan_epoch_id,
+                self.policy_decision_id,
+                self.policy_id,
+                self.reason,
+                self.observed_state,
+                self.classifier_version,
+                self.policy_config_id,
+                self.snapshot_identity,
+            )
+        ):
+            raise ValueError(
+                "replacement suppression intent requires complete policy and fill identity"
+            )
         if self.bar_index < 0:
             raise ValueError("replacement suppression bar index must be non-negative")
 
@@ -74,7 +96,7 @@ class ActionType(str, Enum):
     PLACE_ORDER = "PLACE_ORDER"
     CANCEL_ORDER = "CANCEL_ORDER"
     CANCEL_ALL = "CANCEL_ALL"
-    FLATTEN = "FLATTEN"          # market-close the whole position
+    FLATTEN = "FLATTEN"  # market-close the whole position
     SUPPRESS_REPLACEMENT = "SUPPRESS_REPLACEMENT"
 
 
@@ -85,6 +107,7 @@ class EngineAction:
     Validation happens in __post_init__ so malformed actions fail fast at the
     point of creation rather than deep inside the engine loop.
     """
+
     type: ActionType
 
     # PLACE_ORDER fields
@@ -110,7 +133,10 @@ class EngineAction:
                 raise ValueError(f"PLACE_ORDER requires qty > 0, got {self.qty!r}")
             if self.order_type in (OrderType.LIMIT, OrderType.STOP_LIMIT) and self.price is None:
                 raise ValueError(f"{self.order_type} requires a limit price")
-            if self.order_type in (OrderType.STOP, OrderType.STOP_LIMIT) and self.stop_price is None:
+            if (
+                self.order_type in (OrderType.STOP, OrderType.STOP_LIMIT)
+                and self.stop_price is None
+            ):
                 raise ValueError(f"{self.order_type} requires a stop_price")
         elif self.type is ActionType.CANCEL_ORDER:
             if self.order_id is None:
@@ -122,27 +148,63 @@ class EngineAction:
     # ---- ergonomic constructors -------------------------------------------
 
     @classmethod
-    def place_limit(cls, side: Side, price: float, qty: float, *,
-                    reduce_only: bool = False, client_tag: str | None = None,
-                    grid_intent: GridOrderIntent | None = None,
-                    tif: TimeInForce = TimeInForce.GTC) -> "EngineAction":
-        return cls(ActionType.PLACE_ORDER, side=side, order_type=OrderType.LIMIT,
-                   price=price, qty=qty, reduce_only=reduce_only,
-                   client_tag=client_tag, grid_intent=grid_intent, tif=tif)
+    def place_limit(
+        cls,
+        side: Side,
+        price: float,
+        qty: float,
+        *,
+        reduce_only: bool = False,
+        client_tag: str | None = None,
+        grid_intent: GridOrderIntent | None = None,
+        tif: TimeInForce = TimeInForce.GTC,
+    ) -> "EngineAction":
+        return cls(
+            ActionType.PLACE_ORDER,
+            side=side,
+            order_type=OrderType.LIMIT,
+            price=price,
+            qty=qty,
+            reduce_only=reduce_only,
+            client_tag=client_tag,
+            grid_intent=grid_intent,
+            tif=tif,
+        )
 
     @classmethod
-    def place_market(cls, side: Side, qty: float, *, reduce_only: bool = False,
-                     client_tag: str | None = None) -> "EngineAction":
-        return cls(ActionType.PLACE_ORDER, side=side, order_type=OrderType.MARKET,
-                   qty=qty, reduce_only=reduce_only, client_tag=client_tag,
-                   tif=TimeInForce.IOC)
+    def place_market(
+        cls, side: Side, qty: float, *, reduce_only: bool = False, client_tag: str | None = None
+    ) -> "EngineAction":
+        return cls(
+            ActionType.PLACE_ORDER,
+            side=side,
+            order_type=OrderType.MARKET,
+            qty=qty,
+            reduce_only=reduce_only,
+            client_tag=client_tag,
+            tif=TimeInForce.IOC,
+        )
 
     @classmethod
-    def place_stop(cls, side: Side, stop_price: float, qty: float, *,
-                   reduce_only: bool = True, client_tag: str | None = None) -> "EngineAction":
-        return cls(ActionType.PLACE_ORDER, side=side, order_type=OrderType.STOP,
-                   stop_price=stop_price, qty=qty, reduce_only=reduce_only,
-                   client_tag=client_tag, tif=TimeInForce.GTC)
+    def place_stop(
+        cls,
+        side: Side,
+        stop_price: float,
+        qty: float,
+        *,
+        reduce_only: bool = True,
+        client_tag: str | None = None,
+    ) -> "EngineAction":
+        return cls(
+            ActionType.PLACE_ORDER,
+            side=side,
+            order_type=OrderType.STOP,
+            stop_price=stop_price,
+            qty=qty,
+            reduce_only=reduce_only,
+            client_tag=client_tag,
+            tif=TimeInForce.GTC,
+        )
 
     @classmethod
     def cancel(cls, order_id: str) -> "EngineAction":

@@ -1,4 +1,5 @@
 """Composable grid policies: range, spacing, sizing, sltp, filters, recenter."""
+
 from gridlab.strategy.policies.base import (
     RangePolicy,
     SpacingPolicy,

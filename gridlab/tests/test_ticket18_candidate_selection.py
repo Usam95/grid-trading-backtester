@@ -240,7 +240,7 @@ def test_ticket18_binds_exact_search_family_without_conflating_economic_gates(
     monkeypatch.setattr(
         candidate_selection_module,
         "independent_fold_local_evidence",
-        lambda _artifact: (True, "synthetic independent fold-local evidence"),
+        lambda _artifact, **_kwargs: (True, "synthetic independent fold-local evidence"),
     )
     base = _development_base()
     development_base, contract = _development_input(base)

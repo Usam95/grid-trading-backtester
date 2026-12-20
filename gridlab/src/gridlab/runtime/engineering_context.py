@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.values import ExactDecimal
 
 
-_CONTEXT_SCHEMA = "engineering-paper-run-context/v1"
-_ORDER_INTENT_SCHEMA = "engineering-paper-canonical-online-order-intent/v1"
+_CONTEXT_SCHEMA: Final = "engineering-paper-run-context/v1"
+_ORDER_INTENT_SCHEMA: Final = "engineering-paper-canonical-online-order-intent/v1"
 
 
 def _require_text(field_name: str, value: str) -> None:

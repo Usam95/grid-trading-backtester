@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import socket
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
@@ -13,7 +16,9 @@ from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 TESTNET_SPOT_WS_API_URL = "wss://ws-api.testnet.binance.vision/ws-api/v3"
 
 
-def _lowercase_headers(headers: Mapping[str, Any] | None) -> dict[str, str]:
+def _lowercase_headers(
+    headers: Mapping[str, object] | http.client.HTTPMessage | None,
+) -> dict[str, str]:
     lowered: dict[str, str] = {}
     if headers is None:
         return lowered
@@ -151,7 +156,9 @@ def request_safe_get(
     for attempt in range(policy.max_attempts):
         started = monotonic()
         global_deadline = read_deadline() if read_deadline is not None else None
-        deadline = min(local_deadline, global_deadline) if global_deadline is not None else local_deadline
+        deadline = (
+            min(local_deadline, global_deadline) if global_deadline is not None else local_deadline
+        )
         remaining = deadline - started
         if remaining <= 0:
             break
@@ -174,9 +181,14 @@ def request_safe_get(
             last_response = response
             if finished >= attempt_deadline:
                 _observe_read_attempt(
-                    read_observer, path=path, attempt=attempt + 1, started=started,
-                    finished=finished, response=response,
-                    outcome="late_response", backoff=None,
+                    read_observer,
+                    path=path,
+                    attempt=attempt + 1,
+                    started=started,
+                    finished=finished,
+                    response=response,
+                    outcome="late_response",
+                    backoff=None,
                 )
                 raise TestnetReadDeadlineExceeded(
                     "safe Testnet GET response exceeded its bounded read deadline",
@@ -185,9 +197,14 @@ def request_safe_get(
             retryable = response.status_code in {408, 418, 429} or response.status_code >= 500
             if not retryable:
                 _observe_read_attempt(
-                    read_observer, path=path, attempt=attempt + 1, started=started,
-                    finished=finished, response=response,
-                    outcome="response", backoff=None,
+                    read_observer,
+                    path=path,
+                    attempt=attempt + 1,
+                    started=started,
+                    finished=finished,
+                    response=response,
+                    outcome="response",
+                    backoff=None,
                 )
                 return response
         if attempt_error is not None:
@@ -195,7 +212,10 @@ def request_safe_get(
 
         if attempt + 1 == policy.max_attempts:
             _observe_read_attempt(
-                read_observer, path=path, attempt=attempt + 1, started=started,
+                read_observer,
+                path=path,
+                attempt=attempt + 1,
+                started=started,
                 finished=finished,
                 response=response,
                 outcome="response" if response is not None else "transport_error",
@@ -205,14 +225,20 @@ def request_safe_get(
                 return response
             break
         global_deadline = read_deadline() if read_deadline is not None else None
-        deadline = min(local_deadline, global_deadline) if global_deadline is not None else local_deadline
+        deadline = (
+            min(local_deadline, global_deadline) if global_deadline is not None else local_deadline
+        )
         remaining = deadline - monotonic()
         if remaining <= 0:
             _observe_read_attempt(
-                read_observer, path=path, attempt=attempt + 1, started=started,
+                read_observer,
+                path=path,
+                attempt=attempt + 1,
+                started=started,
                 finished=finished,
                 response=response,
-                outcome="retry_deadline", backoff=None,
+                outcome="retry_deadline",
+                backoff=None,
             )
             break
         retry_after = response.retry_after_seconds if response is not None else None
@@ -223,20 +249,30 @@ def request_safe_get(
         delay = float(retry_after) if retry_after is not None else backoff
         if delay >= remaining:
             _observe_read_attempt(
-                read_observer, path=path, attempt=attempt + 1, started=started,
+                read_observer,
+                path=path,
+                attempt=attempt + 1,
+                started=started,
                 finished=finished,
                 response=response,
-                outcome="retry_deadline", backoff=None,
+                outcome="retry_deadline",
+                backoff=None,
             )
             break
         before_sleep = monotonic()
         sleep(delay)
         after_sleep = monotonic()
         _observe_read_attempt(
-            read_observer, path=path, attempt=attempt + 1, started=started,
-            finished=finished, response=response,
-            outcome="retry", backoff=max(0.0, after_sleep - before_sleep),
-            backoff_started=before_sleep, backoff_finished=after_sleep,
+            read_observer,
+            path=path,
+            attempt=attempt + 1,
+            started=started,
+            finished=finished,
+            response=response,
+            outcome="retry",
+            backoff=max(0.0, after_sleep - before_sleep),
+            backoff_started=before_sleep,
+            backoff_finished=after_sleep,
         )
 
     if read_deadline is not None:
@@ -282,7 +318,8 @@ def _observe_read_attempt(
         "duration_seconds": max(0.0, finished - started),
         "status_code": status_code,
         "timestamp_rejected": (
-            response is not None and isinstance(response.json_body, Mapping)
+            response is not None
+            and isinstance(response.json_body, Mapping)
             and response.json_body.get("code") == -1021
         ),
         "used_weight": response.used_weight if response is not None else None,
@@ -326,7 +363,7 @@ class TestnetStreamTransport(Protocol):
 class TestnetWebSocketSession(Protocol):
     def send(self, message: str) -> None: ...
 
-    def recv(self, timeout: float | None = None) -> str: ...
+    def recv(self, timeout: float | None = None) -> str | bytes: ...
 
     def close(self) -> None: ...
 
@@ -496,7 +533,10 @@ class UrllibTestnetRestTransport:
         self.base_url = base_url
 
     def _response_from_payload(
-        self, status_code: int, headers: Mapping[str, Any] | None, payload: bytes
+        self,
+        status_code: int,
+        headers: Mapping[str, object] | http.client.HTTPMessage | None,
+        payload: bytes,
     ) -> TestnetHttpResponse:
         raw = payload.decode("utf-8", errors="replace")
         return TestnetHttpResponse(
@@ -561,14 +601,107 @@ class UrllibTestnetRestTransport:
                 raise TestnetTransportError("testnet REST response exceeded its bounded read time")
 
 
+class CampaignReadTransport(UrllibTestnetRestTransport):
+    """Reuse verified TLS only for GETs to the fixed Spot Testnet host."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._idle: list[tuple[float, http.client.HTTPSConnection]] = []
+        self._lock = threading.Lock()
+        self._closed = False
+        self._host = "testnet.binance.vision"
+        proxy = urllib.request.getproxies().get("https")
+        self._proxy = (
+            urllib.parse.urlsplit(proxy)
+            if proxy and not urllib.request.proxy_bypass(self._host)
+            else None
+        )
+
+    def _acquire(self, timeout: float) -> http.client.HTTPSConnection:
+        with self._lock:
+            if self._closed:
+                raise TestnetTransportError("Testnet campaign transport closed")
+            while self._idle:
+                returned, conn = self._idle.pop()
+                if conn.sock is not None and time.monotonic() - returned < 5:
+                    conn.timeout = timeout
+                    conn.sock.settimeout(timeout)
+                    return conn
+                conn.close()
+        if self._proxy is None:
+            return http.client.HTTPSConnection(self._host, timeout=timeout)
+        conn = http.client.HTTPSConnection(
+            self._proxy.hostname or "", self._proxy.port or 80, timeout=timeout
+        )
+        conn.set_tunnel(self._host, 443)
+        return conn
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: str = "",
+        api_key: str | None = None,
+        timeout_seconds: float = 10.0,
+    ) -> TestnetHttpResponse:
+        if self.base_url != "https://testnet.binance.vision" or not path.startswith("/api/v3/"):
+            raise PermissionError("fixed Spot Testnet endpoint required")
+        if method != "GET" or (
+            self._proxy is not None
+            and (
+                self._proxy.scheme != "http"
+                or not self._proxy.hostname
+                or self._proxy.username is not None
+            )
+        ):
+            return super().request(
+                method, path, query=query, api_key=api_key, timeout_seconds=timeout_seconds
+            )
+        headers = {"Accept": "application/json"}
+        if api_key is not None:
+            headers["X-MBX-APIKEY"] = api_key
+        conn = None
+        try:
+            conn = self._acquire(timeout_seconds)
+            conn.request("GET", path + ("?" + query if query else ""), headers=headers)
+            with conn.getresponse() as response:
+                payload = self._read_response(response, timeout_seconds)
+                result = self._response_from_payload(response.status, response.headers, payload)
+                reusable = not response.will_close and response.status == 200
+            with self._lock:
+                if reusable and not self._closed and len(self._idle) < 6:
+                    self._idle.append((time.monotonic(), conn))
+                    conn = None
+            return result
+        except (http.client.HTTPException, OSError, ValueError):
+            raise TestnetTransportError("Testnet campaign GET failed") from None
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            while self._idle:
+                self._idle.pop()[1].close()
+
+
 class OrderDisabledTestnetRestTransport(UrllibTestnetRestTransport):
     """Only permit the observation's known Testnet reads, with no redirects."""
 
-    _READ_PATHS = frozenset({
-        "/api/v3/time", "/api/v3/exchangeInfo", "/api/v3/account",
-        "/api/v3/openOrders", "/api/v3/myTrades", "/api/v3/order",
-        "/api/v3/depth", "/api/v3/ticker/bookTicker",
-    })
+    _READ_PATHS = frozenset(
+        {
+            "/api/v3/time",
+            "/api/v3/exchangeInfo",
+            "/api/v3/account",
+            "/api/v3/openOrders",
+            "/api/v3/myTrades",
+            "/api/v3/order",
+            "/api/v3/depth",
+            "/api/v3/ticker/bookTicker",
+        }
+    )
 
     def __init__(self) -> None:
         super().__init__()
@@ -596,8 +729,13 @@ class _SubscriptionOnlyTestnetWebSocket:
 
     def send(self, message: str) -> None:
         payload = _parse_json_body(message)
-        if not isinstance(payload, dict) or payload.get("method") != "userDataStream.subscribe.signature":
-            raise PermissionError("order-disabled Testnet transport only permits user-data subscription")
+        if (
+            not isinstance(payload, dict)
+            or payload.get("method") != "userDataStream.subscribe.signature"
+        ):
+            raise PermissionError(
+                "order-disabled Testnet transport only permits user-data subscription"
+            )
         self._connection.send(message)
 
     def recv(self, timeout: float | None = None):
@@ -610,5 +748,7 @@ class _SubscriptionOnlyTestnetWebSocket:
 class OrderDisabledTestnetUserStreamTransport(WebsocketsTestnetUserStreamTransport):
     def connect(self, url: str = TESTNET_SPOT_WS_API_URL, **kwargs) -> TestnetWebSocketSession:
         if url != TESTNET_SPOT_WS_API_URL:
-            raise PermissionError("order-disabled Testnet transport requires the Testnet user stream")
+            raise PermissionError(
+                "order-disabled Testnet transport requires the Testnet user stream"
+            )
         return _SubscriptionOnlyTestnetWebSocket(super().connect(url, **kwargs))

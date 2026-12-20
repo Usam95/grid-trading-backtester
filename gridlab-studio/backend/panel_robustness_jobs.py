@@ -800,10 +800,7 @@ def resample_panel_minutes(
         # A partial final bucket is dropped only when the requested window ends
         # inside it. Equality means the endpoint is aligned; missing source
         # minutes in that full day are a data gap governed by Ticket 49.
-        if (
-            bucket_start + bucket_size > end
-            and final_partial_bucket_policy == "drop"
-        ):
+        if bucket_start + bucket_size > end and final_partial_bucket_policy == "drop":
             dropped_partial_bucket_start = bucket_start.isoformat()
             continue
         aggregate = by_bucket.get(bucket_start)
@@ -1067,19 +1064,13 @@ def build_panel_robustness_base(
             "target_interval": resampling_identity.get("target_interval"),
             "algorithm": resampling_identity.get("algorithm"),
             "algorithm_version": resampling_identity.get("algorithm_version"),
-            "aggregation_boundary": resampling_identity.get(
-                "aggregation_boundary"
-            ),
-            "aggregation_timezone": resampling_identity.get(
-                "aggregation_timezone"
-            ),
+            "aggregation_boundary": resampling_identity.get("aggregation_boundary"),
+            "aggregation_timezone": resampling_identity.get("aggregation_timezone"),
             "resampling_contract_identity": resampling_identity.get(
                 "contract_identity"
             ),
             "resampling_contract": copy.deepcopy(resampling_contract),
-            "calendar_identity": resolved.resampling_contract.get(
-                "calendar_identity"
-            ),
+            "calendar_identity": resolved.resampling_contract.get("calendar_identity"),
         }
         development_contract["locked_holdout"] = {
             "start": development_contract["locked_holdout"]["start"],

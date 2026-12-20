@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { App, researchV2Href } from "./App";
@@ -111,13 +111,19 @@ describe("typed Operations shell", () => {
     render(<App operations={operationsPort()} />);
 
     expect(await screen.findByRole("heading", { name: "Command canvas" })).toBeTruthy();
-    expect(await screen.findByText("Safety and venue evidence")).toBeTruthy();
-    expect(screen.getByText("RANGE_EXHAUSTED")).toBeTruthy();
-    expect(screen.getByText("DELISTING", { exact: false })).toBeTruthy();
-    expect(screen.getByText("2025-01-09T12:00:00.000Z")).toBeTruthy();
-    expect(await screen.findByText("Operate controls and terminal disposal")).toBeTruthy();
-    expect(screen.getByText(/0\.80000000[\s\S]*reconciliation-ledger/i)).toBeTruthy();
-    expect(screen.getByText(/cancel 2 obligations · retain 1/i)).toBeTruthy();
+    const safety = within(await screen.findByRole("region", { name: "Safety and venue evidence" }));
+    expect(safety.getByText("safety-fingerprint")).toBeTruthy();
+    expect(safety.getByText("DELISTING · evidence preserved as venue-event-1")).toBeTruthy();
+    expect(safety.getByText("2025-01-09T12:00:00.000Z")).toBeTruthy();
+    const controls = within(await screen.findByRole("region", { name: "Operate controls and terminal disposal" }));
+    expect(controls.getByText("0.80000000 BTC · reconciliation-ledger")).toBeTruthy();
+    expect(controls.getByText("AVAILABLE · cancel 2 obligations · retain 1")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /pause|resume|stop|emergency/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("link", { name: "Incidents" }));
+    const incidents = within(await screen.findByRole("region", { name: "Operational incidents" }));
+    expect(incidents.getByText("RANGE_EXHAUSTED")).toBeTruthy();
+    expect(incidents.getByText("REDUCE_ONLY · OPERATING")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /pause|resume|stop|emergency/i })).toBeNull();
   });
 

@@ -15,7 +15,7 @@ from gridlab.runtime.paper_snapshot_identity import (
     PAPER_ENUM_NAMES,
     PaperSnapshotCodecError,
     canonical_snapshot_identity,
-    encode_snapshot_value,
+    _encode_snapshot_document as _encode_snapshot_document,
 )
 from gridlab.runtime.paper import (
     PaperBalanceRecord,
@@ -60,21 +60,6 @@ def encode_snapshot(snapshot: PaperSimulationSnapshot) -> str:
         )
     PaperSimulationEngine.restore(snapshot)
     return _encode_snapshot_document(snapshot)[0]
-
-
-def _encode_snapshot_document(snapshot: PaperSimulationSnapshot) -> tuple[str, str]:
-    body = {
-        "codec_version": CODEC_VERSION,
-        "authority": NON_QUALIFYING_AUTHORITY,
-        "snapshot": _encode(snapshot),
-    }
-    identity = _identity(body)
-    return (
-        json.dumps(
-            {**body, "identity": identity}, sort_keys=True, separators=(",", ":"), ensure_ascii=True
-        ),
-        identity,
-    )
 
 
 def decode_snapshot(payload: str) -> PaperSimulationSnapshot:
@@ -126,10 +111,6 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _encode(value: Any) -> Any:
-    return encode_snapshot_value(value)
-
-
 def _decode(value: Any) -> Any:
     if value is None or isinstance(value, (str, bool, int)):
         return value
@@ -140,16 +121,16 @@ def _decode(value: Any) -> Any:
     if "$decimal" in value:
         _require_keys(value, {"$decimal"}, "decimal")
         try:
-            result = Decimal(value["$decimal"])
+            decimal_value = Decimal(value["$decimal"])
         except (InvalidOperation, TypeError) as exc:
             raise PaperSnapshotCodecError("invalid Decimal") from exc
         if (
-            not result.is_finite()
+            not decimal_value.is_finite()
             or not isinstance(value["$decimal"], str)
-            or str(result) != value["$decimal"]
+            or str(decimal_value) != value["$decimal"]
         ):
             raise PaperSnapshotCodecError("Decimal must use its exact canonical string")
-        return result
+        return decimal_value
     if "$domain_time" in value:
         _require_keys(value, {"$domain_time"}, "domain time")
         raw = value["$domain_time"]
@@ -157,12 +138,12 @@ def _decode(value: Any) -> Any:
             raise PaperSnapshotCodecError("invalid DomainTime")
         try:
             parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-            result = DomainTime(parsed)
+            domain_time = DomainTime(parsed)
         except (ValueError, TypeError) as exc:
             raise PaperSnapshotCodecError("invalid DomainTime") from exc
-        if result.identity_payload() != raw:
+        if domain_time.identity_payload() != raw:
             raise PaperSnapshotCodecError("DomainTime must use canonical UTC format")
-        return result
+        return domain_time
     if "$enum" in value:
         _require_keys(value, {"$enum", "value"}, "enum")
         cls = _ENUMS.get(value["$enum"])
@@ -199,13 +180,13 @@ def _decode(value: Any) -> Any:
         return result
     if "$type" in value:
         _require_keys(value, {"$type", "fields"}, "record")
-        cls = _TYPES.get(value["$type"])
-        if cls is None or not isinstance(value["fields"], dict):
+        record_type = _TYPES.get(value["$type"])
+        if record_type is None or not isinstance(value["fields"], dict):
             raise PaperSnapshotCodecError("unsupported Paper record type")
-        expected = {field.name for field in fields(cls)}
+        expected = {field.name for field in fields(record_type)}
         _require_keys(value["fields"], expected, value["$type"])
         try:
-            return cls(**{name: _decode(item) for name, item in value["fields"].items()})
+            return record_type(**{name: _decode(item) for name, item in value["fields"].items()})
         except (TypeError, ValueError) as exc:
             raise PaperSnapshotCodecError(f"invalid {value['$type']} record") from exc
     raise PaperSnapshotCodecError("unrecognized tagged value")

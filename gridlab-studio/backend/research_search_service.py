@@ -104,17 +104,20 @@ logger = logging.getLogger(__name__)
 
 def _selected_receipt_constrains_execution(preview: Any) -> bool:
     validation = getattr(preview, "validation_plan", None)
-    boundary = validation.get("capacity_boundary") if isinstance(validation, dict) else None
+    boundary = (
+        validation.get("capacity_boundary") if isinstance(validation, dict) else None
+    )
     return bool(
         isinstance(boundary, dict)
-        and boundary.get("qualification_scope") in {
-            "exact_selected_configuration_only", "manual_single_backtest"
-        }
+        and boundary.get("qualification_scope")
+        in {"exact_selected_configuration_only", "manual_single_backtest"}
         and boundary.get("admitted") is True
     )
 
 
-def _process_pool_kwargs(*, selected_receipt: bool, diagnostic_mode: bool) -> dict[str, Any]:
+def _process_pool_kwargs(
+    *, selected_receipt: bool, diagnostic_mode: bool
+) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
     if diagnostic_mode:
         kwargs["diagnostic_mode"] = True
@@ -655,7 +658,9 @@ class ResearchSearchApplicationService:
                     f"Invalid research execution plan: {'; '.join(preview.errors)}"
                 )
             if body.allow_unqualified_backtest and not body.reviewed_plan_identity:
-                raise ResearchSearchServiceError("Review the manual backtest plan before starting it.")
+                raise ResearchSearchServiceError(
+                    "Review the manual backtest plan before starting it."
+                )
             if (
                 body.reviewed_plan_identity
                 and body.reviewed_plan_identity != preview.family_identity
@@ -775,7 +780,9 @@ class ResearchSearchApplicationService:
                 stage_remaining=sum(trial.status == "PENDING" for trial in trials),
                 consumed_budget=sum(trial.status != "PENDING" for trial in trials),
                 remaining_budget=sum(trial.status == "PENDING" for trial in trials),
-                max_attempts=(1 if _selected_receipt_constrains_execution(preview) else 3),
+                max_attempts=(
+                    1 if _selected_receipt_constrains_execution(preview) else 3
+                ),
                 eta_confidence="low",
                 holdout_exposed=False,
                 invalid_trials=sum(trial.status == "INVALID" for trial in trials),
@@ -2230,7 +2237,9 @@ class ResearchSearchApplicationService:
         parallel_pool: BoundedProcessPool | None = None
         if parallel_enabled:
             pool_kwargs = _process_pool_kwargs(
-                selected_receipt=_selected_receipt_constrains_execution(claimed.preview),
+                selected_receipt=_selected_receipt_constrains_execution(
+                    claimed.preview
+                ),
                 diagnostic_mode=diagnostic_mode,
             )
             parallel_pool = BoundedProcessPool(workers, **pool_kwargs)
@@ -2687,11 +2696,11 @@ class ResearchSearchApplicationService:
                     workers=workers,
                     legacy_compatibility=legacy_compatibility,
                     diagnostic_mode=diagnostic_mode,
-                        max_retries=(
-                            0
-                            if _selected_receipt_constrains_execution(claimed.preview)
-                            else None
-                        ),
+                    max_retries=(
+                        0
+                        if _selected_receipt_constrains_execution(claimed.preview)
+                        else None
+                    ),
                 )
             else:
                 if repository_root is None:

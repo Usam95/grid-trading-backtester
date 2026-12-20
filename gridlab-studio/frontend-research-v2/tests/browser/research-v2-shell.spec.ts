@@ -269,6 +269,7 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
   await page.getByRole("button", { name: new RegExp(admitted!.symbol) }).click();
   await page.getByLabel("Use for strict replay").check();
   await page.getByRole("button", { name: "Use in Research" }).click();
+  await page.getByRole("button", { name: "Confirm and bind" }).click();
   const workflow = page.getByRole("navigation", { name: "Research workflow" });
   await expect(workflow.getByText("Ready to configure")).toBeVisible({ timeout: 30_000 });
   await workflow.getByRole("link", { name: /Research/ }).click();
@@ -471,6 +472,8 @@ test("selects backend benchmark choices without changing the primary strategy", 
         project_id: project.id,
         project_revision: project.revision,
         search_family_identity: "family-ticket55-browser",
+        qualification_track: "symbol_specific",
+        qualification_policy_id: "candidate-qualification-policy/v1",
         ranking_policy: { identity: "ranking-ticket55-browser", description: "Fixture policy." },
         evidence_identities: {},
         candidates: [],
@@ -610,7 +613,7 @@ test("selects backend benchmark choices without changing the primary strategy", 
   });
 
   await page.goto(`/research-v2/#/projects/${project.id}/research`);
-  await page.getByRole("button", { name: "Benchmarks" }).click();
+  await page.getByRole("button", { name: /^Benchmarks/ }).click();
   await expect(page.getByRole("heading", { name: "Choose comparison evidence" })).toBeVisible();
   await expect(page.getByText(/never replace or edit your regime-aware configuration/i)).toBeVisible();
   await page.getByLabel("Buy and hold").check();

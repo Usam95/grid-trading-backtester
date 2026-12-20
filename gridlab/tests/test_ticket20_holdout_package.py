@@ -366,8 +366,11 @@ def _independent_ticket17_artifact(
     development_dataset_identity: str = "development-dataset",
     source_start: datetime = datetime(2021, 1, 1, tzinfo=timezone.utc),
     search_request_identity: str = "synthetic-ticket17-search-request",
+    proposed_symbol: str | None = None,
 ) -> dict:
     symbols = list(PANEL_SYMBOLS)
+    if proposed_symbol is not None and proposed_symbol not in symbols:
+        symbols.append(proposed_symbol)
     search_space_identity = stable_identity(
         "synthetic-search-space/v1", {"grid.levels": [8, 12]}
     )
@@ -443,7 +446,7 @@ def _independent_ticket17_artifact(
         )
         frozen_exposure[symbol] = nested_methodology["frozen_candidate_exposure"]
 
-    proposed = symbols[0]
+    proposed = proposed_symbol or symbols[0]
     source_executions = [
         {
             "symbol": row["symbol"],
@@ -526,7 +529,7 @@ def _independent_ticket17_artifact(
         "panel": {
             "symbols": symbols,
             "evaluation_symbols": symbols,
-            "canonical_panel_symbols": symbols,
+            "canonical_panel_symbols": list(PANEL_SYMBOLS),
             "proposed_symbol": proposed,
             "breadth_rule": {
                 "symbols_passing": len(symbols),
@@ -1216,7 +1219,7 @@ def test_ticket20_requires_ticket17_joint_methodology_and_economic_gate() -> Non
     ticket17["methodology"]["panel_candidate_eligibility"]["passed"] = False
     _reseal_ticket17(ticket17)
 
-    with pytest.raises(ValueError, match="Ticket 17 handoff evidence is not independent fold-local evidence"):
+    with pytest.raises(ValueError, match="does not bind independent fold-local Ticket 16 and Ticket 17 evidence"):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact=ticket16,
             ticket17_artifact=ticket17,

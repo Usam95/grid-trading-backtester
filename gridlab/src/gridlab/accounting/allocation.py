@@ -67,7 +67,7 @@ _TERMINAL_ORDER_STATES = (
 )
 
 
-class _PostingCommon(TypedDict):
+class _OrderPostingCommon(TypedDict):
     run_id: str
     allocation_id: str
     grid_plan_epoch_id: str
@@ -75,7 +75,14 @@ class _PostingCommon(TypedDict):
     event_time: DomainTime
     processing_position: int
     order_id: str
+
+
+class _PostingCommon(_OrderPostingCommon):
     fill_id: str
+
+
+class _ReleaseCommon(_OrderPostingCommon):
+    obligation_id: str
 
 
 _OWNED_ACCOUNTS = (
@@ -398,6 +405,16 @@ class ReplacementSuppressionEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class PairedSellRestoration:
+    """Reserve a successor order against one previously released obligation."""
+
+    projection_fingerprint: str
+    cancelled_order_id: str
+    order_id: str
+    reservation_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class PostingBatch:
     schema_version: str
     run_id: str
@@ -413,6 +430,8 @@ class PostingBatch:
     replacement_suppression_evidence: ReplacementSuppressionEvidence | None = None
     source_bar_index: int | None = None
     resize_virtual_pair_on_completion: bool = False
+    retiring_epoch_checkpoint: str | None = None
+    paired_sell_restoration: PairedSellRestoration | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "postings", tuple(self.postings))
@@ -429,15 +448,33 @@ class PostingBatch:
             raise ValueError("posting batch position and postings are required")
         if self.source_bar_index is not None and self.source_bar_index < 0:
             raise ValueError("source bar index must be non-negative")
+        if self.retiring_epoch_checkpoint is not None:
+            checkpoint = self.retiring_epoch_checkpoint
+            fill = self.fill_evidence
+            if not (
+                isinstance(checkpoint, str)
+                and checkpoint.startswith("sha256:")
+                and len(checkpoint) == 71
+                and all(c in "0123456789abcdef" for c in checkpoint[7:])
+                and self.source_bar_index is None
+                and fill is not None
+                and fill.side == "SELL"
+                and fill.order_state is ManagedOrderState.FILLED
+                and fill.origin_epoch_id == fill.grid_plan_epoch_id
+                and fill.paired_obligation_id
+                and self.source_event_id == fill.fill_id
+            ):
+                raise ValueError("epoch retirement requires a terminal paired SELL execution")
         if type(self.resize_virtual_pair_on_completion) is not bool or (
             self.resize_virtual_pair_on_completion
             and (
                 self.fill_evidence is None
                 or self.fill_evidence.side != "BUY"
-                or self.fill_evidence.order_state is not ManagedOrderState.FILLED
+                or self.fill_evidence.order_state
+                not in (ManagedOrderState.PARTIALLY_FILLED, ManagedOrderState.FILLED)
             )
         ):
-            raise ValueError("virtual paired order resize requires a terminal BUY fill")
+            raise ValueError("virtual paired order resize requires a partial or terminal BUY fill")
         if any(
             (
                 item.run_id != self.run_id
@@ -456,6 +493,15 @@ class PostingBatch:
                 self.replacement_order_binding_evidence,
             )
         )
+        if self.paired_sell_restoration is not None and (
+            type(self.paired_sell_restoration) is not PairedSellRestoration
+            or binding_count
+            or self.managed_order_evidence is not None
+            or self.fill_evidence is not None
+            or self.source_bar_index is not None
+            or self.replacement_suppression_evidence is not None
+        ):
+            raise ValueError("paired SELL restoration requires its own reservation batch")
         if self.replacement_suppression_evidence is not None and (
             self.managed_order_evidence is not None
             or self.fill_evidence is not None
@@ -496,6 +542,8 @@ class PostingBatch:
 
     @property
     def batch_id(self) -> str:
+        if self.paired_sell_restoration is not None:
+            return content_identity("posting-batch/v4", self.identity_payload())
         if (
             self.managed_order_evidence is None
             and self.fill_evidence is None
@@ -541,6 +589,10 @@ class PostingBatch:
             payload["replacement_suppression_evidence"] = self.replacement_suppression_evidence
         if self.resize_virtual_pair_on_completion:
             payload["resize_virtual_pair_on_completion"] = True
+        if self.retiring_epoch_checkpoint is not None:
+            payload["retiring_epoch_checkpoint"] = self.retiring_epoch_checkpoint
+        if self.paired_sell_restoration is not None:
+            payload["paired_sell_restoration"] = self.paired_sell_restoration
         normalized = identity_payload(payload)
         if not isinstance(normalized, dict):
             raise TypeError("posting batch identity payload must be a mapping")
@@ -1074,6 +1126,19 @@ def _apply_managed_order_evidence(
     return orders
 
 
+def _virtual_pair_identity(obligation: PairObligation) -> str:
+    return content_identity(
+        "cumulative-paired-order/v2",
+        {
+            "obligation_id": obligation.obligation_id,
+            "remaining_quantity": format(
+                obligation.paired_base_quantity - obligation.cumulative_sold_base_quantity,
+                "f",
+            ),
+        },
+    )
+
+
 def _binding_is_idempotent(
     projection: AllocationProjection,
     evidence: PairedOrderBindingEvidence,
@@ -1089,9 +1154,22 @@ def _binding_is_idempotent(
     return (
         obligation is not None
         and obligation.paired_order_id == evidence.accepted_order_id
+        and evidence.accepted_order_id != _virtual_pair_identity(obligation)
+        and evidence.grid_plan_epoch_id == obligation.origin_epoch_id
         and any(
             item.order_id == evidence.accepted_order_id
             and item.paired_obligation_id == evidence.obligation_id
+            and item.side == "SELL"
+            and (
+                evidence.accepted_rung_id is None
+                or (
+                    evidence.accepted_rung_id == item.rung_id
+                    and evidence.accepted_base_quantity is not None
+                    and evidence.accepted_base_quantity.decimal == item.requested_base_quantity
+                    and evidence.accepted_price is not None
+                    and evidence.accepted_price.decimal == item.paired_price
+                )
+            )
             for item in projection.managed_orders
         )
     )
@@ -1114,16 +1192,7 @@ def _apply_paired_order_binding(
     virtual_order = orders.get(obligation.paired_order_id)
     if virtual_order is None:
         raise ValueError("paired order binding requires an active virtual paired order")
-    expected_virtual_order_id = content_identity(
-        "cumulative-paired-order/v2",
-        {
-            "obligation_id": obligation.obligation_id,
-            "remaining_quantity": format(
-                obligation.paired_base_quantity - obligation.cumulative_sold_base_quantity,
-                "f",
-            ),
-        },
-    )
+    expected_virtual_order_id = _virtual_pair_identity(obligation)
     if virtual_order.order_id != expected_virtual_order_id:
         raise ValueError("paired order binding collides with an already bound obligation")
     if evidence.accepted_order_id == virtual_order.order_id:
@@ -1182,7 +1251,25 @@ def _replacement_binding_is_idempotent(
     return (
         cycle is not None
         and cycle.replacement_order_id == evidence.accepted_order_id
-        and any(item.order_id == evidence.accepted_order_id for item in projection.managed_orders)
+        and evidence.accepted_order_id
+        != content_identity("fixed-principal-replacement/v1", cycle.pair_obligation_id)
+        and evidence.grid_plan_epoch_id == cycle.origin_epoch_id
+        and any(
+            item.order_id == evidence.accepted_order_id
+            and item.side == "BUY"
+            and (
+                evidence.accepted_rung_id is None
+                or (
+                    evidence.accepted_rung_id == item.rung_id
+                    and evidence.accepted_base_quantity is not None
+                    and evidence.accepted_base_quantity.decimal == item.requested_base_quantity
+                    and evidence.accepted_fixed_quote_principal is not None
+                    and evidence.accepted_fixed_quote_principal.decimal
+                    == item.fixed_quote_principal
+                )
+            )
+            for item in projection.managed_orders
+        )
     )
 
 
@@ -1581,6 +1668,23 @@ def _apply_fill_evidence(
             paired_order = orders.get(paired_order_id)
             remaining_quantity = paired_quantity - obligation.cumulative_sold_base_quantity
             resized_id = _cumulative_paired_order_id(obligation_id, remaining_quantity)
+            if (
+                resize_virtual_pair_on_completion
+                and evidence.order_state is ManagedOrderState.PARTIALLY_FILLED
+                and existing is not None
+                and existing.paired_base_quantity > 0
+                and not (
+                    paired_order is not None
+                    and paired_order.state is ManagedOrderState.ACTIVE
+                    and paired_order.side == "SELL"
+                    and paired_order.paired_obligation_id == obligation_id
+                    and paired_order.lot_id == existing.lot_id
+                    and paired_order.requested_base_quantity == existing.paired_base_quantity
+                    and _is_unbound_buy_fill_pair(prior, existing, paired_order)
+                    and (resized_id == paired_order_id or resized_id not in orders)
+                )
+            ):
+                raise ValueError("partial BUY cannot resize a bound or inconsistent paired SELL")
             if (
                 resize_virtual_pair_on_completion
                 and existing is not None
@@ -2061,6 +2165,15 @@ def apply_posting_batch(
         batch.paired_order_binding_evidence,
         orders,
     )
+    restoration = batch.paired_sell_restoration
+    if restoration is not None:
+        expected, successor, obligation = _restored_sell(
+            projection, restoration, batch.source_event_id, batch.event_time
+        )
+        if batch != expected:
+            raise ValueError("paired SELL reservation differs from released obligation")
+        orders[successor.order_id] = successor
+        obligations[obligation.obligation_id] = obligation
     if paired_virtual_order_id is not None and batch.paired_order_binding_evidence is not None:
         reservations = _rebind_virtual_order_reservation(
             reservations,
@@ -2127,6 +2240,31 @@ def apply_posting_batch(
             )
         )
     _complete_ready_cycles(orders, fills, obligations, cycles, residuals)
+    if batch.retiring_epoch_checkpoint is not None:
+        # A retiring epoch cannot create new exposure. Only the virtual order
+        # created by this exact completed cycle is eligible for suppression.
+        fill = batch.fill_evidence
+        if fill is None or not fill.paired_obligation_id:
+            raise ValueError("missing retirement execution")
+        pair = obligations[fill.paired_obligation_id]
+        cycle_id = content_identity("completed-grid-cycle/v1", pair.obligation_id)
+        cycle = cycles.get(cycle_id)
+        virtual_id = content_identity("fixed-principal-replacement/v1", pair.obligation_id)
+        virtual = orders.get(virtual_id)
+        if not (
+            cycle
+            and cycle.replacement_order_id == virtual_id
+            and pair.paired_order_id == fill.order_id
+            and pair.origin_epoch_id == fill.grid_plan_epoch_id
+            and virtual
+            and virtual.state is ManagedOrderState.ACTIVE
+            and virtual.side == "BUY"
+            and not virtual.cumulative_base_quantity
+            and all(o.order_id != virtual_id for o in projection.managed_orders)
+            and all(r.order_id != virtual_id for r in reservations)
+        ):
+            raise ValueError("epoch retirement requires an unbound new replacement")
+        orders[virtual_id] = _replace_order(virtual, state=ManagedOrderState.SUPPRESSED)
     _validate_cycle_projection(
         orders=orders,
         fills=fills,
@@ -2742,12 +2880,21 @@ def cumulative_grid_fill_batch(
     reservation_terminal: bool = True,
     bootstrap_requirement_release_quantity: ExactDecimal | None = None,
 ) -> PostingBatch:
-    if reservation_obligation_id is not None and reservation_terminal and order_state is not ManagedOrderState.FILLED:
+    if (
+        reservation_obligation_id is not None
+        and reservation_terminal
+        and order_state is not ManagedOrderState.FILLED
+    ):
         raise ValueError("terminal reserved settlement requires a filled order state")
-    if reservation_obligation_id is not None and not reservation_terminal and order_state not in {
-        ManagedOrderState.PARTIALLY_FILLED,
-        ManagedOrderState.FILLED,
-    }:
+    if (
+        reservation_obligation_id is not None
+        and not reservation_terminal
+        and order_state
+        not in {
+            ManagedOrderState.PARTIALLY_FILLED,
+            ManagedOrderState.FILLED,
+        }
+    ):
         raise ValueError("partial reserved settlement requires a filled order state")
     cycle_id = (
         content_identity("completed-grid-cycle/v1", paired_obligation_id)
@@ -2807,6 +2954,140 @@ def cumulative_grid_fill_batch(
     )
 
 
+def restore_paired_sell_batch(
+    *,
+    allocation: AllocationProjection,
+    cancelled_order_id: str,
+    order_id: str,
+    reservation_id: str,
+    source_event_id: str,
+    event_time: DomainTime,
+) -> PostingBatch:
+    """Reserve only unsold paired base. This event grants no dispatch authority."""
+    evidence = PairedSellRestoration(
+        allocation.fingerprint, cancelled_order_id, order_id, reservation_id
+    )
+    return _restored_sell(allocation, evidence, source_event_id, event_time)[0]
+
+
+def _restored_sell(
+    allocation: AllocationProjection,
+    evidence: PairedSellRestoration,
+    source_event_id: str,
+    event_time: DomainTime,
+) -> tuple[PostingBatch, ManagedOrderRecord, PairObligation]:
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (evidence.order_id, evidence.reservation_id, source_event_id)
+    ) or not isinstance(event_time, DomainTime):
+        raise ValueError("paired SELL restoration requires command and reservation identity")
+    if (
+        not allocation.last_invariants.passed
+        or evidence.projection_fingerprint != allocation.fingerprint
+    ):
+        raise ValueError("paired SELL restoration requires the exact source projection")
+    (old,) = [o for o in allocation.managed_orders if o.order_id == evidence.cancelled_order_id]
+    (pair,) = [p for p in allocation.pair_obligations if p.paired_order_id == old.order_id]
+    (released,) = [r for r in allocation.reservations if r.order_id == old.order_id]
+    lot = allocation.lot(pair.lot_id)
+    buy = allocation.managed_order(pair.origin_order_id)
+    quantity = pair.paired_base_quantity - pair.cumulative_sold_base_quantity
+    if not (
+        old.side == "SELL"
+        and old.state is ManagedOrderState.CANCELLED
+        and old.paired_obligation_id == pair.obligation_id
+        and old.rung_id == pair.paired_rung_id == buy.paired_rung_id
+        and old.paired_rung_id == pair.origin_rung_id == buy.rung_id
+        and old.paired_price == buy.paired_price > 0
+        and old.fixed_quote_principal == pair.fixed_quote_principal == buy.fixed_quote_principal
+        and lot.lot_id == old.lot_id == buy.lot_id
+        and old.base_asset
+        == buy.base_asset
+        == pair.base_asset
+        == lot.native_asset
+        == released.native_asset
+        and old.quote_asset == buy.quote_asset == pair.quote_asset
+        and lot.origin_epoch_id
+        == old.grid_plan_epoch_id
+        == pair.origin_epoch_id
+        == buy.grid_plan_epoch_id
+        == released.grid_plan_epoch_id
+        and buy.side == "BUY"
+        and buy.state in _TERMINAL_ORDER_STATES
+        and released.state is ReservationState.RECONCILED_TERMINAL
+        and not released.quantity
+        and not lot.retained_quantity
+        and Fraction(lot.inventory_quantity)
+        == Fraction(quantity) + Fraction(pair.residual_base_quantity)
+        and Fraction(old.requested_base_quantity) - Fraction(old.cumulative_base_quantity)
+        == Fraction(quantity)
+        and quantity >= old.venue_minimum_quantity
+        and quantity > 0
+        and old.venue_quantity_step > 0
+        and not Fraction(quantity) % Fraction(old.venue_quantity_step)
+        and not any(
+            r.obligation_id == evidence.reservation_id or r.order_id == evidence.order_id
+            for r in allocation.reservations
+        )
+        and not any(o.order_id == evidence.order_id for o in allocation.managed_orders)
+    ):
+        raise ValueError("paired SELL restoration conflicts with released order or lot")
+    successor = replace(
+        old,
+        order_id=evidence.order_id,
+        state=ManagedOrderState.ACTIVE,
+        requested_base_quantity=quantity,
+        cumulative_base_quantity=Decimal(0),
+        cumulative_net_base_quantity=Decimal(0),
+    )
+    _assert_rung_occupancy({o.order_id: o for o in allocation.managed_orders}, successor)
+    # Reverse the terminal release into a new reservation. The original
+    # reservation and any untradeable residual remain untouched.
+    amount = ExactDecimal.parse(format(quantity, "f"), kind="native_asset_quantity")
+    position = allocation.processing_position + 1
+
+    def entry(account: Account, units: ExactDecimal) -> AssetPosting:
+        reserve = account in (Account.INVENTORY, Account.RESERVED)
+        return _posting(
+            run_id=allocation.run_id,
+            allocation_id=allocation.allocation_id,
+            grid_plan_epoch_id=pair.origin_epoch_id,
+            source_event_id=source_event_id,
+            event_time=event_time,
+            processing_position=position,
+            native_asset=pair.base_asset,
+            account=account,
+            amount=units,
+            cause=PostingCause.RESERVATION if reserve else PostingCause.BOOTSTRAP_REQUIREMENT,
+            order_id=successor.order_id if reserve else None,
+            obligation_id=evidence.reservation_id if reserve else None,
+            reservation_state=ReservationState.ACTIVE if reserve else None,
+            lot_id=pair.lot_id if reserve else None,
+            origin_epoch_id=pair.origin_epoch_id if reserve else None,
+        )
+
+    batch = PostingBatch(
+        schema_version="posting-batch/v1",
+        run_id=allocation.run_id,
+        allocation_id=allocation.allocation_id,
+        source_event_id=source_event_id,
+        event_time=event_time,
+        processing_position=position,
+        postings=(
+            entry(Account.INVENTORY, _negated(amount)),
+            entry(Account.RESERVED, amount),
+            entry(Account.BOOTSTRAP_REQUIREMENT, amount),
+            entry(Account.MEMO_OFFSET, _negated(amount)),
+        ),
+        paired_sell_restoration=evidence,
+    )
+    return (
+        batch,
+        successor,
+        replace(pair, paired_order_id=successor.order_id),
+    )
+
+
 def reservation_release_batch(
     *,
     allocation: AllocationProjection,
@@ -2844,16 +3125,7 @@ def reservation_release_batch(
             order.state is terminal_order_state
             and reservation.state is ReservationState.RECONCILED_TERMINAL
         ):
-            return PostingBatch(
-                schema_version="posting-batch/v1",
-                run_id=allocation.run_id,
-                allocation_id=allocation.allocation_id,
-                grid_plan_epoch_id=order.grid_plan_epoch_id,
-                source_event_id=source_event_id,
-                event_time=event_time,
-                processing_position=allocation.processing_position + 1,
-                postings=(),
-            )
+            raise ValueError("reservation release already reconciled")
         raise ValueError("reservation release requires an effective order and unsettled reserve")
     if reservation.quantity < 0 or reservation.native_asset not in {
         order.base_asset,
@@ -2863,7 +3135,7 @@ def reservation_release_batch(
 
     processing_position = allocation.processing_position + 1
     quantity = ExactDecimal.parse(format(reservation.quantity, "f"), kind="native_asset_quantity")
-    common = {
+    common: _ReleaseCommon = {
         "run_id": allocation.run_id,
         "allocation_id": allocation.allocation_id,
         "grid_plan_epoch_id": order.grid_plan_epoch_id,

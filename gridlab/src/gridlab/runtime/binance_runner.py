@@ -27,6 +27,7 @@ from gridlab.runtime.binance_safety_source import (
     BinanceSafetySourceCollector,
     BinanceServerTimeEvidenceV1,
 )
+from gridlab.runtime.contracts import RuntimeIngressItem
 from gridlab.runtime.isolated import (
     MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE,
     RuntimeOperatingBoundary,
@@ -73,9 +74,11 @@ class _Runtime(Protocol):
 
     def dispatch_next(
         self, adapter: PaperModeAdapter, *, dispatched_at: DomainTime
-    ) -> object | None: ...
+    ) -> RuntimeIngressItem | None: ...
 
-    def admit_transport_observation(self, item: object, *, committed_at: DomainTime) -> object: ...
+    def admit_transport_observation(
+        self, item: RuntimeIngressItem, *, committed_at: DomainTime
+    ) -> object: ...
 
     def admit_binance_safety_source_evidence(
         self,
@@ -248,7 +251,7 @@ class BinancePublicRuntimeRunner:
         operation_freezer = getattr(self._runtime, "freeze_operation", None)
         if callable(boundary_reader) != callable(boundary_cursor_reader):
             raise TypeError("operating-boundary reader and cursor must be supplied together")
-        boundary_cursor = boundary_cursor_reader() if callable(boundary_reader) else None
+        boundary_cursor = boundary_cursor_reader() if callable(boundary_cursor_reader) else None
         initial_projection = self._runtime.projection()
         phase = initial_projection.runtime_phase
         if phase is not RuntimePhase.OPERATING and not (
@@ -554,7 +557,9 @@ class BinancePublicRuntimeRunner:
                 )
             drain_paper_outbox()
 
-        def admit_safety_evidence(evidence: tuple[object, ...]) -> None:
+        def admit_safety_evidence(
+            evidence: tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1],
+        ) -> None:
             nonlocal last_safety_refresh, ingress_items_processed
             assert active_generation is not None
             for item in evidence:
@@ -595,8 +600,9 @@ class BinancePublicRuntimeRunner:
             if collector is None:
                 return
             assert active_generation is not None
+            assert record_iterator is not None
             symbol = _symbol_from_generation(active_generation)
-            outcome: list[tuple[object, ...]] = []
+            outcome: list[tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1]] = []
             failure: list[BaseException] = []
 
             def collect() -> None:
@@ -637,6 +643,7 @@ class BinancePublicRuntimeRunner:
 
         try:
             if initial_generation is not None:
+                assert records is not None
                 self._ingress.bind_generation(BinanceGenerationStarted(initial_generation))
                 active_generation = initial_generation
                 generation_bound = True
@@ -667,6 +674,7 @@ class BinancePublicRuntimeRunner:
                     and self._safety_source_collector is not None
                     and last_safety_refresh is not None
                     and not isinstance(record, BinanceGenerationStarted)
+                    and self._safety_source_refresh_interval is not None
                     and self._clock().value - last_safety_refresh.value
                     >= self._safety_source_refresh_interval
                 ):

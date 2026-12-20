@@ -121,9 +121,19 @@ def epoch() -> Epoch:
                 Obligation(2, "SELL", ex("1", "base_quantity"), ex("98", "quote_quantity")),
             ),
         ),
-        venue_rules=Rules("sha256:" + "a" * 64, ex("0.01", "quantity_increment"),
-                          ex("0.01", "base_quantity"), ex("5", "quote_quantity"), 10, 0,
-                          ex("0.01", "price_increment"), ex("0.01", "price"), None, None, None),
+        venue_rules=Rules(
+            "sha256:" + "a" * 64,
+            ex("0.01", "quantity_increment"),
+            ex("0.01", "base_quantity"),
+            ex("5", "quote_quantity"),
+            10,
+            0,
+            ex("0.01", "price_increment"),
+            ex("0.01", "price"),
+            None,
+            None,
+            None,
+        ),
     )
 
 
@@ -141,8 +151,16 @@ def cause(kind: DecisionKind, event: str, fill: str | None = None) -> DecisionCa
 
 
 def order(
-    order_id: str, *, side: str, state: ManagedOrderState, rung: str,
-    paired_rung: str, price: str, qty: str, lot: str, obligation: str | None = None,
+    order_id: str,
+    *,
+    side: str,
+    state: ManagedOrderState,
+    rung: str,
+    paired_rung: str,
+    price: str,
+    qty: str,
+    lot: str,
+    obligation: str | None = None,
 ) -> ManagedOrderRecord:
     return ManagedOrderRecord(
         order_id=order_id,
@@ -161,7 +179,9 @@ def order(
         lot_id=lot,
         paired_obligation_id=obligation,
         cumulative_base_quantity=Decimal(qty) if state is ManagedOrderState.FILLED else Decimal(0),
-        cumulative_net_base_quantity=Decimal(qty) if state is ManagedOrderState.FILLED else Decimal(0),
+        cumulative_net_base_quantity=Decimal(qty)
+        if state is ManagedOrderState.FILLED
+        else Decimal(0),
     )
 
 
@@ -188,8 +208,10 @@ def test_initial_exact_orders_use_side_prices_and_skip_inactive_activation_rung(
     projection = AllocationProjection.initial("run-1", "allocation-1")
     projection = replace(
         projection,
-        balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),
-                  AccountBalance("BTC", Account.INVENTORY, Decimal("1"))),
+        balances=(
+            AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),
+            AccountBalance("BTC", Account.INVENTORY, Decimal("1")),
+        ),
         lots=(InventoryLot("seed-lot", "BTC", "epoch-1", Decimal("1"), Decimal("1")),),
     )
     result = decide_initial_orders(request(projection, DecisionKind.INITIAL, "initial-event"))
@@ -206,7 +228,12 @@ def test_initial_exact_orders_use_side_prices_and_skip_inactive_activation_rung(
     reloaded = OrderDecision.from_payload(result.to_payload())
     assert reloaded == result
     assert reloaded.decision_id == result.decision_id
-    assert decide_initial_orders(request(projection, DecisionKind.INITIAL, "initial-event")).to_payload() == reloaded.to_payload()
+    assert (
+        decide_initial_orders(
+            request(projection, DecisionKind.INITIAL, "initial-event")
+        ).to_payload()
+        == reloaded.to_payload()
+    )
     with pytest.raises(ValueError, match="unsupported order decision payload schema"):
         OrderDecision.from_payload({**result.to_payload(), "schema_version": "order-decision/v0"})
     with pytest.raises(ValueError, match="identity does not match"):
@@ -264,49 +291,134 @@ def test_v1_order_decision_identity_remains_byte_stable():
         initial_roles=("BUY",),
     )
     decision = decide_initial_orders(req)
-    assert req.fingerprint == "sha256:80f1930830922989a2f4eec636d2f139c2026690681069c49ab8464e42ed690a"
-    assert decision.decision_id == "sha256:f46de7b5c6da2195d1f52d79234a28d6573f1c4b8b2176612236bdb6741dbc1c"
-    assert decision.intents[0].strategy_intent_id == "sha256:34521169c699738e6349408a728d5bffd8a47feff4dda0d94e33c5d06a1d9bcd"
+    assert (
+        req.fingerprint == "sha256:80f1930830922989a2f4eec636d2f139c2026690681069c49ab8464e42ed690a"
+    )
+    assert (
+        decision.decision_id
+        == "sha256:f46de7b5c6da2195d1f52d79234a28d6573f1c4b8b2176612236bdb6741dbc1c"
+    )
+    assert (
+        decision.intents[0].strategy_intent_id
+        == "sha256:34521169c699738e6349408a728d5bffd8a47feff4dda0d94e33c5d06a1d9bcd"
+    )
+
+
+def test_v1_order_decision_retains_extended_allocation_evidence_and_v2_payload():
+    allocation = AllocationProjection.initial("run-1", "allocation-1")
+    base = request(allocation, DecisionKind.INITIAL, "ledger-evidence")
+    at = DomainTime(datetime(2025, 1, 1, tzinfo=timezone.utc))
+    identities = {base.fingerprint}
+    for bar_index in (1, 2):
+        extended = replace(allocation, fill_event_contexts=(("fill", bar_index, 1, at),))
+        req = replace(base, allocation=extended)
+        expected = content_identity(
+            req.schema_version,
+            {
+                "schema_version": req.schema_version,
+                "run_id": req.run_id,
+                "allocation_id": req.allocation_id,
+                "epoch": req.epoch,
+                "allocation": extended,
+                "cause": req.cause,
+                "fee_policy_id": req.fee_policy_id,
+                "initial_roles": req.initial_roles,
+            },
+        )
+        assert req.fingerprint == expected
+        identities.add(req.fingerprint)
+    assert len(identities) == 3
+    v2 = replace(
+        base, schema_version="order-decision-input/v2", safety_evaluation=normal_safety_evaluation()
+    )
+    assert v2.fingerprint == content_identity(v2.schema_version, v2)
 
 
 def test_buy_fill_then_sell_fill_emit_bound_paired_and_fixed_principal_replacement():
     base = AllocationProjection.initial("run-1", "allocation-1")
-    origin = order("buy-accepted", side="BUY", state=ManagedOrderState.FILLED,
-                   rung="rung:0", paired_rung="rung:1", price="101", qty="1", lot="lot-1")
-    pair_id = content_identity("cumulative-pair-obligation/v1", {
-        "run_id": "run-1", "allocation_id": "allocation-1", "origin_epoch_id": "epoch-1",
-        "origin_rung_id": "rung:0", "origin_order_id": "buy-accepted",
-    })
+    origin = order(
+        "buy-accepted",
+        side="BUY",
+        state=ManagedOrderState.FILLED,
+        rung="rung:0",
+        paired_rung="rung:1",
+        price="101",
+        qty="1",
+        lot="lot-1",
+    )
+    pair_id = content_identity(
+        "cumulative-pair-obligation/v1",
+        {
+            "run_id": "run-1",
+            "allocation_id": "allocation-1",
+            "origin_epoch_id": "epoch-1",
+            "origin_rung_id": "rung:0",
+            "origin_order_id": "buy-accepted",
+        },
+    )
     paired_order_id = content_identity(
         "cumulative-paired-order/v2",
         {"obligation_id": pair_id, "remaining_quantity": "0.99"},
     )
     obligation = PairObligation(
-        obligation_id=pair_id, origin_order_id="buy-accepted", origin_epoch_id="epoch-1",
-        origin_rung_id="rung:0", paired_rung_id="rung:1", paired_order_id=paired_order_id,
-        lot_id="lot-1", base_asset="BTC", quote_asset="USDT", fixed_quote_principal=Decimal("98"),
-        cumulative_net_base_quantity=Decimal("0.99"), paired_base_quantity=Decimal("0.99"),
-        residual_base_quantity=Decimal("0"), cumulative_sold_base_quantity=Decimal("0"),
-        acquisition_quote_quantity=Decimal("98"), proceeds_quote_quantity=Decimal("0"),
+        obligation_id=pair_id,
+        origin_order_id="buy-accepted",
+        origin_epoch_id="epoch-1",
+        origin_rung_id="rung:0",
+        paired_rung_id="rung:1",
+        paired_order_id=paired_order_id,
+        lot_id="lot-1",
+        base_asset="BTC",
+        quote_asset="USDT",
+        fixed_quote_principal=Decimal("98"),
+        cumulative_net_base_quantity=Decimal("0.99"),
+        paired_base_quantity=Decimal("0.99"),
+        residual_base_quantity=Decimal("0"),
+        cumulative_sold_base_quantity=Decimal("0"),
+        acquisition_quote_quantity=Decimal("98"),
+        proceeds_quote_quantity=Decimal("0"),
         attributable_fees=(("BTC", Decimal("0.01")),),
     )
-    paired = order(paired_order_id, side="SELL", state=ManagedOrderState.ACTIVE,
-                   rung="rung:1", paired_rung="rung:0", price="101", qty="0.99",
-                   lot="lot-1", obligation=pair_id)
-    buy_fill = FillRecord(
-        "buy-fill", "buy-accepted", "epoch-1", "BUY", "BTC", "USDT", Decimal("1"),
-        Decimal("98"), "BTC", Decimal("0.01"), Decimal("0.99"), "lot-1", "epoch-1",
-        ManagedOrderState.FILLED, None,
+    paired = order(
+        paired_order_id,
+        side="SELL",
+        state=ManagedOrderState.ACTIVE,
+        rung="rung:1",
+        paired_rung="rung:0",
+        price="101",
+        qty="0.99",
+        lot="lot-1",
+        obligation=pair_id,
     )
-    after_buy = replace(base, managed_orders=(origin, paired), fills=(buy_fill,),
-                         pair_obligations=(obligation,))
+    buy_fill = FillRecord(
+        "buy-fill",
+        "buy-accepted",
+        "epoch-1",
+        "BUY",
+        "BTC",
+        "USDT",
+        Decimal("1"),
+        Decimal("98"),
+        "BTC",
+        Decimal("0.01"),
+        Decimal("0.99"),
+        "lot-1",
+        "epoch-1",
+        ManagedOrderState.FILLED,
+        None,
+    )
+    after_buy = replace(
+        base, managed_orders=(origin, paired), fills=(buy_fill,), pair_obligations=(obligation,)
+    )
     paired_decision = decide_fill_reaction(
         request(after_buy, DecisionKind.FILL, "buy-event", "buy-fill")
     )
     assert paired_decision.refusal_reason is None
     sell_intent = paired_decision.intents[0]
     assert (sell_intent.role, sell_intent.side, sell_intent.base_quantity.decimal) == (
-        "paired_sell", "SELL", Decimal("0.99")
+        "paired_sell",
+        "SELL",
+        Decimal("0.99"),
     )
     assert sell_intent.origin_order_id == "buy-accepted"
     assert sell_intent.lot_id == "lot-1"
@@ -334,33 +446,70 @@ def test_buy_fill_then_sell_fill_emit_bound_paired_and_fixed_principal_replaceme
     assert reducing_only_sell.intents == ()
     assert reducing_only_sell.refusal_reason == "fill_decision_transition_evidence_required"
 
-    sold_obligation = replace(obligation, cumulative_sold_base_quantity=Decimal("0.99"),
-                              proceeds_quote_quantity=Decimal("104"))
+    sold_obligation = replace(
+        obligation,
+        cumulative_sold_base_quantity=Decimal("0.99"),
+        proceeds_quote_quantity=Decimal("104"),
+    )
     cycle_id = content_identity("completed-grid-cycle/v1", pair_id)
     replacement_id = content_identity("fixed-principal-replacement/v1", pair_id)
     cycle = CompletedCycle(
-        cycle_id, pair_id, "epoch-1", "lot-1", Decimal("98"), Decimal("104"),
-        (("BTC", Decimal("0.01")), ("USDT", Decimal("0.04"))), Decimal("5.96"),
-        replacement_id, Decimal("98"),
+        cycle_id,
+        pair_id,
+        "epoch-1",
+        "lot-1",
+        Decimal("98"),
+        Decimal("104"),
+        (("BTC", Decimal("0.01")), ("USDT", Decimal("0.04"))),
+        Decimal("5.96"),
+        replacement_id,
+        Decimal("98"),
     )
-    replacement = order(replacement_id, side="BUY", state=ManagedOrderState.ACTIVE,
-                         rung="rung:0", paired_rung="rung:1", price="101", qty="1", lot="replacement-lot")
+    replacement = order(
+        replacement_id,
+        side="BUY",
+        state=ManagedOrderState.ACTIVE,
+        rung="rung:0",
+        paired_rung="rung:1",
+        price="101",
+        qty="1",
+        lot="replacement-lot",
+    )
     sell_fill = FillRecord(
-        "sell-fill", paired_order_id, "epoch-1", "SELL", "BTC", "USDT", Decimal("0.99"),
-        Decimal("104"), "USDT", Decimal("0.04"), Decimal("0.99"), "lot-1", "epoch-1",
-        ManagedOrderState.FILLED, pair_id,
+        "sell-fill",
+        paired_order_id,
+        "epoch-1",
+        "SELL",
+        "BTC",
+        "USDT",
+        Decimal("0.99"),
+        Decimal("104"),
+        "USDT",
+        Decimal("0.04"),
+        Decimal("0.99"),
+        "lot-1",
+        "epoch-1",
+        ManagedOrderState.FILLED,
+        pair_id,
     )
-    after_sell = replace(base, managed_orders=(origin, paired, replacement),
-                         fills=(buy_fill, sell_fill), pair_obligations=(sold_obligation,),
-                         completed_cycles=(cycle,))
+    after_sell = replace(
+        base,
+        managed_orders=(origin, paired, replacement),
+        fills=(buy_fill, sell_fill),
+        pair_obligations=(sold_obligation,),
+        completed_cycles=(cycle,),
+    )
     replacement_decision = decide_fill_reaction(
         request(after_sell, DecisionKind.FILL, "sell-event", "sell-fill")
     )
     assert replacement_decision.refusal_reason is None
     intent = replacement_decision.intents[0]
-    assert (intent.role, intent.side, intent.price.decimal, intent.fixed_quote_principal.decimal) == (
-        "replacement_buy", "BUY", Decimal("98"), Decimal("98")
-    )
+    assert (
+        intent.role,
+        intent.side,
+        intent.price.decimal,
+        intent.fixed_quote_principal.decimal,
+    ) == ("replacement_buy", "BUY", Decimal("98"), Decimal("98"))
     assert intent.cycle_id == cycle_id
     assert intent.lot_id == "replacement-lot"
     assert intent.fee_asset == "USDT"
@@ -369,52 +518,81 @@ def test_buy_fill_then_sell_fill_emit_bound_paired_and_fixed_principal_replaceme
     eth_epoch = replace(
         eth_epoch,
         configuration=Configuration("ETH", "USDT", ex("15", "quote_quantity")),
-        plan=replace(eth_epoch.plan, rungs=(
-            replace(eth_epoch.plan.rungs[0], buy_price=ex("1500", "price")),
-            *eth_epoch.plan.rungs[1:],
-        )),
+        plan=replace(
+            eth_epoch.plan,
+            rungs=(
+                replace(eth_epoch.plan.rungs[0], buy_price=ex("1500", "price")),
+                *eth_epoch.plan.rungs[1:],
+            ),
+        ),
         venue_rules=replace(
-            eth_epoch.venue_rules, step_size=ex("0.001", "quantity_increment"),
-            minimum_quantity=ex("0.001", "base_quantity"), minimum_notional=ex("10", "quote_quantity"),
+            eth_epoch.venue_rules,
+            step_size=ex("0.001", "quantity_increment"),
+            minimum_quantity=ex("0.001", "base_quantity"),
+            minimum_notional=ex("10", "quote_quantity"),
         ),
     )
     eth_terms = dict(
-        base_asset="ETH", fixed_quote_principal=Decimal("15"),
-        paired_price=Decimal("1530"), requested_base_quantity=Decimal("0.010"),
+        base_asset="ETH",
+        fixed_quote_principal=Decimal("15"),
+        paired_price=Decimal("1530"),
+        requested_base_quantity=Decimal("0.010"),
     )
     first_execution = replace(
-        sell_fill, fill_id="eth-first", base_asset="ETH", base_quantity=Decimal("0.009"),
-        net_base_quantity=Decimal("0.009"), quote_quantity=Decimal("13.770"),
-        fee_quantity=Decimal("0"), order_state=ManagedOrderState.PARTIALLY_FILLED,
+        sell_fill,
+        fill_id="eth-first",
+        base_asset="ETH",
+        base_quantity=Decimal("0.009"),
+        net_base_quantity=Decimal("0.009"),
+        quote_quantity=Decimal("13.770"),
+        fee_quantity=Decimal("0"),
+        order_state=ManagedOrderState.PARTIALLY_FILLED,
     )
     terminal_execution = replace(
-        first_execution, fill_id="eth-terminal", base_quantity=Decimal("0.001"),
-        net_base_quantity=Decimal("0.001"), quote_quantity=Decimal("1.530"),
+        first_execution,
+        fill_id="eth-terminal",
+        base_quantity=Decimal("0.001"),
+        net_base_quantity=Decimal("0.001"),
+        quote_quantity=Decimal("1.530"),
         order_state=ManagedOrderState.FILLED,
     )
     eth_projection = replace(
         after_sell,
         managed_orders=(
-            replace(origin, **eth_terms), replace(paired, state=ManagedOrderState.FILLED, **eth_terms),
+            replace(origin, **eth_terms),
+            replace(paired, state=ManagedOrderState.FILLED, **eth_terms),
             replace(replacement, **eth_terms),
         ),
-        pair_obligations=(replace(
-            sold_obligation, base_asset="ETH", fixed_quote_principal=Decimal("15"),
-            paired_base_quantity=Decimal("0.010"), cumulative_sold_base_quantity=Decimal("0.010"),
-            cumulative_net_base_quantity=Decimal("0.010"), acquisition_quote_quantity=Decimal("15"),
-            proceeds_quote_quantity=Decimal("15.30"),
-        ),),
-        completed_cycles=(replace(
-            cycle, fixed_quote_principal=Decimal("15"), acquisition_quote_quantity=Decimal("15"),
-            proceeds_quote_quantity=Decimal("15.30"), realized_quote_result=Decimal("0.30"),
-            attributable_fees=(),
-        ),),
+        pair_obligations=(
+            replace(
+                sold_obligation,
+                base_asset="ETH",
+                fixed_quote_principal=Decimal("15"),
+                paired_base_quantity=Decimal("0.010"),
+                cumulative_sold_base_quantity=Decimal("0.010"),
+                cumulative_net_base_quantity=Decimal("0.010"),
+                acquisition_quote_quantity=Decimal("15"),
+                proceeds_quote_quantity=Decimal("15.30"),
+            ),
+        ),
+        completed_cycles=(
+            replace(
+                cycle,
+                fixed_quote_principal=Decimal("15"),
+                acquisition_quote_quantity=Decimal("15"),
+                proceeds_quote_quantity=Decimal("15.30"),
+                realized_quote_result=Decimal("0.30"),
+                attributable_fees=(),
+            ),
+        ),
         fills=(first_execution, terminal_execution),
     )
-    eth_replacement = decide_fill_reaction(replace(
-        request(eth_projection, DecisionKind.FILL, "eth-terminal-event", "eth-terminal"),
-        epoch=eth_epoch,
-    ))
+    eth_replacement = decide_fill_reaction(
+        replace(
+            request(eth_projection, DecisionKind.FILL, "eth-terminal-event", "eth-terminal"),
+            epoch=eth_epoch,
+        )
+    )
     assert eth_replacement.refusal_reason is None
     assert eth_replacement.intents[0].base_quantity.decimal == Decimal("0.010")
     denied_replacement = decide_fill_reaction(
@@ -434,27 +612,56 @@ def test_buy_fill_then_sell_fill_emit_bound_paired_and_fixed_principal_replaceme
 
 def test_partial_fill_and_bootstrap_fail_closed():
     projection = AllocationProjection.initial("run-1", "allocation-1")
-    projection = replace(projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),))
+    projection = replace(
+        projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),)
+    )
     bad_epoch = replace(epoch(), plan=replace(epoch().plan, bootstrap_obligation="bootstrap"))
     initial = request(projection, DecisionKind.INITIAL, "event")
-    assert decide_initial_orders(replace(initial, epoch=bad_epoch)).refusal_reason == "bootstrap_rung_provenance_unavailable"
+    assert (
+        decide_initial_orders(replace(initial, epoch=bad_epoch)).refusal_reason
+        == "bootstrap_rung_provenance_unavailable"
+    )
 
     partial = FillRecord(
-        "partial", "order", "epoch-1", "BUY", "BTC", "USDT", Decimal("0.5"),
-        Decimal("49"), "USDT", Decimal("0"), Decimal("0.5"), "lot", "epoch-1",
-        ManagedOrderState.PARTIALLY_FILLED, None,
+        "partial",
+        "order",
+        "epoch-1",
+        "BUY",
+        "BTC",
+        "USDT",
+        Decimal("0.5"),
+        Decimal("49"),
+        "USDT",
+        Decimal("0"),
+        Decimal("0.5"),
+        "lot",
+        "epoch-1",
+        ManagedOrderState.PARTIALLY_FILLED,
+        None,
     )
-    order_record = order("order", side="BUY", state=ManagedOrderState.PARTIALLY_FILLED,
-                         rung="rung:0", paired_rung="rung:1", price="101", qty="1", lot="lot")
+    order_record = order(
+        "order",
+        side="BUY",
+        state=ManagedOrderState.PARTIALLY_FILLED,
+        rung="rung:0",
+        paired_rung="rung:1",
+        price="101",
+        qty="1",
+        lot="lot",
+    )
     projection = replace(projection, fills=(partial,), managed_orders=(order_record,))
-    result = decide_fill_reaction(request(projection, DecisionKind.FILL, "partial-event", "partial"))
+    result = decide_fill_reaction(
+        request(projection, DecisionKind.FILL, "partial-event", "partial")
+    )
     assert result.intents == ()
     assert result.refusal_reason == "partial_grid_fills_are_not_supported"
 
 
 def test_long_only_initial_policy_is_explicit_and_intent_identity_ignores_generation():
     projection = AllocationProjection.initial("run-1", "allocation-1")
-    projection = replace(projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),))
+    projection = replace(
+        projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),)
+    )
     req = request(projection, DecisionKind.INITIAL, "stable-event")
     req = replace(req, initial_roles=("BUY",))
     first = decide_initial_orders(req)
@@ -471,9 +678,13 @@ def test_long_only_initial_policy_is_explicit_and_intent_identity_ignores_genera
 
 def test_off_tick_initial_price_is_refused_by_exact_exchange_quantizer():
     projection = AllocationProjection.initial("run-1", "allocation-1")
-    projection = replace(projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),))
+    projection = replace(
+        projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),)
+    )
     req = request(projection, DecisionKind.INITIAL, "off-tick-event")
-    rungs = (replace(req.epoch.plan.rungs[0], buy_price=ex("98.005", "price")),) + req.epoch.plan.rungs[1:]
+    rungs = (
+        replace(req.epoch.plan.rungs[0], buy_price=ex("98.005", "price")),
+    ) + req.epoch.plan.rungs[1:]
     off_tick_epoch = replace(req.epoch, plan=replace(req.epoch.plan, rungs=rungs))
     refused = decide_initial_orders(replace(req, epoch=off_tick_epoch, initial_roles=("BUY",)))
     assert refused.intents == ()
@@ -482,10 +693,20 @@ def test_off_tick_initial_price_is_refused_by_exact_exchange_quantizer():
 
 def test_unreconciled_prior_epoch_orders_block_initial_decisions():
     projection = AllocationProjection.initial("run-1", "allocation-1")
-    projection = replace(projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),))
+    projection = replace(
+        projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),)
+    )
     prior = replace(
-        order("old-order", side="BUY", state=ManagedOrderState.ACTIVE,
-              rung="rung:0", paired_rung="rung:1", price="101", qty="1", lot="old-lot"),
+        order(
+            "old-order",
+            side="BUY",
+            state=ManagedOrderState.ACTIVE,
+            rung="rung:0",
+            paired_rung="rung:1",
+            price="101",
+            qty="1",
+            lot="old-lot",
+        ),
         grid_plan_epoch_id="previous-epoch",
     )
     projection = replace(projection, managed_orders=(prior,))
@@ -496,7 +717,9 @@ def test_unreconciled_prior_epoch_orders_block_initial_decisions():
 
 def test_new_v2_epoch_is_explicitly_bound_and_prior_terminal_orders_need_transition_evidence():
     projection = AllocationProjection.initial("run-1", "allocation-1")
-    projection = replace(projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),))
+    projection = replace(
+        projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),)
+    )
     req = replace(request(projection, DecisionKind.INITIAL, "new-epoch"), initial_roles=("BUY",))
     first = decide_initial_orders(req)
     new_epoch = replace(req.epoch, epoch_id="epoch-2")
@@ -508,16 +731,27 @@ def test_new_v2_epoch_is_explicitly_bound_and_prior_terminal_orders_need_transit
     assert first.intents[0].strategy_intent_id != second.intents[0].strategy_intent_id
 
     old_terminal = replace(
-        order("old-terminal", side="BUY", state=ManagedOrderState.FILLED,
-              rung="rung:0", paired_rung="rung:1", price="101", qty="1", lot="old-lot"),
+        order(
+            "old-terminal",
+            side="BUY",
+            state=ManagedOrderState.FILLED,
+            rung="rung:0",
+            paired_rung="rung:1",
+            price="101",
+            qty="1",
+            lot="old-lot",
+        ),
         grid_plan_epoch_id="epoch-1",
     )
     transitioned_projection = replace(projection, managed_orders=(old_terminal,))
     replacement_epoch = replace(new_epoch, predecessor_epoch_id="epoch-1")
     result = decide_initial_orders(
-        replace(request(transitioned_projection, DecisionKind.INITIAL, "new-epoch"),
-                schema_version="order-decision-input/v2",
-                epoch=replacement_epoch, initial_roles=("BUY",))
+        replace(
+            request(transitioned_projection, DecisionKind.INITIAL, "new-epoch"),
+            schema_version="order-decision-input/v2",
+            epoch=replacement_epoch,
+            initial_roles=("BUY",),
+        )
     )
     assert result.intents == ()
     assert result.refusal_reason == "prior_epoch_transition_evidence_required"
@@ -541,14 +775,14 @@ def test_real_epoch_transition_evidence_gates_new_epoch_placement():
     )
 
     activation_facts = transition_facts(
-            bootstrap_evidence=BootstrapEvidence(
-                schema_version="bootstrap-evidence/v1",
-                complete=True,
-                net_base_confirmed=ex("0.40040040", "base_quantity"),
-                evidence_id="sha256:" + "b" * 64,
-            ),
-            activation_committed=True,
-            restart_boundaries=(TransitionCrashBoundary.ACTIVATING, TransitionCrashBoundary.ACTIVE),
+        bootstrap_evidence=BootstrapEvidence(
+            schema_version="bootstrap-evidence/v1",
+            complete=True,
+            net_base_confirmed=ex("0.40040040", "base_quantity"),
+            evidence_id="sha256:" + "b" * 64,
+        ),
+        activation_committed=True,
+        restart_boundaries=(TransitionCrashBoundary.ACTIVATING, TransitionCrashBoundary.ACTIVE),
     )
     evidence = evaluate_epoch_transition(activation_facts)
     assert evidence.current_phase.value == "ACTIVE"
@@ -575,11 +809,13 @@ def test_real_epoch_transition_evidence_gates_new_epoch_placement():
     projection = AllocationProjection.initial("run-1", "allocation-1")
     projection = replace(
         projection,
-        balances=(AccountBalance(
-            evidence.proposed_epoch.configuration.quote_asset,
-            Account.AVAILABLE,
-            Decimal("100000"),
-        ),),
+        balances=(
+            AccountBalance(
+                evidence.proposed_epoch.configuration.quote_asset,
+                Account.AVAILABLE,
+                Decimal("100000"),
+            ),
+        ),
         managed_orders=prior_orders,
     )
     req = OrderDecisionInput(
@@ -610,8 +846,9 @@ def test_real_epoch_transition_evidence_gates_new_epoch_placement():
             activation_committed=False,
         )
     )
-    refused = decide_initial_orders(replace(req, epoch=pre_activation.proposed_epoch,
-                                            transition_evaluation=pre_activation))
+    refused = decide_initial_orders(
+        replace(req, epoch=pre_activation.proposed_epoch, transition_evaluation=pre_activation)
+    )
     assert refused.intents == ()
     assert refused.refusal_reason == "replacement_epoch_not_activated_for_placement"
 
@@ -655,7 +892,9 @@ def test_real_epoch_transition_evidence_gates_new_epoch_placement():
 
 def test_adaptation_decision_blocks_exposure_increasing_initial_buys():
     projection = AllocationProjection.initial("run-1", "allocation-1")
-    projection = replace(projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),))
+    projection = replace(
+        projection, balances=(AccountBalance("USDT", Account.AVAILABLE, Decimal("500")),)
+    )
     req = request(projection, DecisionKind.INITIAL, "reduce-only")
     req = replace(
         req,
@@ -755,6 +994,7 @@ def test_real_transition_permissions_gate_pair_sell_and_replacement_buy():
 
     when = DomainTime(datetime(2025, 1, 1, tzinfo=timezone.utc))
     projection = AllocationProjection.initial("run-1", "allocation-1")
+
     def native(value):
         return ex(format(getattr(value, "decimal", value), "f"), "native_asset_quantity")
 
@@ -762,61 +1002,101 @@ def test_real_transition_permissions_gate_pair_sell_and_replacement_buy():
         nonlocal projection
         projection = apply_posting_batch(projection, batch)
 
-    apply(allocation_funding_batch(
-        run_id="run-1", allocation_id="allocation-1", grid_plan_epoch_id=canonical_epoch.epoch_id,
-        source_event_id="funding", event_time=when, processing_position=1,
-        assets={canonical_epoch.configuration.quote_asset: ex("250", "native_asset_quantity")},
-    ))
+    apply(
+        allocation_funding_batch(
+            run_id="run-1",
+            allocation_id="allocation-1",
+            grid_plan_epoch_id=canonical_epoch.epoch_id,
+            source_event_id="funding",
+            event_time=when,
+            processing_position=1,
+            assets={canonical_epoch.configuration.quote_asset: ex("250", "native_asset_quantity")},
+        )
+    )
     rules = canonical_epoch.venue_rules
     obligation = next(item for item in canonical_epoch.plan.obligations if item.role == "BUY")
     paired_rung = canonical_epoch.plan.rungs[obligation.rung_index + 1]
     old_id = old_transition_order.order_id
-    apply(managed_order_state_batch(
-        run_id="run-1", allocation_id="allocation-1", grid_plan_epoch_id=canonical_epoch.epoch_id,
-        source_event_id="old-order", event_time=when, processing_position=2,
-        order_id=old_id, rung_id="rung:4", side="BUY", state=ManagedOrderState.ACTIVE,
-        base_asset=canonical_epoch.configuration.base_asset,
-        quote_asset=canonical_epoch.configuration.quote_asset,
-        requested_base_quantity=ex("0.1", "native_asset_quantity"),
-        fixed_quote_principal=native(canonical_epoch.configuration.fixed_quote_principal),
-        paired_rung_id="rung:3", paired_price=native(canonical_epoch.plan.rungs[3].sell_price),
-        venue_quantity_step=native(rules.step_size),
-        venue_minimum_quantity=native(rules.minimum_quantity),
-        lot_id="lot:old",
-    ))
+    apply(
+        managed_order_state_batch(
+            run_id="run-1",
+            allocation_id="allocation-1",
+            grid_plan_epoch_id=canonical_epoch.epoch_id,
+            source_event_id="old-order",
+            event_time=when,
+            processing_position=2,
+            order_id=old_id,
+            rung_id="rung:4",
+            side="BUY",
+            state=ManagedOrderState.ACTIVE,
+            base_asset=canonical_epoch.configuration.base_asset,
+            quote_asset=canonical_epoch.configuration.quote_asset,
+            requested_base_quantity=ex("0.1", "native_asset_quantity"),
+            fixed_quote_principal=native(canonical_epoch.configuration.fixed_quote_principal),
+            paired_rung_id="rung:3",
+            paired_price=native(canonical_epoch.plan.rungs[3].sell_price),
+            venue_quantity_step=native(rules.step_size),
+            venue_minimum_quantity=native(rules.minimum_quantity),
+            lot_id="lot:old",
+        )
+    )
     lot_id = "lot:buy"
     origin_order_id = "buy:origin"
-    apply(managed_order_state_batch(
-        run_id="run-1", allocation_id="allocation-1", grid_plan_epoch_id=canonical_epoch.epoch_id,
-        source_event_id="buy-order", event_time=when, processing_position=3,
-        order_id=origin_order_id, rung_id=f"rung:{obligation.rung_index}", side="BUY",
-        state=ManagedOrderState.ACTIVE,
-        base_asset=canonical_epoch.configuration.base_asset,
-        quote_asset=canonical_epoch.configuration.quote_asset,
-        requested_base_quantity=native(obligation.base_quantity),
-        fixed_quote_principal=native(obligation.fixed_quote_principal),
-        paired_rung_id=f"rung:{paired_rung.index}", paired_price=native(paired_rung.sell_price),
-        venue_quantity_step=native(rules.step_size),
-        venue_minimum_quantity=native(rules.minimum_quantity),
-        lot_id=lot_id,
-    ))
+    apply(
+        managed_order_state_batch(
+            run_id="run-1",
+            allocation_id="allocation-1",
+            grid_plan_epoch_id=canonical_epoch.epoch_id,
+            source_event_id="buy-order",
+            event_time=when,
+            processing_position=3,
+            order_id=origin_order_id,
+            rung_id=f"rung:{obligation.rung_index}",
+            side="BUY",
+            state=ManagedOrderState.ACTIVE,
+            base_asset=canonical_epoch.configuration.base_asset,
+            quote_asset=canonical_epoch.configuration.quote_asset,
+            requested_base_quantity=native(obligation.base_quantity),
+            fixed_quote_principal=native(obligation.fixed_quote_principal),
+            paired_rung_id=f"rung:{paired_rung.index}",
+            paired_price=native(paired_rung.sell_price),
+            venue_quantity_step=native(rules.step_size),
+            venue_minimum_quantity=native(rules.minimum_quantity),
+            lot_id=lot_id,
+        )
+    )
     fill_qty = obligation.base_quantity
-    apply(cumulative_grid_fill_batch(
-        run_id="run-1", allocation_id="allocation-1", grid_plan_epoch_id=canonical_epoch.epoch_id,
-        source_event_id="buy-fill-event", event_time=when, processing_position=4,
-        side="BUY", base_asset=canonical_epoch.configuration.base_asset,
-        quote_asset=canonical_epoch.configuration.quote_asset,
-        base_quantity=native(fill_qty), quote_quantity=native(obligation.fixed_quote_principal),
-        fee_asset=canonical_epoch.configuration.quote_asset,
-        fee_quantity=ex("0", "native_asset_quantity"), order_id=origin_order_id,
-        fill_id="buy-fill", lot_id=lot_id, origin_epoch_id=canonical_epoch.epoch_id,
-        order_state=ManagedOrderState.FILLED,
-    ))
+    apply(
+        cumulative_grid_fill_batch(
+            run_id="run-1",
+            allocation_id="allocation-1",
+            grid_plan_epoch_id=canonical_epoch.epoch_id,
+            source_event_id="buy-fill-event",
+            event_time=when,
+            processing_position=4,
+            side="BUY",
+            base_asset=canonical_epoch.configuration.base_asset,
+            quote_asset=canonical_epoch.configuration.quote_asset,
+            base_quantity=native(fill_qty),
+            quote_quantity=native(obligation.fixed_quote_principal),
+            fee_asset=canonical_epoch.configuration.quote_asset,
+            fee_quantity=ex("0", "native_asset_quantity"),
+            order_id=origin_order_id,
+            fill_id="buy-fill",
+            lot_id=lot_id,
+            origin_epoch_id=canonical_epoch.epoch_id,
+            order_state=ManagedOrderState.FILLED,
+        )
+    )
     decision_input = OrderDecisionInput(
-        schema_version="order-decision-input/v2", run_id="run-1", allocation_id="allocation-1",
-        epoch=canonical_epoch, allocation=projection,
+        schema_version="order-decision-input/v2",
+        run_id="run-1",
+        allocation_id="allocation-1",
+        epoch=canonical_epoch,
+        allocation=projection,
         cause=cause(DecisionKind.FILL, "buy-fill-event", "buy-fill"),
-        fee_policy_id="fee-policy/v1", initial_roles=("BUY",),
+        fee_policy_id="fee-policy/v1",
+        initial_roles=("BUY",),
         transition_evaluation=transition,
         safety_evaluation=transition_input.safety,
     )
@@ -853,15 +1133,33 @@ def test_real_transition_permissions_gate_pair_sell_and_replacement_buy():
     assert mismatch.refusal_reason == "transition_evaluation_epoch_mismatch"
 
     sell_fill = FillRecord(
-        "sell-fill", "sell-order", canonical_epoch.epoch_id, "SELL",
-        canonical_epoch.configuration.base_asset, canonical_epoch.configuration.quote_asset,
-        Decimal("0.1"), Decimal("10"), canonical_epoch.configuration.quote_asset,
-        Decimal("0"), Decimal("0.1"), "sell-lot", canonical_epoch.epoch_id,
-        ManagedOrderState.FILLED, "pair:id",
+        "sell-fill",
+        "sell-order",
+        canonical_epoch.epoch_id,
+        "SELL",
+        canonical_epoch.configuration.base_asset,
+        canonical_epoch.configuration.quote_asset,
+        Decimal("0.1"),
+        Decimal("10"),
+        canonical_epoch.configuration.quote_asset,
+        Decimal("0"),
+        Decimal("0.1"),
+        "sell-lot",
+        canonical_epoch.epoch_id,
+        ManagedOrderState.FILLED,
+        "pair:id",
     )
     sell_order = replace(
-        order("sell-order", side="SELL", state=ManagedOrderState.FILLED,
-              rung="rung:1", paired_rung="rung:0", price="101", qty="0.1", lot="sell-lot"),
+        order(
+            "sell-order",
+            side="SELL",
+            state=ManagedOrderState.FILLED,
+            rung="rung:1",
+            paired_rung="rung:0",
+            price="101",
+            qty="0.1",
+            lot="sell-lot",
+        ),
         grid_plan_epoch_id=canonical_epoch.epoch_id,
         base_asset=canonical_epoch.configuration.base_asset,
         quote_asset=canonical_epoch.configuration.quote_asset,
@@ -888,15 +1186,21 @@ def test_real_transition_permissions_gate_pair_sell_and_replacement_buy():
         )
     )
     assert downtrend_replacement.intents == ()
-    assert downtrend_replacement.refusal_reason == "adaptation_policy_blocks_exposure_increasing_buy"
+    assert (
+        downtrend_replacement.refusal_reason == "adaptation_policy_blocks_exposure_increasing_buy"
+    )
 
 
 def test_decision_cause_does_not_infer_missing_source_identity():
     with pytest.raises(ValueError, match="requires source and event identities"):
         DecisionCause(
-            schema_version="decision-cause/v1", kind=DecisionKind.INITIAL,
-            event_id="event", source_system="", source_stream="stream",
-            source_sequence=1, generation_id="generation",
+            schema_version="decision-cause/v1",
+            kind=DecisionKind.INITIAL,
+            event_id="event",
+            source_system="",
+            source_stream="stream",
+            source_sequence=1,
+            generation_id="generation",
         )
 
 
@@ -908,28 +1212,62 @@ def test_real_allocation_reducer_supplies_v2_pair_and_replacement_order_facts():
         nonlocal projection
         projection = apply_posting_batch(projection, batch)
 
-    apply(allocation_funding_batch(
-        run_id="run-1", allocation_id="allocation-1", grid_plan_epoch_id="epoch-1",
-        source_event_id="funding", event_time=when, processing_position=1,
-        assets={"USDT": ex("500", "native_asset_quantity")},
-    ))
-    apply(managed_order_state_batch(
-        run_id="run-1", allocation_id="allocation-1", grid_plan_epoch_id="epoch-1",
-        source_event_id="buy-accepted-event", event_time=when, processing_position=2,
-        order_id="buy-accepted", rung_id="rung:0", side="BUY", state=ManagedOrderState.ACTIVE,
-        base_asset="BTC", quote_asset="USDT", requested_base_quantity=ex("1", "native_asset_quantity"),
-        fixed_quote_principal=ex("98", "native_asset_quantity"), paired_rung_id="rung:1",
-        paired_price=ex("101", "native_asset_quantity"), venue_quantity_step=ex("0.01", "native_asset_quantity"),
-        venue_minimum_quantity=ex("0.01", "native_asset_quantity"), lot_id="lot-1",
-    ))
-    apply(cumulative_grid_fill_batch(
-        run_id="run-1", allocation_id="allocation-1", grid_plan_epoch_id="epoch-1",
-        source_event_id="buy-fill-event", event_time=when, processing_position=3,
-        side="BUY", base_asset="BTC", quote_asset="USDT", base_quantity=ex("1", "native_asset_quantity"),
-        quote_quantity=ex("98", "native_asset_quantity"), fee_asset="BTC",
-        fee_quantity=ex("0.01", "native_asset_quantity"), order_id="buy-accepted", fill_id="buy-fill",
-        lot_id="lot-1", origin_epoch_id="epoch-1", order_state=ManagedOrderState.FILLED,
-    ))
+    apply(
+        allocation_funding_batch(
+            run_id="run-1",
+            allocation_id="allocation-1",
+            grid_plan_epoch_id="epoch-1",
+            source_event_id="funding",
+            event_time=when,
+            processing_position=1,
+            assets={"USDT": ex("500", "native_asset_quantity")},
+        )
+    )
+    apply(
+        managed_order_state_batch(
+            run_id="run-1",
+            allocation_id="allocation-1",
+            grid_plan_epoch_id="epoch-1",
+            source_event_id="buy-accepted-event",
+            event_time=when,
+            processing_position=2,
+            order_id="buy-accepted",
+            rung_id="rung:0",
+            side="BUY",
+            state=ManagedOrderState.ACTIVE,
+            base_asset="BTC",
+            quote_asset="USDT",
+            requested_base_quantity=ex("1", "native_asset_quantity"),
+            fixed_quote_principal=ex("98", "native_asset_quantity"),
+            paired_rung_id="rung:1",
+            paired_price=ex("101", "native_asset_quantity"),
+            venue_quantity_step=ex("0.01", "native_asset_quantity"),
+            venue_minimum_quantity=ex("0.01", "native_asset_quantity"),
+            lot_id="lot-1",
+        )
+    )
+    apply(
+        cumulative_grid_fill_batch(
+            run_id="run-1",
+            allocation_id="allocation-1",
+            grid_plan_epoch_id="epoch-1",
+            source_event_id="buy-fill-event",
+            event_time=when,
+            processing_position=3,
+            side="BUY",
+            base_asset="BTC",
+            quote_asset="USDT",
+            base_quantity=ex("1", "native_asset_quantity"),
+            quote_quantity=ex("98", "native_asset_quantity"),
+            fee_asset="BTC",
+            fee_quantity=ex("0.01", "native_asset_quantity"),
+            order_id="buy-accepted",
+            fill_id="buy-fill",
+            lot_id="lot-1",
+            origin_epoch_id="epoch-1",
+            order_state=ManagedOrderState.FILLED,
+        )
+    )
     paired_decision = decide_fill_reaction(
         request(projection, DecisionKind.FILL, "buy-fill-event", "buy-fill")
     )
@@ -938,22 +1276,44 @@ def test_real_allocation_reducer_supplies_v2_pair_and_replacement_order_facts():
     assert obligation.paired_order_id.startswith("sha256:")
     assert paired_decision.intents[0].base_quantity.decimal == Decimal("0.99")
 
-    apply(bind_paired_order_batch(
-        run_id="run-1", allocation_id="allocation-1", grid_plan_epoch_id="epoch-1",
-        source_event_id="sell-accepted-event", event_time=when, processing_position=4,
-        obligation_id=obligation.obligation_id, accepted_order_id="sell-accepted",
-        accepted_rung_id="rung:1", accepted_base_quantity=ex("0.99", "native_asset_quantity"),
-        accepted_price=ex("101", "native_asset_quantity"),
-    ))
-    apply(cumulative_grid_fill_batch(
-        run_id="run-1", allocation_id="allocation-1", grid_plan_epoch_id="epoch-1",
-        source_event_id="sell-fill-event", event_time=when, processing_position=5,
-        side="SELL", base_asset="BTC", quote_asset="USDT", base_quantity=ex("0.99", "native_asset_quantity"),
-        quote_quantity=ex("104", "native_asset_quantity"), fee_asset="USDT",
-        fee_quantity=ex("0.04", "native_asset_quantity"), order_id="sell-accepted", fill_id="sell-fill",
-        lot_id="lot-1", origin_epoch_id="epoch-1", order_state=ManagedOrderState.FILLED,
-        paired_obligation_id=obligation.obligation_id,
-    ))
+    apply(
+        bind_paired_order_batch(
+            run_id="run-1",
+            allocation_id="allocation-1",
+            grid_plan_epoch_id="epoch-1",
+            source_event_id="sell-accepted-event",
+            event_time=when,
+            processing_position=4,
+            obligation_id=obligation.obligation_id,
+            accepted_order_id="sell-accepted",
+            accepted_rung_id="rung:1",
+            accepted_base_quantity=ex("0.99", "native_asset_quantity"),
+            accepted_price=ex("101", "native_asset_quantity"),
+        )
+    )
+    apply(
+        cumulative_grid_fill_batch(
+            run_id="run-1",
+            allocation_id="allocation-1",
+            grid_plan_epoch_id="epoch-1",
+            source_event_id="sell-fill-event",
+            event_time=when,
+            processing_position=5,
+            side="SELL",
+            base_asset="BTC",
+            quote_asset="USDT",
+            base_quantity=ex("0.99", "native_asset_quantity"),
+            quote_quantity=ex("104", "native_asset_quantity"),
+            fee_asset="USDT",
+            fee_quantity=ex("0.04", "native_asset_quantity"),
+            order_id="sell-accepted",
+            fill_id="sell-fill",
+            lot_id="lot-1",
+            origin_epoch_id="epoch-1",
+            order_state=ManagedOrderState.FILLED,
+            paired_obligation_id=obligation.obligation_id,
+        )
+    )
     replacement_decision = decide_fill_reaction(
         request(projection, DecisionKind.FILL, "sell-fill-event", "sell-fill")
     )

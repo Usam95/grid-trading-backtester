@@ -5,10 +5,10 @@ explicit and enumerated so the results layer can report *why* a grid rung was
 not placed (a frequent source of silent old-engine bugs, e.g. sell rungs being
 dropped because there was no base inventory to back them).
 """
+
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
 
 from gridlab.config.models import ConstraintConfig
 from gridlab.core.enums import Side, MarketType
@@ -29,17 +29,31 @@ class RejectReason(str, Enum):
 class ConstraintChecker:
     __slots__ = ("_cfg", "_market_type", "_allow_short", "_leverage")
 
-    def __init__(self, cfg: ConstraintConfig, market_type: MarketType,
-                 allow_short: bool, leverage: float = 1.0) -> None:
+    def __init__(
+        self,
+        cfg: ConstraintConfig,
+        market_type: MarketType,
+        allow_short: bool,
+        leverage: float = 1.0,
+    ) -> None:
         self._cfg = cfg
         self._market_type = market_type
         self._allow_short = allow_short
         self._leverage = max(1.0, leverage)
 
-    def check(self, *, side: Side, qty: float, price: float,
-              base_inventory: float, equity: float, last_price: float,
-              open_orders: int, available_cash: float,
-              available_base: float) -> RejectReason:
+    def check(
+        self,
+        *,
+        side: Side,
+        qty: float,
+        price: float,
+        base_inventory: float,
+        equity: float,
+        last_price: float,
+        open_orders: int,
+        available_cash: float,
+        available_base: float,
+    ) -> RejectReason:
         cfg = self._cfg
 
         if qty < cfg.min_order_qty or qty <= 0:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import HTTPException
 
 from backend.research_error_catalog import (
@@ -19,7 +21,7 @@ def research_api_http_error(code: ResearchApiErrorCode) -> HTTPException:
     )
 
 
-def research_api_error_responses(*status_codes: int) -> dict[int, dict[str, object]]:
+def research_api_error_responses(*status_codes: int) -> dict[int | str, dict[str, Any]]:
     return {
         status_code: {
             "model": ResearchApiErrorResponse,

@@ -15,7 +15,7 @@ import math
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from backend.research_configurations import (
     _definition_is_active,
@@ -1575,7 +1575,8 @@ def build_search_plan(
         and selection.strict_replay_readiness == "ready"
         and ticket118_development_range(
             selection.requested_start, selection.requested_end
-        ) is not None
+        )
+        is not None
         and trials[0].planned_engine_configuration_identity
         and trials[0].planned_execution_identity
     ):
@@ -1586,10 +1587,14 @@ def build_search_plan(
         selected_scope = selected_configuration_capacity_scope(
             dataset_identity=selection.dataset_identity,
             range_identity=selection.range_identity,
-            benchmark_artifact_ids=benchmark.artifact_ids,
+            benchmark_artifact_ids=cast(
+                ResearchBenchmarkSelection, benchmark
+            ).artifact_ids,
             requested_start=selection.requested_start,
             requested_end=selection.requested_end,
-            planned_engine_configuration_identity=trials[0].planned_engine_configuration_identity,
+            planned_engine_configuration_identity=trials[
+                0
+            ].planned_engine_configuration_identity,
             effective_configuration_identity=content_identity(
                 "ticket177-effective-configuration/v1", configuration.effective
             ),
@@ -1631,11 +1636,13 @@ def build_search_plan(
     ):
         capacity_boundary["admitted"] = False
         capacity_boundary["status"] = "UNQUALIFIED"
-        capacity_boundary["issues"].append({
-            "code": "outside_development_range",
-            "start": TICKET118_DEVELOPMENT_START.isoformat(),
-            "end_exclusive": TICKET118_DEVELOPMENT_END.isoformat(),
-        })
+        capacity_boundary["issues"].append(
+            {
+                "code": "outside_development_range",
+                "start": TICKET118_DEVELOPMENT_START.isoformat(),
+                "end_exclusive": TICKET118_DEVELOPMENT_END.isoformat(),
+            }
+        )
         capacity_boundary["reasons"].append(
             "exact selected-configuration capacity receipt supports only verified ranges wholly inside "
             "the Ticket 118 development interval [2023-04-01, 2026-02-01) UTC"
@@ -1662,11 +1669,15 @@ def build_search_plan(
             request.execution_mode == "selected_configuration"
             and generated_count == replayable_count == 1
             and 0 < available_bars <= MAX_SUPPORTED_SELECTED_REPLAY_BARS
-            and ticket118_development_range(selection.requested_start, selection.requested_end)
+            and ticket118_development_range(
+                selection.requested_start, selection.requested_end
+            )
             is not None
         )
         if not manual_allowed:
-            errors.append("Manual admission requires one selected backtest within the verified development range and single-run bar limit.")
+            errors.append(
+                "Manual admission requires one selected backtest within the verified development range and single-run bar limit."
+            )
         elif not capacity_boundary["admitted"]:
             capacity_boundary.update(
                 admitted=True,
@@ -1674,7 +1685,9 @@ def build_search_plan(
                 qualification_scope="manual_single_backtest",
                 issues=[],
                 reasons=[],
-                warnings=["Operator chose to run one exploratory backtest without workstation qualification."],
+                warnings=[
+                    "Operator chose to run one exploratory backtest without workstation qualification."
+                ],
             )
         family_payload["allow_unqualified_backtest"] = True
     if capacity_boundary.get("qualification_identity"):
@@ -1744,10 +1757,8 @@ def build_search_plan(
         finalist_stage_reachability_reasons.append(
             "The capacity boundary rejects this workload, so it cannot reach finalist evidence."
         )
-    evidence_scope = (
-        "finalist_stage_reachable"
-        if finalist_stage_reachable
-        else "exploratory_only"
+    evidence_scope: Literal["finalist_stage_reachable", "exploratory_only"] = (
+        "finalist_stage_reachable" if finalist_stage_reachable else "exploratory_only"
     )
     if not build_provenance.portable_reuse:
         capacity_calibration = capacity_calibration.model_copy(
@@ -1965,6 +1976,11 @@ def _materialize_public_search_errors(job: ResearchSearchJob) -> ResearchSearchJ
     """Keep persisted exception diagnostics private in operator responses."""
     failure: ResearchApiErrorDetail | None = None
     if job.error:
+        code: Literal[
+            "search_job_retryable_failure",
+            "search_retry_budget_exhausted",
+            "search_execution_failed",
+        ]
         if job.status == "RESUMABLE" and job.failure_kind != "permanent":
             code = "search_job_retryable_failure"
         elif job.failure_kind == "transient":
@@ -2001,7 +2017,5 @@ def _materialize_public_search_errors(job: ResearchSearchJob) -> ResearchSearchJ
         "worker_history": worker_history,
     }
     if failure is not None:
-        updates.update(
-            error=f"{failure.message} {failure.guidance}", failure=failure
-        )
+        updates.update(error=f"{failure.message} {failure.guidance}", failure=failure)
     return job.model_copy(update=updates)

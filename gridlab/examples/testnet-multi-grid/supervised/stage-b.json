@@ -1,0 +1,42 @@
+{
+  "purpose": "supervised_testnet_campaign",
+  "order_authority": false,
+  "environment": "testnet",
+  "account_fixture": "local-supervised-spot-testnet",
+  "quote_asset": "USDT",
+  "total_quote": "435.095282",
+  "outside_quote": "135.095282",
+  "max_open_buy_notional": "150.00",
+  "grids": [
+    {
+      "grid_id": "diagnostic-eth",
+      "allocation_id": "diagnostic-eth-allocation",
+      "allocated_quote": "60.00",
+      "profile_file": "eth.json"
+    },
+    {
+      "grid_id": "diagnostic-btc",
+      "allocation_id": "diagnostic-btc-allocation",
+      "allocated_quote": "65.00",
+      "profile_file": "btc.json"
+    },
+    {
+      "grid_id": "diagnostic-sol",
+      "allocation_id": "diagnostic-sol-allocation",
+      "allocated_quote": "60.00",
+      "profile_file": "sol.json"
+    },
+    {
+      "grid_id": "diagnostic-ada",
+      "allocation_id": "diagnostic-ada-allocation",
+      "allocated_quote": "55.00",
+      "profile_file": "ada.json"
+    },
+    {
+      "grid_id": "diagnostic-xrp",
+      "allocation_id": "diagnostic-xrp-allocation",
+      "allocated_quote": "60.00",
+      "profile_file": "xrp.json"
+    }
+  ]
+}

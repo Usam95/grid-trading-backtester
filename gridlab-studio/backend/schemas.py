@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Generic, Literal, Optional, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Annotated, Any, Generic, Literal, Optional, TypeVar, Union, cast
 
 from pydantic import (
     AwareDatetime,
@@ -2155,6 +2155,12 @@ class ResearchCandidateConcentrationUnits(_Block):
     share: Literal["fraction"]
 
 
+if TYPE_CHECKING:
+    ConcentrationLimit = float
+else:
+    ConcentrationLimit = Literal.__getitem__(0.7)
+
+
 class ResearchCandidateConcentrationEvidence(_Block):
     """Ticket 134 positive regime-cell net-result concentration gate."""
 
@@ -2165,7 +2171,7 @@ class ResearchCandidateConcentrationEvidence(_Block):
     numerator: Optional[float] = None
     denominator: Optional[float] = None
     share: Optional[float] = None
-    accepted_limit: Literal[0.7]
+    accepted_limit: ConcentrationLimit
     status: Literal["PASSED", "FAILED", "INSUFFICIENT_POSITIVE_RESULT"]
     passed: bool
     source_execution_ids: list[str] = Field(default_factory=list)

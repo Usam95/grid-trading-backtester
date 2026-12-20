@@ -21,9 +21,7 @@ from backend.schemas import (
 )
 from backend.studio_analysis import DatasetAnalysisService
 from gridlab.data.binance_panel import read_synchronized_production_archive
-
-
-ARCHIVE = Path(__file__).resolve().parents[1] / ".studio" / "production-archive"
+from archive_test_support import PRODUCTION_ARCHIVE as ARCHIVE
 
 
 def _selection(symbol: str = "DOGEEUR"):

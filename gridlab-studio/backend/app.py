@@ -34,6 +34,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend import __version__
 from backend import service
+from backend.testnet_reports import router as testnet_reports_router
 from backend.archive_inventory import (
     ArchiveInventoryError,
     production_archive_inventory,
@@ -345,6 +346,7 @@ app = FastAPI(
     description="A beautiful, informative studio for the gridlab grid-trading backtester.",
     dependencies=[Depends(require_operator_token)],
 )
+app.include_router(testnet_reports_router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -362,6 +364,7 @@ async def _safe_research_request_validation_error(
             content={"detail": detail.model_dump(mode="json")},
         )
     return await request_validation_exception_handler(request, exc)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -538,9 +541,7 @@ def _run_admitted_heavy_job(family: str, job_id: str, database: Path) -> None:
     heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
     heartbeat_thread.start()
     try:
-        _execute_admitted_heavy_job(
-            family, job_id, database, lease_token=lease_token
-        )
+        _execute_admitted_heavy_job(family, job_id, database, lease_token=lease_token)
     finally:
         stop_heartbeat.set()
         heartbeat_thread.join(timeout=1.0)
@@ -1733,9 +1734,7 @@ def _execute_panel_robustness_job(
                     },
                 ],
             )
-            store.save_panel_robustness_job_if_owned(
-                completed, lease_token=lease_token
-            )
+            store.save_panel_robustness_job_if_owned(completed, lease_token=lease_token)
     except EvidenceCancelled:
         with SqliteStudioRunStore(database) as store:
             current = store.get_panel_robustness_job(job_id)
@@ -1899,7 +1898,10 @@ def _execute_benchmark_job(
                     "checkpoint": "benchmark-data-verification-started",
                     "worker_history": [
                         *current.worker_history,
-                        {"phase": "LOADING_DATA", "checkpoint": "benchmark-data-verification-started"},
+                        {
+                            "phase": "LOADING_DATA",
+                            "checkpoint": "benchmark-data-verification-started",
+                        },
                     ],
                 }
             )
@@ -1913,11 +1915,15 @@ def _execute_benchmark_job(
                 store.save_benchmark_job(_finalize_benchmark_cancellation(current))
                 return
             phase = {"phase": "REPLAYING", "checkpoint": "benchmark-data-verified"}
-            store.save_benchmark_job(current.model_copy(update={
-                **phase,
-                "updated_at": datetime.now(timezone.utc),
-                "worker_history": [*current.worker_history, phase],
-            }))
+            store.save_benchmark_job(
+                current.model_copy(
+                    update={
+                        **phase,
+                        "updated_at": datetime.now(timezone.utc),
+                        "worker_history": [*current.worker_history, phase],
+                    }
+                )
+            )
         metrics = benchmark_registry.run_benchmark(
             request, records=records, base_spec=base_spec
         )
@@ -2258,10 +2264,7 @@ def update_research_project(
         project = store.get_project(project_id)
         if project is None:
             raise HTTPException(status_code=404, detail="Research project not found")
-        if (
-            body.references is not None
-            and body.references.model_fields_set
-        ):
+        if body.references is not None and body.references.model_fields_set:
             reference_fields = body.references.model_fields_set
             if "data" in reference_fields:
                 detail = (
@@ -3606,9 +3609,7 @@ def _ticket17_candidate_decision_envelope(
         return None, [], "sealed Ticket 17 artifact or candidate binding is missing"
     symbol = str(selection.symbol or "").upper()
     contracts = artifact.get("data_window_contracts")
-    symbol_contract = (
-        contracts.get(symbol) if isinstance(contracts, Mapping) else None
-    )
+    symbol_contract = contracts.get(symbol) if isinstance(contracts, Mapping) else None
     if not isinstance(symbol_contract, Mapping):
         return (
             None,
@@ -3964,13 +3965,14 @@ def get_research_candidate_decision_view(
         "symbol_specific",
         "cross_symbol_generalization",
     }:
-        raise HTTPException(status_code=409, detail="Qualification track is missing or unsupported.")
+        raise HTTPException(
+            status_code=409, detail="Qualification track is missing or unsupported."
+        )
     project = _project_or_404(project_id, store)
-    if project.references.candidate is not None:
+    candidate_id = project.references.candidate
+    if candidate_id is not None:
         stored_decision = _read_ticket60_immutable(
-            lambda: store.get_candidate_decision(
-                project_id, project.references.candidate
-            )
+            lambda: store.get_candidate_decision(project_id, candidate_id)
         )
         stored_payload = (
             stored_decision.get("payload")
@@ -3983,7 +3985,10 @@ def get_research_candidate_decision_view(
             in {"symbol_specific", "cross_symbol_generalization"}
             and stored_payload.get("qualification_policy_id") == QUALIFICATION_POLICY_ID
         ):
-            qualification_track = str(stored_payload["qualification_track"])
+            qualification_track = cast(
+                Literal["symbol_specific", "cross_symbol_generalization"],
+                stored_payload["qualification_track"],
+            )
     job = (
         store.get_research_search_job(project.references.search)
         if project.references.search
@@ -4170,7 +4175,7 @@ def get_research_candidate_decision_view(
                 entry["binding_errors"].append(
                     "Search family has conflicting Ticket 17 candidate calendar identities"
                 )
-        ticket16_evidence = next(
+        ticket16_evidence: dict[str, Any] = next(
             (
                 entry["ticket16"].get("evidence")
                 for entry in per_trial.values()
@@ -4180,9 +4185,7 @@ def get_research_candidate_decision_view(
             {},
         )
         ticket16_window = ticket16_evidence.get("data_window_contract")
-        ticket16_window = (
-            ticket16_window if isinstance(ticket16_window, dict) else {}
-        )
+        ticket16_window = ticket16_window if isinstance(ticket16_window, dict) else {}
         ticket16_source = ticket16_window.get("source")
         ticket16_source = ticket16_source if isinstance(ticket16_source, dict) else {}
         ticket16_development = ticket16_window.get("development")
@@ -4414,6 +4417,8 @@ def get_research_candidate_decision_view(
                     search_family_identity=job.identity.family,
                     resolved_evidence_identities={
                         **{
+                            "qualification_track": qualification_track,
+                            "qualification_policy_id": QUALIFICATION_POLICY_ID,
                             "search_family": job.identity.family,
                             "inspection_inventory_identity": (
                                 exposure_ledger.snapshot_identity
@@ -4574,7 +4579,10 @@ def _revalidate_candidate_selection_snapshot(
         store=store,
         archives=archives,
         holdout_store=None,
-        qualification_track=str(payload.get("qualification_track") or ""),
+        qualification_track=cast(
+            Literal["symbol_specific", "cross_symbol_generalization"],
+            str(payload.get("qualification_track") or ""),
+        ),
     )
     selected = next(
         (
@@ -4629,7 +4637,10 @@ def _revalidate_candidate_handoff_snapshot(
         store=store,
         archives=archives,
         holdout_store=holdout_store,
-        qualification_track=qualification_track,
+        qualification_track=cast(
+            Literal["symbol_specific", "cross_symbol_generalization"],
+            qualification_track,
+        ),
     )
     candidate_ref = selected_candidate.candidate.model_dump(mode="json")
     selected = next(
@@ -5070,8 +5081,7 @@ def prepare_research_candidate_handoff(
     qualification_track = decision["payload"].get("qualification_track")
     if (
         qualification_track not in {"symbol_specific", "cross_symbol_generalization"}
-        or decision["payload"].get("qualification_policy_id")
-        != QUALIFICATION_POLICY_ID
+        or decision["payload"].get("qualification_policy_id") != QUALIFICATION_POLICY_ID
     ):
         raise HTTPException(
             status_code=409,
@@ -5083,8 +5093,9 @@ def prepare_research_candidate_handoff(
         store=store,
         archives=archives,
         holdout_store=holdout_store,
-        qualification_track=str(
-            decision["payload"].get("qualification_track") or ""
+        qualification_track=cast(
+            Literal["symbol_specific", "cross_symbol_generalization"],
+            qualification_track,
         ),
     )
     selection = decision["payload"]
@@ -5232,9 +5243,7 @@ def prepare_research_candidate_handoff(
                     selected_candidate=selected,
                     evidence_identities=resolved_ids,
                     source=source,
-                    qualification_track=str(
-                        selection.get("qualification_track") or ""
-                    ),
+                    qualification_track=str(selection.get("qualification_track") or ""),
                     store=store,
                     archives=archives,
                     holdout_store=holdout_store,
@@ -5626,7 +5635,9 @@ def get_project_data_workspace(
         selection=selection,
         blocking_reasons=selected_blockers,
         replay_range_suggestions=[
-            suggestion for dataset in visible_datasets for suggestion in replay_range_suggestions(dataset)
+            suggestion
+            for dataset in visible_datasets
+            for suggestion in replay_range_suggestions(dataset)
         ],
         selected_replay_bar_limit=MAX_SUPPORTED_SELECTED_REPLAY_BARS,
         parameter_search_bar_limit=MAX_SUPPORTED_SEARCH_BARS,
@@ -6417,6 +6428,7 @@ if RESEARCH_V2_DIR.exists():
         StaticFiles(directory=str(RESEARCH_V2_DIR), html=True),
         name="research-v2-frontend",
     )
+
 
 def main() -> None:
     import uvicorn

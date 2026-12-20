@@ -140,7 +140,7 @@ class QuoteGrid:
         if minute % 60 == 59:
             width = max(D(".005"), 2 * b.fee + D(".001"))
             if self.variant == "D":
-                atr = sum(x[1] for x in self.history[-60:]) / 60 / close
+                atr = sum((x[1] for x in self.history[-60:]), D(0)) / 60 / close
                 width = max(2 * b.fee + D(".001"), 4 * atr)
                 change = close / self.history[0][0] - 1
                 self.cap = (

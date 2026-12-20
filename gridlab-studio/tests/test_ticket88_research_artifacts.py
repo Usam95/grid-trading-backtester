@@ -166,7 +166,7 @@ def test_lazy_section_read_loads_only_identity_and_requested_blobs(tmp_path: Pat
         trace: list[str] = []
         store._connection.set_trace_callback(trace.append)
         section = store.get_research_search_trial_artifact(
-            project.id, job.id, 0, "performance"
+            project.id, job.id, 0, "performance", verify_all_sections=False
         )
         store._connection.set_trace_callback(None)
 
@@ -197,7 +197,7 @@ def test_lazy_reads_still_fail_closed_when_any_manifest_section_is_missing(
 
         try:
             store.get_research_search_trial_artifact(
-                project.id, job.id, 0, "performance"
+                project.id, job.id, 0, "performance", verify_all_sections=False
             )
         except research_artifacts.ResultArtifactIntegrityError as exc:
             assert "section is missing" in str(exc)
@@ -225,7 +225,7 @@ def test_lazy_reads_reject_tampered_unrequested_section_metadata(tmp_path: Path)
             match="metadata disagrees with manifest",
         ):
             store.get_research_search_trial_artifact(
-                project.id, job.id, 0, "performance"
+                project.id, job.id, 0, "performance", verify_all_sections=False
             )
 
 

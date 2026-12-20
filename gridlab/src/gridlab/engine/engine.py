@@ -17,11 +17,13 @@ The engine is I/O-free: it consumes candles and a strategy and returns an
 `EngineResult` of plain arrays + records, ready for the metrics/report layer or
 JSON serialization.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal
 from datetime import datetime
+from math import ulp
 from numbers import Real
 from time import monotonic, perf_counter
 from typing import Callable, Optional, Sequence
@@ -33,10 +35,18 @@ from gridlab.canonical.order_decisions import OrderDecisionInput
 from gridlab.canonical.events import DomainTime
 from gridlab.core.actions import ActionType, EngineAction
 from gridlab.core.enums import (
-    FillMode, Liquidity, MarketType, OrderStatus, OrderType, Side,
+    FillMode,
+    Liquidity,
+    MarketType,
+    OrderStatus,
+    OrderType,
+    Side,
 )
 from gridlab.core.events import (
-    LiquidationEvent, OrderCancelledEvent, OrderFilledEvent, OrderPlacedEvent,
+    LiquidationEvent,
+    OrderCancelledEvent,
+    OrderFilledEvent,
+    OrderPlacedEvent,
 )
 from gridlab.core.models import AccountState, Candle, Fill, Order
 from gridlab.accounting.ledger import ClosedTrade, Ledger
@@ -115,6 +125,7 @@ class HistoricalDecisionBoundary:
 @dataclass(slots=True)
 class EngineResult:
     """Raw output of a run. The results layer turns this into metrics/report."""
+
     config: BacktestConfig
     symbol: str
     timestamps: list[datetime]
@@ -154,9 +165,7 @@ class EngineResult:
     allocation_projection: AllocationProjection | None = None
     paired_cycle_evidence_available: bool = False
     paired_cycle_evidence_unavailable_reason: str | None = "not_requested"
-    execution_provenance: ExecutionProvenance = field(
-        default_factory=ExecutionProvenance.reference
-    )
+    execution_provenance: ExecutionProvenance = field(default_factory=ExecutionProvenance.reference)
 
     @property
     def economic_fingerprint(self) -> str:
@@ -217,8 +226,11 @@ class BacktestEngine:
         self.margin_model = MarginModel(config.margin)
         self.quantizer = ExchangeQuantizer(config.exchange_rules)
         self.constraints = ConstraintChecker(
-            config.constraints, config.market_type, config.margin.allow_short,
-            leverage=config.margin.leverage)
+            config.constraints,
+            config.market_type,
+            config.margin.allow_short,
+            leverage=config.margin.leverage,
+        )
 
     # ------------------------------------------------------------------ run
 
@@ -230,7 +242,8 @@ class BacktestEngine:
         accounting: GridProjectionAccounting | None = None,
         exact_order_decision_provider: Callable[
             [HistoricalDecisionBoundary], Sequence[OrderDecisionInput]
-        ] | None = None,
+        ]
+        | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
         execution: str = "auto",
     ) -> EngineResult:
@@ -263,10 +276,7 @@ class BacktestEngine:
             raise ValueError("exact historical decisions require canonical allocation accounting")
         if exact_order_decision_provider is not None and not candles:
             raise ValueError("exact historical decisions require at least one source observation")
-        if (
-            exact_order_decision_provider is not None
-            and cfg.bootstrap.base_fraction > 0
-        ):
+        if exact_order_decision_provider is not None and cfg.bootstrap.base_fraction > 0:
             raise ValueError(
                 "bootstrap inventory lacks canonical rung provenance in exact decision mode"
             )
@@ -284,7 +294,9 @@ class BacktestEngine:
                 )
             context = accounting.context
             if not context.fee_policy_id:
-                raise RuntimeError("exact historical decisions require an explicit fee-policy identity")
+                raise RuntimeError(
+                    "exact historical decisions require an explicit fee-policy identity"
+                )
             boundary = HistoricalDecisionBoundary(
                 phase=phase,
                 bar_index=bar_index,
@@ -326,7 +338,13 @@ class BacktestEngine:
             if progress_callback is None:
                 return
             now = monotonic()
-            if force or completed == 0 or completed == n or completed % progress_stride == 0 or now - last_progress_report >= 2.0:
+            if (
+                force
+                or completed == 0
+                or completed == n
+                or completed % progress_stride == 0
+                or now - last_progress_report >= 2.0
+            ):
                 progress_callback(min(max(completed, 0), n), n)
                 last_progress_report = now
 
@@ -359,8 +377,8 @@ class BacktestEngine:
         )
         open_orders: dict[str, Order] = {}
         max_concurrent_effective_orders = 0
-        reserved_cash: dict[str, float] = {}   # order_id -> reserved quote
-        reserved_base: dict[str, float] = {}   # order_id -> reserved base (spot sells)
+        reserved_cash: dict[str, float] = {}  # order_id -> reserved quote
+        reserved_base: dict[str, float] = {}  # order_id -> reserved base (spot sells)
         order_seq = 0
 
         timestamps: list[datetime] = []
@@ -368,7 +386,7 @@ class BacktestEngine:
         equity_high: list[float] = []
         equity_low: list[float] = []
         closes: list[float] = []
-        invested_curve: list[float] = []   # per-bar fraction of equity in the asset
+        invested_curve: list[float] = []  # per-bar fraction of equity in the asset
         risk_equity_curve: list[float] = [float(cfg.initial_cash)]
         fills_log: list[Fill] = []
         exact_fill_cursor = 0
@@ -396,15 +414,19 @@ class BacktestEngine:
                 used_margin = 0.0
             else:
                 pos = ledger.net_position()
-                used_margin = (self.margin_model.initial_margin(pos.qty * price)
-                               if pos else 0.0)
+                used_margin = self.margin_model.initial_margin(pos.qty * price) if pos else 0.0
                 avail_cash = equity - used_margin - reserved_cash_total()
             return AccountState(
-                cash=ledger.cash, equity=equity, available_cash=avail_cash,
-                base_inventory=ledger.net_qty, used_margin=used_margin,
+                cash=ledger.cash,
+                equity=equity,
+                available_cash=avail_cash,
+                base_inventory=ledger.net_qty,
+                used_margin=used_margin,
                 reserved_cash=reserved_cash_total(),
-                unrealized_pnl=ledger.unrealized_pnl(price), last_price=price,
-                bar_index=idx, timestamp=candle.timestamp,
+                unrealized_pnl=ledger.unrealized_pnl(price),
+                last_price=price,
+                bar_index=idx,
+                timestamp=candle.timestamp,
             )
 
         def record_rejection(reason: RejectReason) -> None:
@@ -417,14 +439,16 @@ class BacktestEngine:
                     need = order.remaining_qty * (order.price or price_ref)
                 else:
                     need = self.margin_model.initial_margin(
-                        order.remaining_qty * (order.price or price_ref))
+                        order.remaining_qty * (order.price or price_ref)
+                    )
                 reserved_cash[order.id] = need
             else:  # SELL
                 if cfg.market_type is MarketType.SPOT and not cfg.margin.allow_short:
                     reserved_base[order.id] = order.remaining_qty
                 else:
                     need = self.margin_model.initial_margin(
-                        order.remaining_qty * (order.price or price_ref))
+                        order.remaining_qty * (order.price or price_ref)
+                    )
                     reserved_cash[order.id] = need
             return True
 
@@ -432,8 +456,7 @@ class BacktestEngine:
             reserved_cash.pop(order_id, None)
             reserved_base.pop(order_id, None)
 
-        def place_order(action: EngineAction, candle: Candle, idx: int,
-                        created_bar: int) -> None:
+        def place_order(action: EngineAction, candle: Candle, idx: int, created_bar: int) -> None:
             nonlocal order_seq, max_concurrent_effective_orders
             price_ref = candle.close
             limit_price = action.price if action.price is not None else price_ref
@@ -454,14 +477,9 @@ class BacktestEngine:
                         limit_price = q_price
                     if action.stop_price is not None:
                         q_stop = self.quantizer.quantize_price(action.stop_price)
-                    if (
-                        cfg.market_type is MarketType.SPOT
-                        and action.side is Side.SELL
-                    ):
+                    if cfg.market_type is MarketType.SPOT and action.side is Side.SELL:
                         closeable_qty = min(q_qty, ledger.long_qty)
-                        res = self.quantizer.apply(
-                            ref_price, closeable_qty, side=Side.SELL
-                        )
+                        res = self.quantizer.apply(ref_price, closeable_qty, side=Side.SELL)
                         if not res.ok:
                             record_rejection(
                                 RejectReason.MIN_NOTIONAL
@@ -587,9 +605,7 @@ class BacktestEngine:
             if ledger.long_qty <= 1e-15:
                 for order in tuple(open_orders.values()):
                     if order.is_active and order.reduce_only and order.side is Side.SELL:
-                        cancel_order(
-                            order.id, idx, ts, "no_reducible_base_holdings"
-                        )
+                        cancel_order(order.id, idx, ts, "no_reducible_base_holdings")
             while reserved_base_total() > ledger.long_qty + 1e-12:
                 candidates = [
                     order
@@ -633,11 +649,7 @@ class BacktestEngine:
                 if qty_override is None
                 else min(qty_override, order.remaining_qty)
             )
-            if (
-                cfg.market_type is MarketType.SPOT
-                and order.reduce_only
-                and order.side is Side.SELL
-            ):
+            if cfg.market_type is MarketType.SPOT and order.reduce_only and order.side is Side.SELL:
                 if ledger.long_qty <= 1e-15:
                     cancel_order(
                         order.id,
@@ -662,7 +674,10 @@ class BacktestEngine:
                             "reduce_only_quantity_below_venue_step",
                         )
                         return 0.0
-                    if cfg.exchange_rules.min_qty > 0 and venue_available + 1e-12 < cfg.exchange_rules.min_qty:
+                    if (
+                        cfg.exchange_rules.min_qty > 0
+                        and venue_available + 1e-12 < cfg.exchange_rules.min_qty
+                    ):
                         record_rejection(RejectReason.MIN_QTY)
                         cancel_order(
                             order.id,
@@ -715,6 +730,20 @@ class BacktestEngine:
                     return 0.0
             if qty <= 0:
                 return 0.0
+            # Repeated FIFO subtraction can leave an unquantized resting SELL
+            # two float steps above the remaining lots. Never charge fees or
+            # credit proceeds on that residue. Larger discrepancies and venue
+            # quantities still go through the strict ledger invariant.
+            if (
+                cfg.market_type is MarketType.SPOT
+                and order.side is Side.SELL
+                and not order.reduce_only
+                and not cfg.exchange_rules.enabled
+                and qty == order.remaining_qty
+            ):
+                owned = ledger.long_qty
+                if 0 < owned < qty and qty - owned <= min(2 * ulp(owned), 1e-15):
+                    qty = owned
             fee, fee_asset = self.fee_model.native_fee(
                 side=order.side,
                 quantity=qty,
@@ -1030,7 +1059,11 @@ class BacktestEngine:
                 phase="initial", candle=candles[0], bar_index=0, fills=()
             )
             ctx0 = StrategyContext(
-                candles[0], make_account(candles[0], 0), tuple(open_orders.values()), (), 0,
+                candles[0],
+                make_account(candles[0], 0),
+                tuple(open_orders.values()),
+                (),
+                0,
                 exact_inputs,
                 exact_order_decision_provider is not None,
             )
@@ -1076,8 +1109,11 @@ class BacktestEngine:
                     phase="bar", candle=candle, bar_index=idx, fills=exact_fills
                 )
                 ctx = StrategyContext(
-                    candle, make_account(candle, idx), tuple(open_orders.values()),
-                    optimistic_pending_fills, idx,
+                    candle,
+                    make_account(candle, idx),
+                    tuple(open_orders.values()),
+                    optimistic_pending_fills,
+                    idx,
                     exact_inputs,
                     exact_order_decision_provider is not None,
                 )
@@ -1106,8 +1142,11 @@ class BacktestEngine:
                 phase="finish", candle=last, bar_index=n - 1, fills=exact_fills
             )
             ctx_end = StrategyContext(
-                last, make_account(last, n - 1), tuple(open_orders.values()),
-                optimistic_pending_fills if not conservative else (), n - 1,
+                last,
+                make_account(last, n - 1),
+                tuple(open_orders.values()),
+                optimistic_pending_fills if not conservative else (),
+                n - 1,
                 exact_inputs,
                 exact_order_decision_provider is not None,
             )
@@ -1126,9 +1165,7 @@ class BacktestEngine:
         if matcher is not None:
             compiled_cold_startup_seconds = matcher.cold_compile_seconds
         compiled_warm_replay_seconds = (
-            max(replay_seconds - compiled_cold_startup_seconds, 0.0)
-            if matcher is not None
-            else 0.0
+            max(replay_seconds - compiled_cold_startup_seconds, 0.0) if matcher is not None else 0.0
         )
 
         finalization_started = perf_counter()
@@ -1190,15 +1227,11 @@ class BacktestEngine:
                     matcher.matcher_execution_seconds if matcher is not None else 0.0
                 ),
                 compiled_match_result_projection_seconds=(
-                    matcher.match_result_projection_seconds
-                    if matcher is not None
-                    else 0.0
+                    matcher.match_result_projection_seconds if matcher is not None else 0.0
                 ),
                 compiled_match_calls=matcher.match_calls if matcher is not None else 0,
                 compiled_small_order_reference_seconds=(
-                    matcher.small_order_reference_seconds
-                    if matcher is not None
-                    else 0.0
+                    matcher.small_order_reference_seconds if matcher is not None else 0.0
                 ),
                 compiled_small_order_reference_calls=(
                     matcher.small_order_reference_calls if matcher is not None else 0

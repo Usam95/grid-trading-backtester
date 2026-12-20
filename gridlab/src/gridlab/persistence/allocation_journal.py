@@ -22,6 +22,7 @@ from gridlab.accounting.allocation import (
     ManagedOrderRecord,
     ManagedOrderState,
     PairedOrderBindingEvidence,
+    PairedSellRestoration,
     PairObligation,
     PostingBatch,
     PostingCause,
@@ -164,6 +165,21 @@ def _encode_batch(batch: PostingBatch) -> dict[str, Any]:
         ),
         "source_bar_index": batch.source_bar_index,
         **(
+            {
+                "paired_sell_restoration": {
+                    field.name: getattr(batch.paired_sell_restoration, field.name)
+                    for field in fields(batch.paired_sell_restoration)
+                }
+            }
+            if batch.paired_sell_restoration is not None
+            else {}
+        ),
+        **(
+            {"retiring_epoch_checkpoint": batch.retiring_epoch_checkpoint}
+            if batch.retiring_epoch_checkpoint is not None
+            else {}
+        ),
+        **(
             {"resize_virtual_pair_on_completion": True}
             if batch.resize_virtual_pair_on_completion
             else {}
@@ -183,7 +199,9 @@ def _decode_batch(payload: Mapping[str, Any]) -> PostingBatch:
     binding_payload = payload.get("paired_order_binding_evidence")
     replacement_binding_payload = payload.get("replacement_order_binding_evidence")
     suppression_payload = payload.get("replacement_suppression_evidence")
+    restore = payload.get("paired_sell_restoration")
     return PostingBatch(
+        paired_sell_restoration=PairedSellRestoration(**restore) if restore is not None else None,
         schema_version=str(payload["schema_version"]),
         run_id=str(payload["run_id"]),
         allocation_id=str(payload["allocation_id"]),
@@ -314,6 +332,7 @@ def _decode_batch(payload: Mapping[str, Any]) -> PostingBatch:
             else None
         ),
         resize_virtual_pair_on_completion=payload.get("resize_virtual_pair_on_completion", False),
+        retiring_epoch_checkpoint=payload.get("retiring_epoch_checkpoint"),
     )
 
 
@@ -684,8 +703,10 @@ class SQLiteAllocationJournal:
             return None
         batch = _decode_batch(json.loads(row[0]))
         if (
-            batch.processing_position != position or batch.batch_id != row[1]
-            or batch.run_id != self._run_id or batch.allocation_id != self._allocation_id
+            batch.processing_position != position
+            or batch.batch_id != row[1]
+            or batch.run_id != self._run_id
+            or batch.allocation_id != self._allocation_id
         ):
             raise RuntimeError("allocation posting identity diverged")
         return batch

@@ -65,9 +65,7 @@ class RegimeAwareTransitionPolicy(FilterPolicy, RecenterPolicy):
             return
         lookback = max(1, self.regime.range_lookback_bars)
         extrema = rolling_min_max((candle.close for candle in candles), lookback)
-        for candle, snapshot, (roll_low, roll_high) in zip(
-            candles, self.snapshots, extrema
-        ):
+        for candle, snapshot, (roll_low, roll_high) in zip(candles, self.snapshots, extrema):
             candle.extra["regime_state"] = snapshot.state  # type: ignore[index]
             candle.extra["regime_reason"] = snapshot.reason  # type: ignore[index]
             candle.extra["regime_warmup"] = snapshot.warmup  # type: ignore[index]

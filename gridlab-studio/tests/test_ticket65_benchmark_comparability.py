@@ -910,7 +910,9 @@ def test_search_preview_and_start_fail_closed_for_each_non_comparable_benchmark(
             f"/api/studio/research/projects/{project.id}/search/jobs", json=body
         )
         assert started.status_code == 400, started.text
-        assert "benchmark" in started.text
+        assert started.json()["detail"]["code"] == "invalid_search_plan"
+        with SqliteStudioRunStore(database) as store:
+            assert store.list_research_search_jobs(project.id) == []
     finally:
         app.app.dependency_overrides.clear()
 

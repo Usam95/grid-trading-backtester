@@ -482,19 +482,20 @@ class PaperSimulationEngine:
             if fill.fill_id in fills_by_id:
                 raise ValueError("Engineering Paper contains a replayed fill identity")
             fills_by_id.add(fill.fill_id)
-            order = orders_by_id.get(fill.order_id)
+            filled_order = orders_by_id.get(fill.order_id)
             if (
-                order is None
-                or order.state is not PaperExecutionState.FILLED
+                filled_order is None
+                or filled_order.state is not PaperExecutionState.FILLED
+                or filled_order.limit_price is None
                 or fill.order_id in filled_orders
                 or fill.execution_mode != "PAPER_SIMULATED"
                 or fill.state is not PaperExecutionState.FILLED
-                or fill.quantity != order.quantity
+                or fill.quantity != filled_order.quantity
                 or not _finite_positive(fill.quantity)
                 or not _finite_positive(fill.price)
                 or not _finite_nonnegative(fill.fee)
-                or (order.side == "BUY" and fill.price > order.limit_price)
-                or (order.side == "SELL" and fill.price < order.limit_price)
+                or (filled_order.side == "BUY" and fill.price > filled_order.limit_price)
+                or (filled_order.side == "SELL" and fill.price < filled_order.limit_price)
                 or len(fill.evidence) != 1
                 or fill.evidence[0].schema_version != "paper-evidence-reference/v2"
                 or fill.evidence[0].kind is not PaperEvidenceKind.TRADE
@@ -504,7 +505,7 @@ class PaperSimulationEngine:
                 "paper-fill-record/v1",
                 {"order_id": fill.order_id, "event": fill.evidence[0].evidence_id},
             )
-            if fill.fill_id != expected_fill_id or order.fills != fill.evidence:
+            if fill.fill_id != expected_fill_id or filled_order.fills != fill.evidence:
                 raise ValueError("Engineering Paper fill identity or order evidence does not match")
             filled_orders.add(fill.order_id)
         if {
@@ -538,7 +539,7 @@ class PaperSimulationEngine:
                 raise ValueError("Engineering Paper balances differ from simulator holdings")
 
         # Use the same versioned identity contract as the SQLite snapshot codec.
-        from gridlab.runtime.paper_snapshot_codec import _encode_snapshot_document
+        from gridlab.runtime.paper_snapshot_identity import _encode_snapshot_document
 
         payload, snapshot_identity = _encode_snapshot_document(snapshot)
         integrity = PaperSimulationIntegrity(
@@ -1038,6 +1039,7 @@ class PaperSimulationEngine:
                     continue
                 if not _paper_order_acceptance_precedes_trade(candidate, event):
                     continue
+                assert candidate.limit_price is not None
                 if candidate.side == "BUY" and not _trade_through_buy(event, candidate.limit_price):
                     continue
                 if candidate.side == "SELL" and not _trade_through_sell(
@@ -1287,8 +1289,8 @@ class PaperModeAdapter:
     _execution_policy: Any | None
     _profile: Any | None
     engine: PaperSimulationEngine | None
-    environment: str = "PAPER_SIMULATED"
     _dispatch_count: int
+    environment: str = "PAPER_SIMULATED"
 
     def __init__(
         self,
@@ -1314,7 +1316,11 @@ class PaperModeAdapter:
             raise TypeError("Paper execution policy must be an EngineeringPaperExecutionPolicy")
         if profile is not None and not isinstance(profile, EngineeringPaperProfile):
             raise TypeError("Paper profile must be an EngineeringPaperProfile")
-        if execution_policy is not None and profile.simulator_identity != execution_policy.identity:
+        if (
+            execution_policy is not None
+            and profile is not None
+            and profile.simulator_identity != execution_policy.identity
+        ):
             raise ValueError("Paper profile simulator identity differs from execution policy")
         object.__setattr__(self, "_execution_policy", execution_policy)
         object.__setattr__(self, "_profile", profile)

@@ -488,6 +488,8 @@ def test_offline_parquet_reproduces_the_backtest_fingerprint(tmp_path: Path) -> 
     )
 
     assert first == second == typed
+    assert "warm_replay_seconds" not in first["result"]["execution_provenance"]
+    assert "cold_compile_seconds" not in first["result"]["execution_provenance"]
     assert first["dataset_id"] == manifest["dataset_id"]
     assert first["result"]["bars"] == 1440
     assert len(first["backtest_fingerprint"]) == 64

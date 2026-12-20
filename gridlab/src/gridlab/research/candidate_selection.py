@@ -30,6 +30,7 @@ from gridlab.research.methodology import (
     development_search_binding_identity,
     independent_fold_local_evidence,
 )
+from gridlab.research.qualification_policy import concentration_gate_outcome
 from gridlab.research.development_holdout import (
     DERIVATION_POLICY,
     slice_development_records,
@@ -396,6 +397,10 @@ def _required_manifest_gates(
                 and isinstance(selected_claim, dict)
                 and selected_claim.get("eligible") is True
             )
+        elif mode == "positive_regime_cell_concentration":
+            outcome, detail = concentration_gate_outcome(value, descriptor.get("gate_id"))
+            passed = outcome == "PASSED"
+            gate_detail = f"{source} concentration: {detail}"
         elif mode == "fields":
             expected_fields = descriptor.get("fields", {})
             passed = (

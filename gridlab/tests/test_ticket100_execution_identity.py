@@ -21,6 +21,17 @@ def _identity(spec: dict) -> str:
     )
 
 
+def test_qualification_claim_is_bound_separately_from_execution_identity() -> None:
+    execution = {"symbol": "BTCUSDT", "grid": {"levels": 8}}
+    claimed = {
+        **execution,
+        "qualification_track": "symbol_specific",
+        "qualification_policy_id": "candidate-qualification-policy/v1",
+    }
+    assert _identity(execution) == _identity(claimed)
+    assert _identity(execution) != _identity({**claimed, "grid": {"levels": 9}})
+
+
 def test_execution_identity_resolves_defaults_and_equivalent_venue_rules() -> None:
     omitted = {"symbol": "BTCUSDT", "grid": {"levels": 8}}
     explicit_defaults = {

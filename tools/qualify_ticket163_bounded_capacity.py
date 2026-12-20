@@ -23,7 +23,6 @@ import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -50,7 +49,8 @@ from backend.research_search_parallel import (  # noqa: E402
     current_process_peak_working_set_bytes,
     read_staged_artifact,
 )
-from backend.schemas import GridLabRunRequest, GridLabRunSubmissionSpec  # noqa: E402
+from backend.schemas import BootstrapSpec, GridLabRunRequest  # noqa: E402
+from backend.schemas import GridLabRunSubmissionSpec, GridSpec  # noqa: E402
 from backend.studio_analysis import DatasetAnalysisService  # noqa: E402
 from gridlab.canonical._identity import content_identity  # noqa: E402
 from gridlab.data.binance_panel import read_synchronized_production_archive  # noqa: E402
@@ -66,7 +66,9 @@ WORKER_COUNTS = (2, 1)
 JOB_ID = "ticket163-report-only-capacity"
 PROJECT_ID = "ticket163-report-only-project"
 FIXED_SNAPSHOT_TIME = datetime(2026, 12, 6, tzinfo=timezone.utc)
-OUTPUT_PATH = ROOT / "analysis-reports" / "ticket-163-current-capacity-qualification.json"
+OUTPUT_PATH = (
+    ROOT / "analysis-reports" / "ticket-163-current-capacity-qualification.json"
+)
 
 
 def _git(*args: str) -> str:
@@ -142,7 +144,9 @@ def _fixed_clock_worker(
         )
 
 
-def _make_tasks(archive_root: Path, staging_root: Path) -> tuple[list[SearchWorkerTask], dict[str, Any]]:
+def _make_tasks(
+    archive_root: Path, staging_root: Path
+) -> tuple[list[SearchWorkerTask], dict[str, Any]]:
     archive_facts = ticket161_fixture._write_fixture_archive(
         archive_root, bars=BAR_COUNT
     )
@@ -162,19 +166,19 @@ def _make_tasks(archive_root: Path, staging_root: Path) -> tuple[list[SearchWork
     def specification(levels: int) -> GridLabRunSubmissionSpec:
         return GridLabRunSubmissionSpec(
             initial_cash=10_000.0,
-            grid={
-                "levels": levels,
-                "lower": 98.0,
-                "upper": 102.0,
-                "direction": "neutral",
-                "spacing": "arithmetic",
-            },
-            bootstrap={"base_fraction": 0.0},
+            grid=GridSpec(
+                levels=levels,
+                lower=98.0,
+                upper=102.0,
+                direction="neutral",
+                spacing="arithmetic",
+            ),
+            bootstrap=BootstrapSpec(base_fraction=0.0),
         )
 
     base_spec = specification(4)
     defaults = build_gridlab_studio_configuration()
-    provenance_selection = SimpleNamespace(
+    provenance_selection = research_search.ResearchDataSelection.model_construct(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         requested_start=start,
@@ -185,7 +189,9 @@ def _make_tasks(archive_root: Path, staging_root: Path) -> tuple[list[SearchWork
     )
     provenance = research_search._build_plan_provenance(
         provenance_selection,
-        SimpleNamespace(effective=base_spec.model_dump(mode="json")),
+        research_search.ResearchConfigurationRecord.model_construct(
+            effective=base_spec.model_dump(mode="json")
+        ),
         defaults,
     )
     levels = tuple(range(4, 4 + CONFIGURATION_COUNT))
@@ -266,10 +272,10 @@ def _tree_bytes(root: Path) -> int:
     return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
 
 
-def _profile(worker_count: int, tasks: list[SearchWorkerTask], staging_root: Path) -> dict[str, Any]:
-    profile_tasks = [
-        replace(task, staging_root=str(staging_root)) for task in tasks
-    ]
+def _profile(
+    worker_count: int, tasks: list[SearchWorkerTask], staging_root: Path
+) -> dict[str, Any]:
+    profile_tasks = [replace(task, staging_root=str(staging_root)) for task in tasks]
     started = time.perf_counter()
     coordinator_cpu_started = time.process_time()
     memory_before = _physical_memory()
@@ -360,7 +366,10 @@ def _parity(profiles: list[dict[str, Any]]) -> dict[str, Any]:
     differences = []
     for ordinal in sorted(set(left) | set(right)):
         changed = {
-            field: {"workers_1": left.get(ordinal, {}).get(field), "workers_2": right.get(ordinal, {}).get(field)}
+            field: {
+                "workers_1": left.get(ordinal, {}).get(field),
+                "workers_2": right.get(ordinal, {}).get(field),
+            }
             for field in fields
             if left.get(ordinal, {}).get(field) != right.get(ordinal, {}).get(field)
         }
@@ -425,7 +434,9 @@ def _write_markdown(payload: dict[str, Any], path: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--execute", action="store_true", help="execute the remaining 16-task plan")
+    parser.add_argument(
+        "--execute", action="store_true", help="execute the remaining 16-task plan"
+    )
     parser.add_argument("--output", type=Path, default=OUTPUT_PATH)
     args = parser.parse_args(argv)
     planned_trials = CONFIGURATION_COUNT * len(WORKER_COUNTS)
@@ -463,7 +474,9 @@ def main(argv: list[str] | None = None) -> int:
     failure: str | None = None
     temp_parent = Path(tempfile.gettempdir()).resolve()
     if ROOT == temp_parent or ROOT in temp_parent.parents:
-        raise RuntimeError("qualification temporary directory must be outside the source tree")
+        raise RuntimeError(
+            "qualification temporary directory must be outside the source tree"
+        )
     with tempfile.TemporaryDirectory(
         prefix="ticket163-capacity-", dir=temp_parent
     ) as temporary:
@@ -483,13 +496,15 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             failure = f"{type(exc).__name__}: {exc}"
     coordinator_peak = current_process_peak_working_set_bytes()
-    payload = {
+    payload: dict[str, Any] = {
         "schema": SCHEMA,
         "qualification_status": "COMPLETED" if failure is None else "INCOMPLETE",
         "measured_at_utc": datetime.now(timezone.utc).isoformat(),
         "started_at_utc": started_at,
         "source": source,
-        "qualification_tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "qualification_tool_sha256": hashlib.sha256(
+            Path(__file__).read_bytes()
+        ).hexdigest(),
         "environment": {
             "platform": platform.platform(),
             "python": platform.python_version(),
@@ -508,7 +523,8 @@ def main(argv: list[str] | None = None) -> int:
             },
             "planned_task_attempts_this_run": planned_trials,
             "maximum_additional_attempts_authorized": remaining_attempts,
-            "total_attempts_if_current_plan_completes": PRIOR_TASK_ATTEMPTS + planned_trials,
+            "total_attempts_if_current_plan_completes": PRIOR_TASK_ATTEMPTS
+            + planned_trials,
             "completed_trial_executions": sum(
                 profile["completed_trials"] for profile in profiles
             ),

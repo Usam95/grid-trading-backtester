@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -27,9 +28,14 @@ _ALLOWED_TESTNET_HOSTS = {"testnet.binance.vision", "api1.testnet.binance.vision
 
 
 class TestnetCredential(Protocol):
-    api_key: str
-    api_secret: str
-    rest_base_url: str
+    @property
+    def api_key(self) -> str: ...
+
+    @property
+    def api_secret(self) -> str: ...
+
+    @property
+    def rest_base_url(self) -> str: ...
 
 
 def _now() -> DomainTime:
@@ -100,7 +106,9 @@ class BinanceSpotTestnetRestApi:
             or parsed.hostname not in _ALLOWED_TESTNET_HOSTS
             or parsed.hostname != credential_host
         ):
-            raise ValueError("authenticated Testnet reads require an official Spot Testnet REST host")
+            raise ValueError(
+                "authenticated Testnet reads require an official Spot Testnet REST host"
+            )
         self._transport = transport
         self._credential = credential
         self._recv_window_ms = recv_window_ms
@@ -112,6 +120,21 @@ class BinanceSpotTestnetRestApi:
         self._read_deadline = read_deadline
         self._read_observer = read_observer
         self._on_timestamp_rejected = on_timestamp_rejected
+
+    def observing_reads(
+        self, observer: Callable[[dict[str, object]], None]
+    ) -> BinanceSpotTestnetRestApi:
+        """Return a scoped client sharing the transport, clock and original retry policy."""
+        existing = self._read_observer
+
+        def combined(event: dict[str, object]) -> None:
+            observer(event)
+            if existing is not None:
+                existing(event)
+
+        scoped = copy(self)
+        scoped._read_observer = combined
+        return scoped
 
     def server_time(self) -> TestnetRestEvidence:
         return self._get_public("/api/v3/time")
@@ -248,11 +271,10 @@ class BinanceSpotTestnetRestApi:
         if self._sleep is not None:
             kwargs["sleep"] = self._sleep
         deadlines = tuple(
-            deadline
-            for deadline in (self._read_deadline, read_deadline)
-            if deadline is not None
+            deadline for deadline in (self._read_deadline, read_deadline) if deadline is not None
         )
         if deadlines:
+
             def combined_read_deadline() -> float | None:
                 values = tuple(value for deadline in deadlines if (value := deadline()) is not None)
                 return min(values) if values else None
@@ -271,7 +293,11 @@ class BinanceSpotTestnetRestApi:
         received_at = self._clock()
         if not 200 <= response.status_code < 300:
             error = TestnetApiError(response)
-            if api_key is not None and error.error_code == -1021 and self._on_timestamp_rejected is not None:
+            if (
+                api_key is not None
+                and error.error_code == -1021
+                and self._on_timestamp_rejected is not None
+            ):
                 self._on_timestamp_rejected()
             raise error
         if response.json_body is None:

@@ -27,7 +27,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Callable, Iterator, cast
+from typing import Callable, Iterator, TypedDict, cast
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationObservation
@@ -100,7 +100,7 @@ from gridlab.runtime.isolated import (
     make_engineering_allocation_ingress_item,
 )
 from gridlab.runtime.market_data import MarketDataGeneration, MarketKline
-from gridlab.runtime.paper import PaperModeAdapter
+from gridlab.runtime.paper import PaperModeAdapter, PaperSimulationSnapshot
 from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
 from gridlab.runtime.paper_clock_venue import production_venue_rules_from_exchange_info
 from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
@@ -127,6 +127,26 @@ SHAKEDOWN_PRINCIPAL = ExactDecimal.parse("100", kind="quote_quantity")
 SHAKEDOWN_FEE_RATE = Decimal("0.001")
 SHAKEDOWN_INITIAL_BASE = ExactDecimal.parse("0", kind="base_quantity")
 MAX_ENGINEERING_PAPER_CLOCK_SKEW = timedelta(milliseconds=1500)
+
+
+class _PaperRuntimeOptions(TypedDict):
+    seed: RuntimeSeed
+    ingress_policy: IngressCapacityPolicy
+    engineering_profile: EngineeringPaperProfile
+    engineering_run_context: EngineeringPaperRunContext
+    engineering_execution_policy: EngineeringPaperExecutionPolicy
+    paper_capital_safety_policy: PaperCapitalSafetyPolicy
+    engineering_safety_source_policy: BinanceSafetySourcePolicyV1
+    paper_liquidation_cost_policy: PaperLiquidationCostPolicyV1
+    paper_valuation_maximum_age: timedelta
+    market_data_generation_identity: str
+    paper_market_freshness_policy: BinanceAggregateTradeReconciliationPolicy
+
+
+class _LiquidationValues(TypedDict):
+    fee_asset: str
+    quote_fee_rate: ExactDecimal
+    price_impact_rate: ExactDecimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,7 +356,7 @@ def build_engineering_paper_shakedown_plan(
     )
     market_policy = _market_policy()
     safety_source_policy = _safety_source_policy()
-    liquidation_values = {
+    liquidation_values: _LiquidationValues = {
         "fee_asset": PAPER_QUOTE_ASSET,
         "quote_fee_rate": ExactDecimal.parse("0.001", kind="rate"),
         "price_impact_rate": ExactDecimal.parse("0.002", kind="rate"),
@@ -348,6 +368,7 @@ def build_engineering_paper_shakedown_plan(
             "engineering-paper-liquidation-cost-policy/v1", liquidation_values
         ),
     )
+    assert activation.epoch is not None
     observation = activation.epoch.observation
     return EngineeringPaperShakedownPlan(
         adaptation_policy=configuration.adaptation_policy,
@@ -404,7 +425,7 @@ def launch_local_engineering_paper(
     )
     stop_event = threading.Event()
     runtime: SQLiteModeIsolatedRuntime | None = None
-    runtime_options: dict[str, object] | None = None
+    runtime_options: _PaperRuntimeOptions | None = None
     active_records_iterator: Iterator[object] | None = None
     runner_result: BinanceRunnerResult | None = None
     active_runtime_started_at: DomainTime | None = None
@@ -524,6 +545,7 @@ def launch_local_engineering_paper(
             initial_base_holdings=SHAKEDOWN_INITIAL_BASE,
             initial_quote_holdings=SHAKEDOWN_CAPITAL,
         )
+        assert epoch.plan.maximum_planned_inventory is not None
         capital_policy = PaperCapitalSafetyPolicy(
             run_id=run_id,
             allocation_id=allocation_id,
@@ -1010,7 +1032,7 @@ def _parse_initial_kline_history(
         + server_delta.seconds * 1000
         + server_delta.microseconds // 1000
     )
-    parsed_rows: list[tuple[list[object], str, str]] = []
+    parsed_rows: list[tuple[tuple[int, str, str, str, str, str, int], str, str]] = []
     previous_open_time: int | None = None
     for row in rows:
         if (
@@ -1033,7 +1055,13 @@ def _parse_initial_kline_history(
         previous_open_time = open_time_ms
         row_payload = json.dumps(row, separators=(",", ":"), ensure_ascii=False)
         row_hash = hashlib.sha256(row_payload.encode("utf-8")).hexdigest()
-        parsed_rows.append((row, row_payload, row_hash))
+        parsed_rows.append(
+            (
+                (open_time_ms, row[1], row[2], row[3], row[4], row[5], close_time_ms),
+                row_payload,
+                row_hash,
+            )
+        )
 
     closed_rows = [item for item in parsed_rows if item[0][6] < server_time_ms]
     if len(closed_rows) < ADAPTATION_CANDLE_COUNT:
@@ -1206,6 +1234,7 @@ def _runtime_seed(
     execution_policy: EngineeringPaperExecutionPolicy,
     capital_policy: PaperCapitalSafetyPolicy,
 ) -> RuntimeSeed:
+    assert epoch.plan.maximum_planned_inventory is not None
     capital = CapitalCommitmentFacts(
         schema_version="capital-commitment-facts/v1",
         allocation_fingerprint=content_identity(
@@ -1351,7 +1380,7 @@ def _certified_duration_met(
 def _collect_run_evidence(
     *,
     runtime: SQLiteModeIsolatedRuntime,
-    runtime_options: dict[str, object],
+    runtime_options: _PaperRuntimeOptions,
     database_path: Path,
     profile: EngineeringPaperProfile,
     context: EngineeringPaperRunContext,
@@ -1448,6 +1477,7 @@ def _collect_run_evidence(
         and recovery_ok
     )
     run_state = "BOUNDED_PAPER_RUN_COMPLETED" if bounded_completion else "PAPER_RUN_REQUIRES_REVIEW"
+    assert plan.activation.epoch is not None
     return {
         "schema_version": "engineering-paper-shakedown-report/v2",
         "run_state": run_state,
@@ -1803,6 +1833,15 @@ def _startup_failure_report(
     }
 
 
+def _snapshot_fee_totals(snapshot: PaperSimulationSnapshot) -> dict[str, str]:
+    if not snapshot.state.fills:
+        return {}
+    if snapshot.fee_asset is None:
+        raise ValueError("Engineering Paper fills require a declared fee asset")
+    total = sum((fill.fee for fill in snapshot.state.fills), Decimal(0))
+    return {snapshot.fee_asset: str(total)}
+
+
 def _load_paper_snapshot(
     *,
     database_path: Path,
@@ -1829,9 +1868,6 @@ def _load_paper_snapshot(
         return {"exists": False, "integrity_passed": False}
     engine = store.restore_engine(snapshot)
     integrity = engine.check_integrity()
-    fees: dict[str, Decimal] = defaultdict(Decimal)
-    for fill in snapshot.state.fills:
-        fees[fill.fee_asset] += fill.fee_quantity
     return {
         "exists": True,
         "snapshot_identity": integrity.snapshot_identity,
@@ -1841,7 +1877,7 @@ def _load_paper_snapshot(
         "fill_count": integrity.fill_count,
         "base_holdings": str(integrity.base_holdings),
         "quote_holdings": str(integrity.quote_holdings),
-        "fees_by_asset": {key: str(value) for key, value in sorted(fees.items())},
+        "fees_by_asset": _snapshot_fee_totals(snapshot),
         "frozen": integrity.frozen,
     }
 

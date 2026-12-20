@@ -99,6 +99,8 @@ _HANDOFF_DERIVED_IDENTITIES = frozenset(
 _EXECUTION_IDENTITIES = REQUIRED_FREEZE_IDENTITIES - _HANDOFF_DERIVED_IDENTITIES
 TICKET113_HANDOFF_VERIFICATION_VERSION = "ticket113-independent-fold-local/v1"
 TICKET118_HANDOFF_VERIFICATION_VERSION = "ticket118-independent-fold-local/v2"
+
+
 def _identity(schema: str, value: object) -> str:
     raw = json.dumps(
         {"schema": schema, "value": value},
@@ -524,9 +526,15 @@ class HoldoutFreeze:
             raise ValueError("Ticket 18 recommended candidate is not an eligible family finalist")
         qualification_track = finalist.get("qualification_track")
         qualification_policy_id = finalist.get("qualification_policy_id")
-        if not isinstance(qualification_track, str) or qualification_track not in QUALIFICATION_TRACKS:
+        if (
+            not isinstance(qualification_track, str)
+            or qualification_track not in QUALIFICATION_TRACKS
+        ):
             raise ValueError("Ticket 18 finalist qualification track is missing or unsupported")
-        if not isinstance(qualification_policy_id, str) or qualification_policy_id != QUALIFICATION_POLICY_ID:
+        if (
+            not isinstance(qualification_policy_id, str)
+            or qualification_policy_id != QUALIFICATION_POLICY_ID
+        ):
             raise ValueError("Ticket 18 finalist qualification policy is missing or unsupported")
         if (
             selection.get("qualification_track") != qualification_track
@@ -679,7 +687,7 @@ class HoldoutFreeze:
         holdout_start = _time(raw_holdout_start, "holdout_start").isoformat()
         holdout_end = _time(raw_holdout_end, "holdout_end_exclusive").isoformat()
         handoff_id = _identity(
-            "ticket20-candidate-handoff/v4",
+            _CANDIDATE_HANDOFF_IDENTITY_VERSION,
             {
                 "candidate_id": candidate_id,
                 "selection_artifact_id": selection_id,
@@ -1212,6 +1220,9 @@ def _freeze_identity_payload(freeze: HoldoutFreeze) -> dict[str, object]:
     return payload
 
 
+_CANDIDATE_HANDOFF_IDENTITY_VERSION = "ticket20-candidate-handoff/v4"
+
+
 def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
     if (
         freeze.schema not in {"holdout-freeze/v2", "holdout-freeze/v3"}
@@ -1247,7 +1258,7 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
     if expected_candidate != freeze.candidate_id:
         raise ValueError("candidate freeze does not bind the exact Ticket 18 finalist")
     expected_handoff = _identity(
-        "ticket20-candidate-handoff/v3",
+        _CANDIDATE_HANDOFF_IDENTITY_VERSION,
         {
             "candidate_id": freeze.candidate_id,
             "selection_artifact_id": freeze.identities["candidate_selection_artifact"],

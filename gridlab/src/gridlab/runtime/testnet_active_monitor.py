@@ -154,7 +154,9 @@ class TestnetActiveRunMonitor:
         self._initial_failed_reasons = initial_failed_reasons
         self._last_reasons: tuple[str, ...] = ()
         self._last_unknown: tuple[str, ...] = ("before_first_monitor_sample",)
-        self._intervals: deque[tuple[int, int, tuple[str, ...], tuple[str, ...]]] = deque(maxlen=_MAX_INTERVALS)
+        self._intervals: deque[tuple[int, int, tuple[str, ...], tuple[str, ...]]] = deque(
+            maxlen=_MAX_INTERVALS
+        )
         self._discarded = 0
         self._durations: Counter[str] = Counter()
         self._cause_counts: Counter[str] = Counter()
@@ -222,7 +224,9 @@ class TestnetActiveRunMonitor:
                 # is outside that window and receives no readiness credit.
                 self._started = self._next_due = now
                 self._start_on_first_sample = False
-                self._provenance["active_since_utc"] = self._wall_clock().astimezone(timezone.utc).isoformat()
+                self._provenance["active_since_utc"] = (
+                    self._wall_clock().astimezone(timezone.utc).isoformat()
+                )
             elapsed = min(self.active_seconds, max(0.0, now - self._started))
             observed = now if evidence_observed_monotonic is None else evidence_observed_monotonic
             try:
@@ -241,7 +245,9 @@ class TestnetActiveRunMonitor:
                 self._database_path = Path(candidate_database)
             self._record_sample(
                 round(elapsed * _MICROSECONDS),
-                tuple(sorted(set(reasons))), tuple(sorted(set(unknown_reasons))), safe_details,
+                tuple(sorted(set(reasons))),
+                tuple(sorted(set(unknown_reasons))),
+                safe_details,
                 round(max(0.0, valid_for_seconds - facts_age_at_record) * _MICROSECONDS),
                 sample_diagnostics={
                     "sample_count": self._samples + 1,
@@ -249,17 +255,30 @@ class TestnetActiveRunMonitor:
                     "callback_lateness_ms": round(max(0.0, observed - self._next_due) * 1000, 3),
                     "fact_age_at_record_ms": round(facts_age_at_record * 1000, 3),
                     **{
-                        key: safe_details[key] for key in (
-                            "decision_at_utc", "quote_identity", "quote_source",
-                            "quote_received_at_utc", "closed_kline_identity",
-                            "closed_kline_received_at_utc", "account_evidence_identity",
-                            "account_received_at_utc", "clock_evidence_ids",
-                            "allocation_processing_position", "source_evidence_hold_seconds",
-                            "runtime_processing_ms", "clock_refresh_ms", "account_and_kline_refresh_ms",
-                            "clock_worker_pending", "clock_worker_last_ms",
-                            "previous_dispatch_ms", "previous_monitor_capture_ms",
-                            "public_transport_gap", "private_transport_gap",
-                        ) if key in safe_details
+                        key: safe_details[key]
+                        for key in (
+                            "decision_at_utc",
+                            "quote_identity",
+                            "quote_source",
+                            "quote_received_at_utc",
+                            "closed_kline_identity",
+                            "closed_kline_received_at_utc",
+                            "account_evidence_identity",
+                            "account_received_at_utc",
+                            "clock_evidence_ids",
+                            "allocation_processing_position",
+                            "source_evidence_hold_seconds",
+                            "runtime_processing_ms",
+                            "clock_refresh_ms",
+                            "account_and_kline_refresh_ms",
+                            "clock_worker_pending",
+                            "clock_worker_last_ms",
+                            "previous_dispatch_ms",
+                            "previous_monitor_capture_ms",
+                            "public_transport_gap",
+                            "private_transport_gap",
+                        )
+                        if key in safe_details
                     },
                 },
             )
@@ -274,7 +293,9 @@ class TestnetActiveRunMonitor:
                 index = self._interval_written + 1
                 destination = self._interval_path(index)
                 snapshot = self._snapshot("active", elapsed)
-                snapshot["readiness_at_interval_boundary"] = self.qualification_at(int(index * _SNAPSHOT_SECONDS))
+                snapshot["readiness_at_interval_boundary"] = self.qualification_at(
+                    int(index * _SNAPSHOT_SECONDS)
+                )
                 if not self._write(destination, snapshot):
                     break
                 self._interval_written = index
@@ -283,17 +304,20 @@ class TestnetActiveRunMonitor:
             while self._hourly_summaries and self._hour_written < due_hour:
                 hour = self._hour_written + 1
                 path = self.path.with_name(f"{self.path.stem}.hour-{hour:04d}.json")
-                if not self._write(path, {
-                    "schema_version": "testnet-exploratory-hour/v1",
-                    "hour": hour,
-                    "observed_at_utc": self._wall_clock().astimezone(timezone.utc).isoformat(),
-                    "readiness_at_hour_boundary": self.qualification_at(hour * 3600),
-                    "samples": self._samples,
-                    "latest_redacted_details": self._last_details,
-                    "resources": dict(self._last_resource_sample),
-                    "sqlite": _sqlite_sizes(self._database_path),
-                    "provenance": self._provenance,
-                }):
+                if not self._write(
+                    path,
+                    {
+                        "schema_version": "testnet-exploratory-hour/v1",
+                        "hour": hour,
+                        "observed_at_utc": self._wall_clock().astimezone(timezone.utc).isoformat(),
+                        "readiness_at_hour_boundary": self.qualification_at(hour * 3600),
+                        "samples": self._samples,
+                        "latest_redacted_details": self._last_details,
+                        "resources": dict(self._last_resource_sample),
+                        "sqlite": _sqlite_sizes(self._database_path),
+                        "provenance": self._provenance,
+                    },
+                ):
                     break
                 self._hour_written = hour
                 written.append(path)
@@ -337,21 +361,27 @@ class TestnetActiveRunMonitor:
 
     def write_first_hour_checkpoint(self, report: dict[str, Any]) -> bool:
         destination = self.path.with_name(f"{self.path.stem}.first-hour.json")
-        return self._write(destination, {
-            "schema_version": "testnet-first-hour-checkpoint/v1",
-            "observed_at_utc": self._wall_clock().astimezone(timezone.utc).isoformat(),
-            "provenance": self._provenance,
-            **report,
-        })
+        return self._write(
+            destination,
+            {
+                "schema_version": "testnet-first-hour-checkpoint/v1",
+                "observed_at_utc": self._wall_clock().astimezone(timezone.utc).isoformat(),
+                "provenance": self._provenance,
+                **report,
+            },
+        )
 
     def write_kline_conflict(self, index: int, details: dict[str, Any]) -> bool:
         destination = self.path.with_name(f"{self.path.stem}.kline-conflict-{index:04d}.json")
-        return self._write(destination, {
-            "schema_version": "testnet-kline-overlap-conflict/v1",
-            "observed_at_utc": self._wall_clock().astimezone(timezone.utc).isoformat(),
-            "provenance": self._provenance,
-            "details": details,
-        })
+        return self._write(
+            destination,
+            {
+                "schema_version": "testnet-kline-overlap-conflict/v1",
+                "observed_at_utc": self._wall_clock().astimezone(timezone.utc).isoformat(),
+                "provenance": self._provenance,
+                "details": details,
+            },
+        )
 
     @staticmethod
     def _classification(failed: tuple[str, ...], unknown: tuple[str, ...]) -> str:
@@ -360,7 +390,10 @@ class TestnetActiveRunMonitor:
         return "unknown" if unknown else "ready"
 
     def _append_interval(
-        self, end: int, failed: tuple[str, ...], unknown: tuple[str, ...],
+        self,
+        end: int,
+        failed: tuple[str, ...],
+        unknown: tuple[str, ...],
     ) -> None:
         start = self._accounted_until
         if end <= start:
@@ -383,28 +416,43 @@ class TestnetActiveRunMonitor:
         self._intervals.append((start, end, failed, unknown))
 
     def _record_sample(
-        self, elapsed: int, reasons: tuple[str, ...], unknown: tuple[str, ...],
-        details: dict[str, Any], lifetime: int, *, sample_diagnostics: dict[str, Any],
+        self,
+        elapsed: int,
+        reasons: tuple[str, ...],
+        unknown: tuple[str, ...],
+        details: dict[str, Any],
+        lifetime: int,
+        *,
+        sample_diagnostics: dict[str, Any],
     ) -> None:
         prior = self._classification(self._last_reasons, self._last_unknown)
         next_classification = self._classification(reasons, unknown)
         if not self._samples:
             self._append_interval(
-                elapsed, self._initial_failed_reasons, ("before_first_monitor_sample",),
+                elapsed,
+                self._initial_failed_reasons,
+                ("before_first_monitor_sample",),
             )
         else:
-            self._append_interval(min(elapsed, self._valid_until), self._last_reasons, self._last_unknown)
+            self._append_interval(
+                min(elapsed, self._valid_until), self._last_reasons, self._last_unknown
+            )
             if elapsed > self._valid_until:
                 self._coverage_gap_count += 1
-                self._coverage_gaps.append({
-                    "elapsed_from_seconds": self._valid_until / _MICROSECONDS,
-                    "elapsed_to_seconds": elapsed / _MICROSECONDS,
-                    "previous_sample": self._last_sample_diagnostics,
-                    "next_sample": sample_diagnostics,
-                    "last_snapshot_write_ms": self._last_write_ms,
-                })
+                self._coverage_gaps.append(
+                    {
+                        "elapsed_from_seconds": self._valid_until / _MICROSECONDS,
+                        "elapsed_to_seconds": elapsed / _MICROSECONDS,
+                        "previous_sample": self._last_sample_diagnostics,
+                        "next_sample": sample_diagnostics,
+                        "last_snapshot_write_ms": self._last_write_ms,
+                    }
+                )
             self._append_interval(elapsed, (), ("monitor_coverage_expired",))
-        if prior != next_classification or (self._last_reasons, self._last_unknown) != (reasons, unknown):
+        if prior != next_classification or (self._last_reasons, self._last_unknown) != (
+            reasons,
+            unknown,
+        ):
             self._transition_counts[
                 f"{prior}:{'|'.join(self._last_reasons or self._last_unknown)}"
                 f"->{next_classification}:{'|'.join(reasons or unknown)}"
@@ -418,7 +466,9 @@ class TestnetActiveRunMonitor:
         marked = details.get("marked_equity_quote")
         if isinstance(marked, (int, float)) and math.isfinite(marked) and marked > 0:
             self._marked_high = max(self._marked_high or marked, marked)
-            self._maximum_drawdown = max(self._maximum_drawdown, (self._marked_high - marked) / self._marked_high)
+            self._maximum_drawdown = max(
+                self._maximum_drawdown, (self._marked_high - marked) / self._marked_high
+            )
         stride = max(1, math.ceil(self.active_seconds / 4096))
         if self._samples % stride:
             return
@@ -445,10 +495,15 @@ class TestnetActiveRunMonitor:
             self._peak_rss = max(self._peak_rss or rss, rss)
         threads = values.get("thread_count")
         if isinstance(threads, int) and threads >= 0:
-            self._thread_min = threads if self._thread_min is None else min(self._thread_min, threads)
-            self._thread_max = threads if self._thread_max is None else max(self._thread_max, threads)
+            self._thread_min = (
+                threads if self._thread_min is None else min(self._thread_min, threads)
+            )
+            self._thread_max = (
+                threads if self._thread_max is None else max(self._thread_max, threads)
+            )
         self._last_resource_sample = {
-            key: value for key, value in values.items()
+            key: value
+            for key, value in values.items()
             if value is None or isinstance(value, (int, float))
         }
 
@@ -478,7 +533,9 @@ class TestnetActiveRunMonitor:
         resources = dict(self._last_resource_sample)
         if self._samples > 1:
             resources["cpu_seconds_delta"] = round(self._cpu_seconds_delta, 6)
-            resources["mean_cpu_percent"] = round(self._cpu_seconds_delta * 100 / elapsed, 3) if elapsed else None
+            resources["mean_cpu_percent"] = (
+                round(self._cpu_seconds_delta * 100 / elapsed, 3) if elapsed else None
+            )
         if self._peak_rss is not None:
             resources["peak_rss_bytes"] = self._peak_rss
         resources["thread_count_min"] = self._thread_min
@@ -506,15 +563,18 @@ class TestnetActiveRunMonitor:
                 "current_reasons": list(self._last_reasons or ()),
                 "current_unknown_reasons": list(self._last_unknown),
                 "intervals": [
-                    {"start_seconds": start / _MICROSECONDS, "end_seconds": end / _MICROSECONDS,
-                     "failed": failed, "unknown": missing}
+                    {
+                        "start_seconds": start / _MICROSECONDS,
+                        "end_seconds": end / _MICROSECONDS,
+                        "failed": failed,
+                        "unknown": missing,
+                    }
                     for start, end, failed, missing in intervals
                 ],
                 "discarded_intervals": self._discarded + (len(self._intervals) - len(intervals)),
             },
             "numeric_samples": {
-                key: self._distribution(values)
-                for key, values in sorted(self._numeric.items())
+                key: self._distribution(values) for key, values in sorted(self._numeric.items())
             },
             "latest_redacted_details": self._last_details,
             "coverage_gap_diagnostics": {
@@ -558,7 +618,9 @@ class TestnetActiveRunMonitor:
         }
 
     def _interval_path(self, index: int) -> Path:
-        return self.path.with_name(f"{self.path.stem}.interval-{index:04d}{self.path.suffix or '.json'}")
+        return self.path.with_name(
+            f"{self.path.stem}.interval-{index:04d}{self.path.suffix or '.json'}"
+        )
 
     @staticmethod
     def _atomic_write(destination: Path, payload: dict[str, Any]) -> None:
@@ -566,8 +628,13 @@ class TestnetActiveRunMonitor:
         temporary: str | None = None
         try:
             with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", newline="\n", delete=False,
-                dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp",
+                mode="w",
+                encoding="utf-8",
+                newline="\n",
+                delete=False,
+                dir=destination.parent,
+                prefix=f".{destination.name}.",
+                suffix=".tmp",
             ) as handle:
                 temporary = handle.name
                 json.dump(payload, handle, sort_keys=True, indent=2, allow_nan=False)

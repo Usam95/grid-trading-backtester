@@ -560,7 +560,9 @@ def build_grid_trade_evidence(
                     grid_plan_epoch_id=record.grid_plan_epoch_id,
                     planned_prices=[
                         _text(price)
-                        for price in (record.validation_details or {}).get("planned_prices", ())
+                        for price in (record.validation_details or {}).get(
+                            "planned_prices", ()
+                        )
                     ],
                     epoch_index=record.epoch_index,
                     previous_epoch_index=record.previous_epoch_index,
@@ -611,7 +613,9 @@ def build_grid_trade_evidence(
                     to_epoch_index=record.activated_epoch_index,
                     decision_outcome=record.decision_outcome,
                     status=record.status,
-                    reason=record.failure_reason or record.validation_reason or record.reason,
+                    reason=record.failure_reason
+                    or record.validation_reason
+                    or record.reason,
                     regime_state=record.regime_state,
                     validation_passed=record.validation_passed,
                 )

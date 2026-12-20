@@ -292,7 +292,12 @@ class BinanceSafetySourceCollector:
             entry.get("filters"),
         )
         if (
-            not all(isinstance(item, str) and item for item in (status, base, quote))
+            not isinstance(status, str)
+            or not status
+            or not isinstance(base, str)
+            or not base
+            or not isinstance(quote, str)
+            or not quote
             or base == quote
         ):
             raise BinancePublicProtocolError("exchangeInfo symbol asset/status metadata is invalid")

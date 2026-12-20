@@ -1198,8 +1198,7 @@ class SqliteStudioRunStore:
         ticket16_schema_objects = {
             (str(row[0]), str(row[1]))
             for row in self._connection.execute(
-                "SELECT type, name FROM sqlite_master "
-                "WHERE name IN (?, ?, ?)",
+                "SELECT type, name FROM sqlite_master WHERE name IN (?, ?, ?)",
                 (
                     "studio_ticket16_candidate_evidence_jobs",
                     "studio_ticket16_candidate_jobs_scope_idx",
@@ -1234,7 +1233,9 @@ class SqliteStudioRunStore:
             ).fetchall()
         )
         if columns != ("job_id", "trial_ordinal", "trial_json", "result_json"):
-            raise RuntimeError("research-search trial ledger schema shape is incompatible")
+            raise RuntimeError(
+                "research-search trial ledger schema shape is incompatible"
+            )
         migration = self._connection.execute(
             f"SELECT source_version, target_version, checksum "
             f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
@@ -1248,7 +1249,9 @@ class SqliteStudioRunStore:
             _SEARCH_TRIAL_LEDGER_MIGRATION_CHECKSUM,
         )
         if migration != expected:
-            raise RuntimeError("research-search trial ledger migration checksum mismatch")
+            raise RuntimeError(
+                "research-search trial ledger migration checksum mismatch"
+            )
         return True
 
     def _ensure_search_trial_ledger_schema(self) -> None:
@@ -1271,7 +1274,9 @@ class SqliteStudioRunStore:
             ).fetchall()
         )
         if columns != ("job_id", "trial_ordinal", "trial_json", "result_json"):
-            raise RuntimeError("research-search trial ledger schema shape is incompatible")
+            raise RuntimeError(
+                "research-search trial ledger schema shape is incompatible"
+            )
         migration = self._connection.execute(
             f"SELECT source_version, target_version, checksum "
             f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
@@ -1283,7 +1288,9 @@ class SqliteStudioRunStore:
             _SEARCH_TRIAL_LEDGER_MIGRATION_CHECKSUM,
         )
         if migration is not None and migration != expected:
-            raise RuntimeError("research-search trial ledger migration checksum mismatch")
+            raise RuntimeError(
+                "research-search trial ledger migration checksum mismatch"
+            )
         if migration is None:
             self._connection.execute(
                 f"""
@@ -2018,11 +2025,7 @@ class SqliteStudioRunStore:
             ),
             max_attempts=max(
                 1,
-                int(
-                    metadata.get(
-                        "max_attempts", RESEARCH_SEARCH_MAX_ATTEMPTS
-                    )
-                ),
+                int(metadata.get("max_attempts", RESEARCH_SEARCH_MAX_ATTEMPTS)),
             ),
             failure_kind=(
                 metadata.get("failure_kind")
@@ -2175,6 +2178,12 @@ class SqliteStudioRunStore:
                 "invalid_trials": lifecycle.invalid_trials,
                 "duplicate_trials": lifecycle.duplicate_trials,
                 "rejected_trials": lifecycle.rejected_trials,
+                "executed_trials": lifecycle.metadata.get(
+                    "executed_trials", job.executed_trials
+                ),
+                "reused_trials": lifecycle.metadata.get(
+                    "reused_trials", job.reused_trials
+                ),
                 "configured_workers": lifecycle.configured_workers,
                 "active_workers": lifecycle.active_workers,
                 "queued_trials": lifecycle.queued_trials,
@@ -2349,9 +2358,7 @@ class SqliteStudioRunStore:
             (job.id, trial.ordinal, trial_json, result_json),
         )
 
-    def _ensure_search_trial_rows_in_transaction(
-        self, job: ResearchSearchJob
-    ) -> None:
+    def _ensure_search_trial_rows_in_transaction(self, job: ResearchSearchJob) -> None:
         existing = {
             int(row[0])
             for row in self._connection.execute(
@@ -2371,9 +2378,7 @@ class SqliteStudioRunStore:
                 (job.id, trial.ordinal, trial_json, result_json),
             )
 
-    def _replace_search_trial_rows_in_transaction(
-        self, job: ResearchSearchJob
-    ) -> None:
+    def _replace_search_trial_rows_in_transaction(self, job: ResearchSearchJob) -> None:
         trial_ordinals = {trial.ordinal for trial in job.trials}
         existing_ordinals = {
             int(row[0])
@@ -2426,9 +2431,7 @@ class SqliteStudioRunStore:
         elif job.trials:
             expected_ordinals = {trial.ordinal for trial in job.trials}
         else:
-            expected_count = max(
-                job.planned_trials, job.preview.generated_trial_count
-            )
+            expected_count = max(job.planned_trials, job.preview.generated_trial_count)
             expected_ordinals = set(range(expected_count))
         if normalized_ordinals != expected_ordinals:
             raise ResultArtifactIntegrityError(
@@ -2519,8 +2522,7 @@ class SqliteStudioRunStore:
         if not rows:
             return job
         results = {
-            int(ordinal): json.loads(result_json)
-            for ordinal, result_json in rows
+            int(ordinal): json.loads(result_json) for ordinal, result_json in rows
         }
         return job.model_copy(
             update={
@@ -3259,11 +3261,11 @@ class SqliteStudioRunStore:
                 raise ProjectRevisionConflictError(expected_revision, 0)
             current = ResearchProject.model_validate(json.loads(row[0]))
             if current.revision != expected_revision:
-                raise ProjectRevisionConflictError(
-                    expected_revision, current.revision
-                )
+                raise ProjectRevisionConflictError(expected_revision, current.revision)
             if preserve_resume_step:
-                project = project.model_copy(update={"resume_step": current.resume_step})
+                project = project.model_copy(
+                    update={"resume_step": current.resume_step}
+                )
             cursor = self._connection.execute(
                 "UPDATE studio_research_projects "
                 "SET updated_at = ?, payload_json = ? WHERE project_id = ?",
@@ -4863,7 +4865,9 @@ class SqliteStudioRunStore:
                 "WHERE job_id = ? ORDER BY trial_ordinal LIMIT ? OFFSET ?",
                 (job_id, limit, offset),
             ).fetchall()
-            return [ResearchSearchTrial.model_validate_json(row[0]) for row in rows], trial_count
+            return [
+                ResearchSearchTrial.model_validate_json(row[0]) for row in rows
+            ], trial_count
         summary_table = self._connection.execute(
             "SELECT summary_json FROM studio_research_search_job_summaries "
             "WHERE job_id = ?",
@@ -4889,7 +4893,9 @@ class SqliteStudioRunStore:
             """,
             (job_id, offset, limit),
         ).fetchall()
-        return [ResearchSearchTrial.model_validate_json(row[0]) for row in rows], trial_count
+        return [
+            ResearchSearchTrial.model_validate_json(row[0]) for row in rows
+        ], trial_count
 
     def _read_search_trial_in_transaction(
         self, job_id: str, ordinal: int
@@ -5652,9 +5658,8 @@ class SqliteStudioRunStore:
             raise ResultArtifactIntegrityError(
                 f"unsupported immutable artifact schema: {existing_schema_version}"
             )
-        if (
-            existing_schema_version is not None
-            and is_shared_market_artifact_schema(existing_schema_version)
+        if existing_schema_version is not None and is_shared_market_artifact_schema(
+            existing_schema_version
         ):
             target_schema = existing_schema_version
         elif is_shared_market_artifact_schema(record.get("schema_version")):
@@ -5667,6 +5672,10 @@ class SqliteStudioRunStore:
             or is_shared_market_artifact_schema(record.get("schema_version"))
         ):
             storage_version = shared_market_storage_version(target_schema)
+            if storage_version is None:
+                raise ResultArtifactIntegrityError(
+                    "unsupported shared market storage version"
+                )
             record = prepare_shared_market_artifact_record(
                 record,
                 dataset_identity=str(job.identity.dataset or ""),
@@ -5796,10 +5805,18 @@ class SqliteStudioRunStore:
                 expected_market = tuple(
                     chunk[key]
                     for key in (
-                        "storage_version", "dataset_identity", "range_identity",
-                        "chunk_index", "start_bar_index", "end_bar_index", "bar_count",
-                        "content_digest", "content_byte_length", "payload_digest",
-                        "payload_byte_length", "payload_blob",
+                        "storage_version",
+                        "dataset_identity",
+                        "range_identity",
+                        "chunk_index",
+                        "start_bar_index",
+                        "end_bar_index",
+                        "bar_count",
+                        "content_digest",
+                        "content_byte_length",
+                        "payload_digest",
+                        "payload_byte_length",
+                        "payload_blob",
                     )
                 )
                 existing_market = self._connection.execute(
@@ -5827,10 +5844,11 @@ class SqliteStudioRunStore:
                         )
                 elif tuple(existing_market) != expected_market:
                     raise ResultArtifactIntegrityError(
-                        "immutable shared market chunk changed: "
-                        f"{chunk['content_key']}"
+                        f"immutable shared market chunk changed: {chunk['content_key']}"
                     )
-            chunks_by_index = {int(chunk["chunk_index"]): chunk for chunk in exact_chunks}
+            chunks_by_index = {
+                int(chunk["chunk_index"]): chunk for chunk in exact_chunks
+            }
             for chunk in trial_value_chunks:
                 logical_chunk = chunks_by_index.get(int(chunk["chunk_index"]))
                 if logical_chunk is None:
@@ -5840,11 +5858,19 @@ class SqliteStudioRunStore:
                 expected_trial_values = tuple(
                     chunk[key]
                     for key in (
-                        "storage_version", "market_content_key", "start_bar_index",
-                        "end_bar_index", "bar_count", "logical_content_digest",
-                        "logical_content_byte_length", "logical_payload_digest",
-                        "logical_payload_byte_length", "content_digest",
-                        "content_byte_length", "payload_digest", "payload_byte_length",
+                        "storage_version",
+                        "market_content_key",
+                        "start_bar_index",
+                        "end_bar_index",
+                        "bar_count",
+                        "logical_content_digest",
+                        "logical_content_byte_length",
+                        "logical_payload_digest",
+                        "logical_payload_byte_length",
+                        "content_digest",
+                        "content_byte_length",
+                        "payload_digest",
+                        "payload_byte_length",
                         "payload_blob",
                     )
                 )
@@ -5868,14 +5894,13 @@ class SqliteStudioRunStore:
                         "payload_digest, payload_byte_length, payload_blob) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
-                            record["artifact_id"], chunk["chunk_index"],
+                            record["artifact_id"],
+                            chunk["chunk_index"],
                             *expected_trial_values,
                         ),
                     )
                     if self._artifact_write_hook is not None:
-                        self._artifact_write_hook(
-                            f"exact-chunk:{chunk['chunk_index']}"
-                        )
+                        self._artifact_write_hook(f"exact-chunk:{chunk['chunk_index']}")
                 elif tuple(existing_trial_values) != expected_trial_values:
                     raise ResultArtifactIntegrityError(
                         "immutable shared trial-value chunk changed: "
@@ -5885,8 +5910,10 @@ class SqliteStudioRunStore:
                     chunk["start_bar_index"] != logical_chunk["start_bar_index"]
                     or chunk["end_bar_index"] != logical_chunk["end_bar_index"]
                     or chunk["bar_count"] != logical_chunk["bar_count"]
-                    or chunk["logical_content_digest"] != logical_chunk["content_digest"]
-                    or chunk["logical_payload_digest"] != logical_chunk["payload_digest"]
+                    or chunk["logical_content_digest"]
+                    != logical_chunk["content_digest"]
+                    or chunk["logical_payload_digest"]
+                    != logical_chunk["payload_digest"]
                 ):
                     raise ResultArtifactIntegrityError(
                         "shared trial-value chunk disagrees with logical descriptor"
@@ -5912,10 +5939,14 @@ class SqliteStudioRunStore:
                 )
             for chunk in exact_chunks:
                 expected_chunk = (
-                    chunk["start_bar_index"], chunk["end_bar_index"],
-                    chunk["bar_count"], chunk["content_digest"],
-                    chunk["content_byte_length"], chunk["payload_digest"],
-                    chunk["payload_byte_length"], chunk["payload_blob"],
+                    chunk["start_bar_index"],
+                    chunk["end_bar_index"],
+                    chunk["bar_count"],
+                    chunk["content_digest"],
+                    chunk["content_byte_length"],
+                    chunk["payload_digest"],
+                    chunk["payload_byte_length"],
+                    chunk["payload_blob"],
                 )
                 existing_chunk = self._connection.execute(
                     "SELECT start_bar_index, end_bar_index, bar_count, content_digest, "
@@ -6242,9 +6273,12 @@ class SqliteStudioRunStore:
         storage_version: str,
     ) -> dict[str, Any]:
         engine = payload.get("engine")
-        reference = engine.get("price_curve_reference") if isinstance(engine, dict) else None
+        reference = (
+            engine.get("price_curve_reference") if isinstance(engine, dict) else None
+        )
         if reference is None:
             return payload
+        engine = cast(dict[str, Any], engine)
         descriptor_fields = {
             "content_key",
             "chunk_index",
@@ -6280,9 +6314,10 @@ class SqliteStudioRunStore:
         reference_payload = {
             key: value for key, value in reference.items() if key != "manifest_identity"
         }
-        if reference.get("manifest_identity") != hashlib.sha256(
-            canonical_json(reference_payload)
-        ).hexdigest():
+        if (
+            reference.get("manifest_identity")
+            != hashlib.sha256(canonical_json(reference_payload)).hexdigest()
+        ):
             raise ResultArtifactIntegrityError(
                 "shared market price curve reference identity is invalid"
             )
@@ -6335,9 +6370,9 @@ class SqliteStudioRunStore:
         section: str,
         *,
         expected_result_id: str | None = None,
-        verify_all_sections: bool = False,
+        verify_all_sections: bool = True,
     ) -> dict[str, Any]:
-        """Read one partition after verifying its identity envelope."""
+        """Read one partition and verify every section by default."""
         if section not in ARTIFACT_SECTIONS:
             raise ResultArtifactIntegrityError(
                 f"unknown immutable result artifact section: {section}"
@@ -6570,7 +6605,10 @@ class SqliteStudioRunStore:
                         legacy_trial = ResearchSearchTrial.model_validate_json(
                             legacy_trial_row[0]
                         )
-                        if isinstance(legacy_trial.result, dict) and legacy_trial.result:
+                        if (
+                            isinstance(legacy_trial.result, dict)
+                            and legacy_trial.result
+                        ):
                             detailed_trial = detailed_trial.model_copy(
                                 update={"result": legacy_trial.result}
                             )
@@ -6634,6 +6672,21 @@ class SqliteStudioRunStore:
                     "schema_version": LEGACY_RESULT_SCHEMA_IDENTITY,
                     "provenance": record["summary"].get("provenance", {}),
                 }
+                migration = self._legacy_result_migration_record(job_id, ordinal)
+                if migration is not None and tuple(migration[:6]) == (
+                    record["result_id"],
+                    record["result_digest"],
+                    record["result_byte_length"],
+                    record["artifact_id"],
+                    record["manifest_digest"],
+                    record["artifact_byte_length"],
+                ):
+                    # The verified compatibility envelope has a new identity.
+                    # Preserve the embedded source and check both the sealed
+                    # migration checkpoint and the source summary on this read.
+                    expected_trial = detailed_trial.model_copy(
+                        update=artifact_trial_fields(record)
+                    )
             if record["summary"] != compact_result_summary(source_result):
                 raise ResultArtifactIntegrityError(
                     f"immutable result artifact summary disagrees with source result: {job_id}:{ordinal}"
@@ -6852,7 +6905,7 @@ class SqliteStudioRunStore:
                     payload_byte_length,
                     payload_blob,
                 ) = row
-                trial_values = {
+                trial_values: dict[str, Any] = {
                     "storage_version": str(storage_version),
                     "chunk_index": int(chunk_index),
                     "market_content_key": str(market_content_key),
@@ -6908,9 +6961,7 @@ class SqliteStudioRunStore:
             local_start = start_bar_index - int(
                 selected_descriptors[0]["start_bar_index"]
             )
-            local_end = end_bar_index - int(
-                selected_descriptors[0]["start_bar_index"]
-            )
+            local_end = end_bar_index - int(selected_descriptors[0]["start_bar_index"])
             selected_bars = selected_bars[local_start : local_end + 1]
             if len(selected_bars) != end_bar_index - start_bar_index + 1 or any(
                 bar.get("bar_index") != start_bar_index + offset
@@ -6954,7 +7005,7 @@ class SqliteStudioRunStore:
         if len(rows) != len(selected_descriptors):
             raise ResultArtifactIntegrityError("an exact bar chunk is missing")
 
-        selected_bars: list[dict[str, Any]] = []
+        selected_bars = []
         for row, descriptor in zip(rows, selected_descriptors, strict=True):
             (
                 chunk_index,
@@ -7796,6 +7847,11 @@ class SqliteStudioRunStore:
                     "updated_at": now,
                     "last_activity_at": now,
                     "activity_state": "TERMINAL" if cancelling else "ACTIVE",
+                    "metadata": {
+                        **lifecycle.metadata,
+                        "executed_trials": counts["executed_trials"],
+                        "reused_trials": counts["reused_trials"],
+                    },
                     "elapsed_seconds": self._elapsed_seconds(current, now),
                     "checkpoint": f"trial-{ordinal}-sealed",
                     "phase": "CANCELLED" if cancelling else "EXECUTING",
@@ -7939,6 +7995,7 @@ class SqliteStudioRunStore:
             if summary is None:
                 self._connection.commit()
                 return None
+            summary = self._merge_search_lifecycle(summary, current)
             should_cancel = cancelled or current.status == "CANCELLING"
             if should_cancel:
                 summary = self._cancel_unfinished_search_trials(summary)
@@ -8035,6 +8092,8 @@ class SqliteStudioRunStore:
                     "metadata": {
                         **updated.metadata,
                         "diagnostics": dict(summary.diagnostics),
+                        "executed_trials": counts["executed_trials"],
+                        "reused_trials": counts["reused_trials"],
                     }
                 }
             )
@@ -8764,11 +8823,12 @@ class SqliteStudioRunStore:
                 self._connection.commit()
                 return None
             current = PanelRobustnessJob.model_validate_json(row[0])
-            if (
-                current.status not in {"QUEUED", "RUNNING", "RESUMABLE"}
-                or not self._panel_robustness_lease_is_current(
-                    job_id, lease_token=lease_token, now=now
-                )
+            if current.status not in {
+                "QUEUED",
+                "RUNNING",
+                "RESUMABLE",
+            } or not self._panel_robustness_lease_is_current(
+                job_id, lease_token=lease_token, now=now
             ):
                 self._connection.commit()
                 return None
@@ -8808,9 +8868,7 @@ class SqliteStudioRunStore:
                     "updated_at": now,
                     "started_at": started_at,
                     "completed_at": None,
-                    "elapsed_seconds": max(
-                        int((now - started_at).total_seconds()), 0
-                    ),
+                    "elapsed_seconds": max(int((now - started_at).total_seconds()), 0),
                     "attempt_count": attempt_count,
                     "progress": 5,
                     "phase": "ADMITTING",
@@ -8850,9 +8908,7 @@ class SqliteStudioRunStore:
         return bool(
             current.status == "RUNNING"
             and current.attempt_count == attempt_count
-            and self._panel_robustness_lease_is_current(
-                job_id, lease_token=lease_token
-            )
+            and self._panel_robustness_lease_is_current(job_id, lease_token=lease_token)
         )
 
     def save_panel_robustness_job_if_owned(
@@ -8930,9 +8986,7 @@ class SqliteStudioRunStore:
                     "status": "CANCELLED",
                     "updated_at": now,
                     "completed_at": now,
-                    "elapsed_seconds": max(
-                        int((now - started_at).total_seconds()), 0
-                    )
+                    "elapsed_seconds": max(int((now - started_at).total_seconds()), 0)
                     if started_at is not None
                     else current.elapsed_seconds,
                     "phase": "CANCELLED",

@@ -296,7 +296,7 @@ describe("FastApiResearchProjectClient candidate decision workspace", () => {
 
     expect(error).toBeInstanceOf(ProjectError);
     expect((error as ProjectError).kind).toBe("outdated");
-    expect((error as ProjectError).message).toContain("Ticket 60 integration branch");
+    expect((error as ProjectError).message).toContain("Candidate review is unavailable on the connected backend");
   });
 });
 

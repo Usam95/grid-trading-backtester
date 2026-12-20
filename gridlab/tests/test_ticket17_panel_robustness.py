@@ -895,7 +895,8 @@ def test_ticket17_incomplete_artifact_still_records_effective_fill_mode() -> Non
     assert artifact["provenance"]["computed"] is False
     assert artifact["execution_policy"]["fill_mode"] == "conservative"
     assert artifact["provenance"]["required_gate_manifest"] == [
-        dict(gate) for gate in panel_robustness_module.REQUIRED_HARD_GATE_MANIFEST
+        dict(gate)
+        for gate in panel_robustness_module.required_hard_gate_manifest_for("symbol_specific")
     ]
     assert artifact["identity"]["execution_configuration_identity"] == (
         execution_configuration_identity(
@@ -1186,19 +1187,8 @@ def _btc_scale_mismatched_base() -> dict[str, object]:
     }
 
 
-def test_ticket51_reusing_a_foreign_symbols_grid_bounds_reproduces_the_old_defect() -> None:
-    """Reproduces the Ticket 51 defect directly through the real engine.
-
-    Feeding a sub-1-EUR symbol the *unscaled* grid bounds calibrated for
-    BTCEUR leaves ``StopTakeExit.stop_take_prices``'s static stop level
-    (``plan.lower * (1 - stop_loss_frac)``) thousands of times above anything
-    the symbol actually trades. Because ``fills._resolve_stop`` triggers a SELL
-    stop whenever ``candle.low <= stop`` and then fills it *at that configured
-    stop price*, the very first bar closes the bootstrap position at a wildly
-    fictitious price — this is the exact single-fold mechanism behind the
-    reported ~15,000x XRPEUR / ~23,000x ADAEUR per-fold magnitudes, not a
-    shape-only assertion.
-    """
+def test_ticket51_foreign_grid_stop_fills_from_the_opening_market() -> None:
+    """A detached BTCEUR stop cannot give XRPEUR an impossible exit price."""
     from gridlab.api.facade import run_backtest
 
     base = _btc_scale_mismatched_base()
@@ -1208,11 +1198,13 @@ def test_ticket51_reusing_a_foreign_symbols_grid_bounds_reproduces_the_old_defec
     unfixed_spec["data"] = {"kind": "dataframe", "records": records}
 
     result = run_backtest(unfixed_spec, include_trades=True)
-    flow_return = (result["metrics"]["final_equity"] - base["initial_cash"]) / base["initial_cash"]
-
     assert len(result["trades"]) == 1
     assert result["trades"][0]["exit_reason"] == "stop"
-    assert flow_return > 1_000.0
+    trade = result["trades"][0]
+    assert trade["closed_at"] == records[1]["timestamp"]
+    expected_price = SlippageModel(SlippageConfig()).apply(records[1]["open"], Side.SELL)
+    assert trade["exit_price"] == expected_price
+    assert result["metrics"]["final_equity"] == pytest.approx(base["initial_cash"] + trade["pnl"])
 
 
 def test_ticket51_spec_for_rescales_bounds_to_each_symbols_own_price() -> None:

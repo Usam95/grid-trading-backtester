@@ -1,0 +1,12 @@
+{
+  "purpose": "supervised_testnet_campaign",
+  "order_authority": false,
+  "grid_id": "diagnostic-xrp",
+  "symbol": "XRPUSDT",
+  "level_count_including_bounds": 3,
+  "spacing": "GEOMETRIC",
+  "principal_usdt": "15.00",
+  "fee_reserve_usdt_within_allocation": "5.00",
+  "local_max_open_buy_notional_usdt": "30.00",
+  "closed_candle_interval": "1m"
+}

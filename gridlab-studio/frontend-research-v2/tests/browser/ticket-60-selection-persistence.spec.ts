@@ -185,7 +185,7 @@ test("prepares an immutable development-only handoff for an unseen synthetic TES
     handoff: { eligible: boolean; blocking_reasons: string[]; manifest: unknown };
   };
   expect(selectedView.selection.candidate).toEqual(chosen);
-  expect(selectedView.handoff.eligible).toBe(true);
+  expect(selectedView.handoff.eligible, selectedView.handoff.blocking_reasons.join("; ")).toBe(true);
   expect(selectedView.handoff.blocking_reasons).toEqual([]);
   expect(selectedView.handoff.manifest).toBeNull();
   const rejectedAlternative = selectedView.selection.alternatives.find(

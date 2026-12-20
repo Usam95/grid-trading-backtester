@@ -19,7 +19,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Sequence, cast
 
 from backend.schemas import ResearchCapacityCalibration, ResearchCapacityLimit
 from gridlab.canonical._identity import content_identity
@@ -35,12 +35,14 @@ from gridlab.research.development_holdout import (
 
 CAPACITY_QUALIFICATION_SCHEMA_VERSION = "research-capacity-qualification/v1"
 CAPACITY_CALIBRATION_SCHEMA_VERSION = "research-capacity-calibration/v1"
-CAPACITY_WORKLOAD_VERSION = "research-capacity-workloads/v1"
+CAPACITY_WORKLOAD_VERSION = "research-capacity-workloads/v2"
 CAPACITY_REPORT_RELATIVE_PATH = Path(
     "analysis-reports/research-capacity-qualification.json"
 )
 SELECTED_CAPACITY_RECEIPT_SCHEMA_VERSION = "selected-search-capacity-receipt/v1"
-SELECTED_CAPACITY_RECEIPT_IDENTITY_SCHEMA = "selected-search-capacity-receipt-identity/v1"
+SELECTED_CAPACITY_RECEIPT_IDENTITY_SCHEMA = (
+    "selected-search-capacity-receipt-identity/v1"
+)
 SELECTED_CAPACITY_RECEIPT_RELATIVE_PATH = Path(
     "gridlab-studio/.studio/research/selected-search-capacity-qualification.json"
 )
@@ -64,13 +66,13 @@ TICKET118_DEVELOPMENT_CALENDAR_IDENTITY = content_identity(
 )
 
 REPRESENTATIVE_BAR_COUNTS = (1_000, 4_000, 93_000, 525_600)
-REPRESENTATIVE_TRIAL_COUNTS = (1, 32, 512)
+REPRESENTATIVE_TRIAL_COUNTS = (1, 32)
 STAGED_TRIAL_COUNT = 10_000
 HEARTBEAT_BUDGET_MILLISECONDS = 50.0
 HEARTBEAT_SCALING_MAX_RATIO = 2.0
 JOB_METADATA_BUDGET_BYTES = 100_000
 WARM_REPLAY_BUDGET_SECONDS = {93_000: 10.0, 525_600: 30.0}
-TRIAL_FAMILY_BUDGET_SECONDS = {512: 15.0 * 60.0}
+TRIAL_FAMILY_BUDGET_SECONDS = {32: 15.0 * 60.0}
 STAGED_FAMILY_BUDGET_SECONDS = 60.0
 CAPACITY_REPORT_IDENTITY_SCHEMA = "ticket-79-capacity-report/v1"
 CAPACITY_BOUNDARY_VERSION = "research-capacity-boundaries/v1"
@@ -80,6 +82,8 @@ _CAPACITY_IMPLEMENTATION_SOURCE_PATHS = (
     Path("gridlab-studio/backend/research_search.py"),
     Path("gridlab-studio/backend/research_search_service.py"),
     Path("gridlab-studio/backend/research_search_parallel.py"),
+    Path("gridlab-studio/backend/research_error_catalog.py"),
+    Path("gridlab-studio/backend/research_shared_market_bars.py"),
     Path("gridlab-studio/backend/research_cache.py"),
     Path("gridlab-studio/backend/research_artifacts.py"),
     Path("gridlab-studio/backend/research_identity.py"),
@@ -147,6 +151,7 @@ _CAPACITY_IMPLEMENTATION_SOURCE_PATHS = (
     Path("gridlab/src/gridlab/indicators/indicators.py"),
     Path("gridlab/src/gridlab/indicators/__init__.py"),
     Path("gridlab/src/gridlab/indicators/regime.py"),
+    Path("gridlab/src/gridlab/indicators/rolling.py"),
     Path("gridlab/src/gridlab/research/regime_evidence.py"),
     Path("gridlab/src/gridlab/research/__init__.py"),
     Path("gridlab/src/gridlab/research/adverse_execution.py"),
@@ -158,6 +163,7 @@ _CAPACITY_IMPLEMENTATION_SOURCE_PATHS = (
     Path("gridlab/src/gridlab/research/holdout_package.py"),
     Path("gridlab/src/gridlab/research/monte_carlo.py"),
     Path("gridlab/src/gridlab/research/panel_robustness.py"),
+    Path("gridlab/src/gridlab/research/qualification_policy.py"),
     Path("gridlab/src/gridlab/research/regime_classifiers.py"),
     Path("gridlab/src/gridlab/research/robustness.py"),
     Path("gridlab/src/gridlab/research/transition_posture.py"),
@@ -186,11 +192,11 @@ _CAPACITY_DEPENDENCY_IDENTITY_SCHEMA = "research-capacity-dependencies/v2"
 # These are deliberately conservative admission facts, not a second execution
 # implementation.  The long replay measurements prove one selected canonical
 # replay through 525,600 bars; the measured multi-trial family proves only the
-# 90-day/512-trial envelope.  The staged 10,000-trial result is compact
+# 90-day/32-trial envelope.  The staged 10,000-trial result is compact
 # orchestration evidence and must not admit 10,000 canonical replays.
 MAX_SUPPORTED_SELECTED_REPLAY_BARS = 525_600
 MAX_SUPPORTED_SEARCH_BARS = 129_600
-MAX_SUPPORTED_CANONICAL_TRIALS = 512
+MAX_SUPPORTED_CANONICAL_TRIALS = 32
 MAX_SUPPORTED_FINALISTS = 8
 MAX_HEAVY_CONCURRENCY = 1
 MAX_COMPACT_DECLARED_TRIALS = 10_000
@@ -234,7 +240,7 @@ def declared_capacity_boundaries() -> dict[str, Any]:
                 "finalist_count_max": MAX_SUPPORTED_FINALISTS,
                 "concurrency": MAX_HEAVY_CONCURRENCY,
                 "expected_artifact_size": "section_first_immutable_artifact",
-                "resource_assumption": "512_trial_90_day_measurement",
+                "resource_assumption": "32_trial_90_day_measurement",
             },
             "compact-staged-family": {
                 "status": "BOUNDED",
@@ -324,13 +330,6 @@ def declared_capacity_workloads() -> dict[str, Any]:
         "32": {
             "kind": "canonical_trial_family",
             "trials": 32,
-            "bars": 1_000,
-            "range": "bounded_smoke_range",
-            "workers": "bounded_process_pool_max_8",
-        },
-        "512": {
-            "kind": "canonical_trial_family",
-            "trials": 512,
             "bars": 129_600,
             "range": "90_day_one_minute_development_range",
             "workers": "bounded_process_pool_max_8",
@@ -343,7 +342,7 @@ def declared_capacity_workloads() -> dict[str, Any]:
         "staged_workload": {
             "kind": "staged_trial_family",
             "declared_trials": STAGED_TRIAL_COUNT,
-            "discovery_trials": 512,
+            "discovery_trials": 32,
             "finalist_replays": 8,
             "finalist_bars": 1_000,
             "compact_outcome_policy": "one_immutable_outcome_per_declared_trial",
@@ -352,7 +351,7 @@ def declared_capacity_workloads() -> dict[str, Any]:
         "budgets": {
             "warm_93000_bar_replay_seconds": WARM_REPLAY_BUDGET_SECONDS[93_000],
             "warm_525600_bar_replay_seconds": WARM_REPLAY_BUDGET_SECONDS[525_600],
-            "512_trial_90_day_seconds": TRIAL_FAMILY_BUDGET_SECONDS[512],
+            "32_trial_90_day_seconds": TRIAL_FAMILY_BUDGET_SECONDS[32],
             "heartbeat_milliseconds": HEARTBEAT_BUDGET_MILLISECONDS,
             "heartbeat_scaling_ratio": HEARTBEAT_SCALING_MAX_RATIO,
             "job_metadata_bytes": JOB_METADATA_BUDGET_BYTES,
@@ -428,8 +427,7 @@ def declared_capacity_limit_ids() -> tuple[str, ...]:
         "replay-93000-bars",
         "replay-525600-bars",
         "trial-1-family",
-        "trial-32-family",
-        "trial-512-90-day",
+        "trial-32-90-day",
         "staged-10000-family",
         "staged-production-bounded-family",
         "staged-10000-full-canonical-replay",
@@ -900,14 +898,21 @@ def validate_selected_capacity_receipt(
         result["reasons"].append("selected-configuration capacity receipt is missing")
         return result
     if payload.get("schema_version") != SELECTED_CAPACITY_RECEIPT_SCHEMA_VERSION:
-        result["reasons"].append("selected-configuration capacity receipt schema is unsupported")
+        result["reasons"].append(
+            "selected-configuration capacity receipt schema is unsupported"
+        )
     receipt_identity = payload.get("receipt_identity")
     try:
         computed_receipt_identity = selected_capacity_receipt_identity(payload)
     except (TypeError, ValueError, OverflowError, RecursionError):
         computed_receipt_identity = None
-    if not isinstance(receipt_identity, str) or receipt_identity != computed_receipt_identity:
-        result["reasons"].append("selected-configuration capacity receipt digest is invalid")
+    if (
+        not isinstance(receipt_identity, str)
+        or receipt_identity != computed_receipt_identity
+    ):
+        result["reasons"].append(
+            "selected-configuration capacity receipt digest is invalid"
+        )
     if payload.get("scope") != expected_scope:
         actual = payload.get("scope")
         differences = sorted(
@@ -922,7 +927,9 @@ def validate_selected_capacity_receipt(
     if not expected_scope.get("source_revision"):
         result["reasons"].append("current source revision is unavailable")
     if not expected_scope.get("source_implementation_identity"):
-        result["reasons"].append("current capacity implementation identity is unavailable")
+        result["reasons"].append(
+            "current capacity implementation identity is unavailable"
+        )
     if not expected_scope.get("dependency_identity"):
         result["reasons"].append("current dependency identity is unavailable")
 
@@ -943,13 +950,17 @@ def validate_selected_capacity_receipt(
         "max_durable_write_bytes": None,
     }
     if not isinstance(caps, dict) or not isinstance(observed, dict):
-        result["reasons"].append("selected-configuration capacity caps or observations are missing")
+        result["reasons"].append(
+            "selected-configuration capacity caps or observations are missing"
+        )
         caps = caps if isinstance(caps, dict) else {}
         observed = observed if isinstance(observed, dict) else {}
     else:
         for key in required_caps:
             if key not in caps:
-                result["reasons"].append(f"selected-configuration capacity cap {key} is missing")
+                result["reasons"].append(
+                    f"selected-configuration capacity cap {key} is missing"
+                )
         for key in (
             "trial_count",
             "range_length_bars",
@@ -965,14 +976,18 @@ def validate_selected_capacity_receipt(
             "durable_write_bytes",
         ):
             if key not in observed:
-                result["reasons"].append(f"selected-configuration observation {key} is missing")
+                result["reasons"].append(
+                    f"selected-configuration observation {key} is missing"
+                )
         if (
             type(caps.get("trial_count")) is not int
             or caps.get("trial_count") != 1
             or type(observed.get("trial_count")) is not int
             or observed.get("trial_count") != 1
         ):
-            result["reasons"].append("selected-configuration qualification must measure exactly one trial")
+            result["reasons"].append(
+                "selected-configuration qualification must measure exactly one trial"
+            )
         expected_bars = expected_scope.get("range_length_bars")
         if (
             type(expected_bars) is not int
@@ -981,7 +996,9 @@ def validate_selected_capacity_receipt(
             or caps.get("range_length_bars") != expected_bars
             or observed.get("range_length_bars") != expected_bars
         ):
-            result["reasons"].append("selected-configuration observed bars do not match the exact admitted range")
+            result["reasons"].append(
+                "selected-configuration observed bars do not match the exact admitted range"
+            )
         pairs = (
             ("elapsed_seconds", "max_elapsed_seconds"),
             ("retry_count", "max_retries"),
@@ -998,29 +1015,41 @@ def validate_selected_capacity_receipt(
             actual_value = observed.get(observed_key)
             cap_value = caps.get(cap_key)
             if not _finite_nonnegative_number(actual_value):
-                result["reasons"].append(f"selected-configuration observation {observed_key} is invalid")
+                result["reasons"].append(
+                    f"selected-configuration observation {observed_key} is invalid"
+                )
             elif not _finite_nonnegative_number(cap_value):
-                result["reasons"].append(f"selected-configuration cap {cap_key} is invalid")
-            elif actual_value > cap_value:
+                result["reasons"].append(
+                    f"selected-configuration cap {cap_key} is invalid"
+                )
+            elif cast(float, actual_value) > cast(float, cap_value):
                 result["reasons"].append(
                     f"selected-configuration observation {observed_key} exceeded its approved cap"
                 )
         if type(caps.get("max_retries")) is not int or caps.get("max_retries") != 0:
-            result["reasons"].append("selected-configuration qualification must authorize zero retries")
+            result["reasons"].append(
+                "selected-configuration qualification must authorize zero retries"
+            )
         if (
             type(caps.get("max_workers")) is not int
             or caps.get("max_workers") != 1
             or type(observed.get("workers_used")) is not int
             or observed.get("workers_used") != 1
         ):
-            result["reasons"].append("selected-configuration qualification requires one worker")
+            result["reasons"].append(
+                "selected-configuration qualification requires one worker"
+            )
 
     approval = payload.get("approval")
     if not isinstance(approval, dict) or approval.get("status") != "APPROVED":
-        result["reasons"].append("selected-configuration workload and resource caps lack explicit approval")
+        result["reasons"].append(
+            "selected-configuration workload and resource caps lack explicit approval"
+        )
     else:
         if approval.get("scope_identity") != expected_scope.get("scope_identity"):
-            result["reasons"].append("selected-configuration approval is bound to a different workload")
+            result["reasons"].append(
+                "selected-configuration approval is bound to a different workload"
+            )
         try:
             computed_caps_identity = content_identity(
                 "selected-search-capacity-caps/v1", caps
@@ -1028,18 +1057,28 @@ def validate_selected_capacity_receipt(
         except (TypeError, ValueError, OverflowError, RecursionError):
             computed_caps_identity = None
         if approval.get("caps_identity") != computed_caps_identity:
-            result["reasons"].append("selected-configuration approval does not bind the recorded caps")
+            result["reasons"].append(
+                "selected-configuration approval does not bind the recorded caps"
+            )
         approved_at = _aware_timestamp(approval.get("approved_at"))
         measured_at = _aware_timestamp(payload.get("measured_at"))
         if approved_at is None:
-            result["reasons"].append("selected-configuration approval timestamp is missing")
+            result["reasons"].append(
+                "selected-configuration approval timestamp is missing"
+            )
         if measured_at is None:
-            result["reasons"].append("selected-configuration measurement timestamp is missing")
+            result["reasons"].append(
+                "selected-configuration measurement timestamp is missing"
+            )
         elif approved_at is not None and approved_at >= measured_at:
-            result["reasons"].append("selected-configuration approval must precede measurement")
+            result["reasons"].append(
+                "selected-configuration approval must precede measurement"
+            )
 
     if payload.get("qualification_status") != "QUALIFIED":
-        result["reasons"].append("selected-configuration receipt is not marked qualified")
+        result["reasons"].append(
+            "selected-configuration receipt is not marked qualified"
+        )
 
     integrity = payload.get("result_integrity")
     required_integrity = {
@@ -1049,14 +1088,21 @@ def validate_selected_capacity_receipt(
         "manifest_verified": True,
         "digest_verified": True,
     }
-    if not isinstance(integrity, dict) or any(
-        integrity.get(key) != value for key, value in required_integrity.items()
-    ) or (
-        type(integrity.get("completed_trial_count")) is not int
-        or integrity.get("completed_trial_count") != 1
-        or any(
-            not isinstance(integrity.get(key), str) or not integrity.get(key)
-            for key in ("run_identity", "trial_identity", "artifact_id", "manifest_digest")
+    if (
+        not isinstance(integrity, dict)
+        or any(integrity.get(key) != value for key, value in required_integrity.items())
+        or (
+            type(integrity.get("completed_trial_count")) is not int
+            or integrity.get("completed_trial_count") != 1
+            or any(
+                not isinstance(integrity.get(key), str) or not integrity.get(key)
+                for key in (
+                    "run_identity",
+                    "trial_identity",
+                    "artifact_id",
+                    "manifest_digest",
+                )
+            )
         )
     ):
         result["reasons"].append(
@@ -1076,7 +1122,10 @@ def load_selected_capacity_receipt(
     expected_scope: dict[str, Any], path: Path | None = None
 ) -> dict[str, Any]:
     """Load and validate the optional exact selected-configuration receipt."""
-    receipt_path = path or Path(__file__).resolve().parents[2] / SELECTED_CAPACITY_RECEIPT_RELATIVE_PATH
+    receipt_path = (
+        path
+        or Path(__file__).resolve().parents[2] / SELECTED_CAPACITY_RECEIPT_RELATIVE_PATH
+    )
     try:
         with receipt_path.open("rb") as receipt_file:
             raw = receipt_file.read(MAX_SELECTED_CAPACITY_RECEIPT_BYTES + 1)
@@ -1142,18 +1191,20 @@ def capacity_admission_for_plan(
         result["selected_capacity_scope_identity"] = selected_capacity_receipt.get(
             "scope_identity"
         )
-    issues = []
+    issues: list[dict[str, Any]] = []
     result["issues"] = issues
     if (
         execution_mode == "selected_configuration"
         and replayable_trial_count == 1
         and available_bars > MAX_SUPPORTED_SELECTED_REPLAY_BARS
     ):
-        issues.append({
-            "code": "range_too_long",
-            "actual_bars": available_bars,
-            "limit_bars": MAX_SUPPORTED_SELECTED_REPLAY_BARS,
-        })
+        issues.append(
+            {
+                "code": "range_too_long",
+                "actual_bars": available_bars,
+                "limit_bars": MAX_SUPPORTED_SELECTED_REPLAY_BARS,
+            }
+        )
 
     selected_receipt_admitted = bool(
         execution_mode == "selected_configuration"
@@ -1169,6 +1220,7 @@ def capacity_admission_for_plan(
         and replayable_trial_count == 1
         and not broad_calibration_available
         and selected_receipt_admitted
+        and selected_capacity_receipt is not None
     ):
         result.update(
             {
@@ -1246,7 +1298,7 @@ def capacity_admission_for_plan(
                 }
             )
             result["reasons"].append(
-                "projected canonical stage expansion exceeds the 512-trial bound"
+                "projected canonical stage expansion exceeds the 32-trial bound"
             )
         elif (
             requested_trial_count >= MAX_COMPACT_DECLARED_TRIALS
@@ -1264,9 +1316,9 @@ def capacity_admission_for_plan(
         else:
             result["reasons"].append(
                 (
-                    "projected canonical stage expansion exceeds the 512-trial bound"
+                    "projected canonical stage expansion exceeds the 32-trial bound"
                     if projected_canonical_trial_count > MAX_SUPPORTED_CANONICAL_TRIALS
-                    else "requested canonical replay exceeds the measured 512-trial/129,600-bar envelope"
+                    else "requested canonical replay exceeds the measured 32-trial/129,600-bar envelope"
                 )
             )
 
@@ -1276,7 +1328,10 @@ def capacity_admission_for_plan(
     if not result["admitted"]:
         result["status"] = "UNQUALIFIED"
 
-    if calibration.status in {"UNQUALIFIED", "ENVIRONMENT_SPECIFIC"} and not selected_receipt_admitted:
+    if (
+        calibration.status in {"UNQUALIFIED", "ENVIRONMENT_SPECIFIC"}
+        and not selected_receipt_admitted
+    ):
         issues.append({"code": "capacity_unqualified"})
         result["admitted"] = False
         result["status"] = "UNQUALIFIED"
@@ -1287,7 +1342,9 @@ def capacity_admission_for_plan(
         )
         result["reasons"].extend(
             reasons
-            or ["capacity evidence is not valid for the current workstation/source identity"]
+            or [
+                "capacity evidence is not valid for the current workstation/source identity"
+            ]
         )
     elif result["admitted"]:
         result["warnings"].extend(
@@ -1335,16 +1392,16 @@ def capacity_calibration_for_plan(
         warnings.append(
             f"the selected {available_bars}-bar replay has a missed workstation budget"
         )
-    trial_limit = _limit_for(calibration, "trial-512-90-day")
+    trial_limit = _limit_for(calibration, "trial-32-90-day")
     missed_trial_capacity = (
-        trial_count >= 512
+        trial_count >= 32
         and available_bars >= 129_600
         and trial_limit is not None
         and trial_limit.status == "MISSED"
     )
     if missed_trial_capacity:
         warnings.append(
-            "the selected 512-trial development workload exceeds a missed "
+            "the selected 32-trial development workload exceeds a missed "
             "workstation capacity budget; ETA is withheld"
         )
         estimate = 0

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -17,7 +18,7 @@ def test_review_preserves_complete_family_when_standalone_ticket16_is_absent(mon
     project = SimpleNamespace(
         id="project-a",
         revision=4,
-            lifecycle_state="candidate_selected",
+        lifecycle_state="completed",
         references=SimpleNamespace(
             search="search-a", data="selection-a", benchmark=None, candidate=None
         ),
@@ -30,6 +31,8 @@ def test_review_preserves_complete_family_when_standalone_ticket16_is_absent(mon
         dataset_identity="source-data-a",
         range_identity="source-range-a",
         symbol="BTCEUR",
+        requested_start=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        requested_end=datetime(2024, 2, 1, tzinfo=timezone.utc),
     )
     trials = [
         ResearchSearchTrial(
@@ -189,6 +192,7 @@ def test_review_preserves_complete_family_when_standalone_ticket16_is_absent(mon
                 for reason in row["eligibility_reasons"]
             )
         project.references.candidate = "decision-a"
+        project.lifecycle_state = "candidate_selected"
         blocked_handoff = TestClient(app).post(
             "/api/studio/research/projects/project-a/candidates/handoff",
             json={"expected_revision": 4, "selection_id": "decision-a"},

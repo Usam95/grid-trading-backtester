@@ -37,6 +37,21 @@ def canonical_snapshot_identity(body: dict[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
+def _encode_snapshot_document(snapshot: Any) -> tuple[str, str]:
+    body = {
+        "codec_version": CODEC_VERSION,
+        "authority": NON_QUALIFYING_AUTHORITY,
+        "snapshot": encode_snapshot_value(snapshot),
+    }
+    identity = canonical_snapshot_identity(body)
+    return (
+        json.dumps(
+            {**body, "identity": identity}, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ),
+        identity,
+    )
+
+
 def paper_snapshot_identity(
     snapshot: Any,
     *,

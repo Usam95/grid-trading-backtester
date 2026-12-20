@@ -1046,9 +1046,7 @@ def _prepared_market_data(
     prepared_candles: list[ImmutableCandle] = []
     lookback = max(1, int(regime.range_lookback_bars))
     extrema = rolling_min_max((candle.close for candle in raw.candles), lookback)
-    for candle, snapshot, (roll_low, roll_high) in zip(
-        raw.candles, snapshots, extrema
-    ):
+    for candle, snapshot, (roll_low, roll_high) in zip(raw.candles, snapshots, extrema):
         extra = dict(candle.extra)
         extra.update(
             {
@@ -1306,7 +1304,9 @@ def _run_engine(
     )
     warnings: list[str] = []
     for reason, count in sorted(getattr(strategy, "plan_rejection_counts", {}).items()):
-        warnings.append(f"Grid admission failed on {count} seed attempts because {reason}.")
+        warnings.append(
+            f"Grid admission failed on {count} seed attempts because {reason}."
+        )
     if result.liquidated:
         warnings.append("liquidated")
     if result.rejections:

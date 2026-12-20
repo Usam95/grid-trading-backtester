@@ -1724,14 +1724,14 @@ def _range_is_covered(ranges: Iterable[Mapping[str, str]], start: datetime, end:
     return covered_until >= end
 
 
-def create_production_snapshot_manifest(
+def _create_production_snapshot(
     root: Path,
     dataset_id: str,
     start: datetime,
     end: datetime,
     *,
     retrieved_at: datetime,
-) -> dict[str, object]:
+) -> tuple[dict[str, object], list[dict[str, Any]]]:
     if start.tzinfo is None or start.utcoffset() != timedelta(0):
         raise ValueError("start must be timezone-aware UTC")
     if end.tzinfo is None or end.utcoffset() != timedelta(0):
@@ -1845,7 +1845,26 @@ def create_production_snapshot_manifest(
     if not path.exists():
         _write_json_atomic(path, snapshot, staging_root=_archive_staging_root(root))
     snapshot["manifest_path"] = str(path)
+    return snapshot, records
+
+
+def create_production_snapshot_manifest(
+    root: Path, dataset_id: str, start: datetime, end: datetime, *, retrieved_at: datetime
+) -> dict[str, object]:
+    snapshot, _ = _create_production_snapshot(
+        root, dataset_id, start, end, retrieved_at=retrieved_at
+    )
     return snapshot
+
+
+def create_production_snapshot_with_candles(
+    root: Path, dataset_id: str, start: datetime, end: datetime, *, retrieved_at: datetime
+) -> tuple[dict[str, object], list[Candle]]:
+    """Return the exact verified rows sealed into the new manifest."""
+    snapshot, rows = _create_production_snapshot(
+        root, dataset_id, start, end, retrieved_at=retrieved_at
+    )
+    return snapshot, _snapshot_candles(rows)
 
 
 def load_production_snapshot_candles(manifest_path: Path) -> list[Candle]:
@@ -1924,6 +1943,10 @@ def load_production_snapshot_candles(manifest_path: Path) -> list[Candle]:
     )
     if normalized_sha256 != manifest.get("normalized_sha256"):
         raise ProductionArchiveError("snapshot normalization checksum mismatch")
+    return _snapshot_candles(rows)
+
+
+def _snapshot_candles(rows: list[dict[str, Any]]) -> list[Candle]:
     return [
         Candle(
             timestamp=row["open_time"],

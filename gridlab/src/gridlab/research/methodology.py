@@ -760,9 +760,7 @@ def independent_fold_local_evidence(
         return False, "Ticket 17 methodology symbol identities do not match the panel"
 
     symbols_to_validate = (
-        [proposed]
-        if qualification_track == "symbol_specific"
-        else expected_symbols
+        [proposed] if qualification_track == "symbol_specific" else expected_symbols
     )
 
     attribution = evidence.get("rolling_test_attribution")
@@ -810,7 +808,10 @@ def independent_fold_local_evidence(
             or source_id in source_ids
             or (symbol, fold_number) in source_by_key
         ):
-            return False, "Ticket 17 rolling-test source execution identities are incomplete or duplicated"
+            return (
+                False,
+                "Ticket 17 rolling-test source execution identities are incomplete or duplicated",
+            )
         source_ids.add(source_id)
         source_by_key[(symbol, fold_number)] = source
     expected_source_keys: set[tuple[str, int]] = set()
@@ -828,9 +829,7 @@ def independent_fold_local_evidence(
         expected_source_keys.update(
             (symbol, fold_number) for fold_number in range(1, ROLLING_FOLDS + 1)
         )
-    scoped_source_keys = {
-        key for key in source_by_key if key[0] in symbols_to_validate
-    }
+    scoped_source_keys = {key for key in source_by_key if key[0] in symbols_to_validate}
     if scoped_source_keys != expected_source_keys:
         return False, "Ticket 17 rolling-test source index does not match panel symbols and folds"
 
@@ -869,7 +868,10 @@ def independent_fold_local_evidence(
                 or not isinstance(selection, dict)
                 or not isinstance(reset, dict)
             ):
-                return False, f"Ticket 17 {symbol} fold {expected_fold} source bindings are incomplete"
+                return (
+                    False,
+                    f"Ticket 17 {symbol} fold {expected_fold} source bindings are incomplete",
+                )
             if (
                 source.get("test_data_identity") != test_ids.get("dataset_identity")
                 or source.get("test_range_identity") != test_ids.get("range_identity")
@@ -884,7 +886,10 @@ def independent_fold_local_evidence(
                 or reset.get("state_empty_before_training") is not True
                 or reset.get("cross_fold_state_carried") is not False
             ):
-                return False, f"Ticket 17 {symbol} fold {expected_fold} does not match its rolling execution"
+                return (
+                    False,
+                    f"Ticket 17 {symbol} fold {expected_fold} does not match its rolling execution",
+                )
             start = _time(actual_test.get("start"))
             end = _time(actual_test.get("end_exclusive"))
             if (
@@ -896,7 +901,10 @@ def independent_fold_local_evidence(
                 or start < development_start
                 or end > development_end
             ):
-                return False, f"Ticket 17 {symbol} fold {expected_fold} falls outside its development window"
+                return (
+                    False,
+                    f"Ticket 17 {symbol} fold {expected_fold} falls outside its development window",
+                )
             intervals.append((start, end))
         if any(current[0] < previous[1] for previous, current in zip(intervals, intervals[1:])):
             return False, f"Ticket 17 {symbol} rolling test intervals overlap"
@@ -993,7 +1001,10 @@ def independent_fold_local_evidence(
             and symbol_claim.get("eligible") is (proposed_eligible and economic_proposed)
         )
         if not claim_identity_matches:
-            return False, "Ticket 17 symbol-specific qualification summary is missing or inconsistent"
+            return (
+                False,
+                "Ticket 17 symbol-specific qualification summary is missing or inconsistent",
+            )
         if not proposed_eligible:
             return False, str(
                 details.get(proposed)

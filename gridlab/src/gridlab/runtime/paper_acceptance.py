@@ -81,18 +81,23 @@ class PaperOrderAcceptedTermsV1:
             raise ValueError("unsupported Paper accepted-terms schema")
         if payload.get("evidence_authority") != "NON_QUALIFYING":
             raise ValueError("Paper accepted terms cannot gain qualifying authority")
+
+        def nested(key: str) -> dict[str, object]:
+            value = payload[key]
+            if not isinstance(value, dict):
+                raise ValueError(f"{key} must be a mapping")
+            return dict(value)
+
         result = cls(
             strategy_intent_id=str(payload["strategy_intent_id"]),
             command_id=str(payload["command_id"]),
             online_order_intent=CanonicalOnlineOrderIntentV1.from_payload(
-                dict(payload["online_order_intent"])
+                nested("online_order_intent")
             ),
             acknowledgement_id=str(payload["acknowledgement_id"]),
             venue_order_id=str(payload["venue_order_id"]),
-            accepted_price=ExactDecimal.from_payload(dict(payload["accepted_price"])),
-            accepted_base_quantity=ExactDecimal.from_payload(
-                dict(payload["accepted_base_quantity"])
-            ),
+            accepted_price=ExactDecimal.from_payload(nested("accepted_price")),
+            accepted_base_quantity=ExactDecimal.from_payload(nested("accepted_base_quantity")),
             accepted_at=DomainTime(
                 datetime.fromisoformat(str(payload["accepted_at"]).replace("Z", "+00:00"))
             ),

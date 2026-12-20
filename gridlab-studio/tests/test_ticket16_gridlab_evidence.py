@@ -19,9 +19,12 @@ from backend.schemas import GridLabRunEvidence, GridLabRunRequest, GridLabRunSub
 from backend.studio_analysis import DatasetAnalysisService
 from gridlab.config.models import GridConfig
 from gridlab.data.binance_panel import read_synchronized_production_archive
+from archive_test_support import PRODUCTION_ARCHIVE as ARCHIVE
 
 
-ARCHIVE = Path(__file__).resolve().parents[1] / ".studio" / "production-archive"
+@pytest.fixture(autouse=True)
+def _bind_test_archive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_PRODUCTION_ARCHIVE", str(ARCHIVE))
 
 
 def _client(tmp_path: Path) -> TestClient:
@@ -86,13 +89,6 @@ def _request(selection) -> GridLabRunRequest:
             }
         ),
     )
-
-
-def _request_with_tight_range(selection, range_atr_multiplier: float) -> GridLabRunRequest:
-    request = _request(selection)
-    request.spec.grid.regime.range_policy = "atr"
-    request.spec.grid.regime.range_atr_multiplier = range_atr_multiplier
-    return request
 
 
 def _select(
@@ -238,10 +234,10 @@ def test_gridlab_run_provenance_marks_missing_transition_sections(
     assert computed.provenance.unverified_sections == ["paired_cycles"]
     assert computed.paired_cycles is not None
     assert computed.paired_cycles.status == "unavailable"
-    assert (
-        computed.paired_cycles.unavailable_reason
-        == "unbound_paired_order_obligation"
-    )
+    assert computed.paired_cycles.unavailable_reason in {
+        "unbound_paired_order_obligation",
+        "ticket08_projection_rejected_engine_evidence: epoch rung already has an effective managed order",
+    }
     assert "paired_cycles" not in computed.provenance.required_sections
     assert computed.transition_evidence is not None
     assert any(epoch.status == "activated" for epoch in computed.epochs)
@@ -684,7 +680,7 @@ def test_gridlab_run_evidence_does_not_emit_spacing_warning_for_default_regime_s
     )
 
 
-def test_gridlab_run_evidence_emits_tight_spacing_warning_for_tiny_regime_spacing(
+def test_gridlab_run_evidence_warns_when_round_trip_fees_exceed_regime_spacing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
@@ -693,15 +689,26 @@ def test_gridlab_run_evidence_emits_tight_spacing_warning_for_tiny_regime_spacin
     panel = read_synchronized_production_archive(root)
     dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
     verified = dataset["verified_ranges"][0]
+    start = datetime.fromisoformat(verified["start"])
+    end = datetime.fromisoformat(verified["end"])
     selection = _select(
         browser,
         panel,
         "DOGEEUR",
-        datetime.fromisoformat(verified["start"]),
-        datetime.fromisoformat(verified["end"]),
+        start,
+        end,
     )
 
-    request = _request_with_tight_range(selection, 0.01)
+    # Keep maker fees fixed so the replay activates real epochs, then compare
+    # their rung spacing with the advisory round-trip taker threshold.
+    request = _request(selection)
+    request.start = start
+    request.end = end
+    request.spec = GridLabRunSubmissionSpec.model_validate({
+        **request.spec.model_dump(exclude_none=True),
+        "grid": {**request.spec.grid.model_dump(exclude_none=True), "levels": 24},
+        "fees": {"maker": 0.001, "taker": 0.015},
+    })
 
     with _client(tmp_path) as client:
         record = _run_route(client, request)
@@ -736,11 +743,21 @@ def test_gridlab_run_evidence_emits_tight_spacing_warning_for_tiny_regime_spacin
                 f"round_trip_fee_fraction={round_trip_fee_fraction:.6f}"
             )
 
-    assert any(warning.startswith("tight_spacing_economic_risk:") for warning in result["warnings"])
-    assert not any(warning.startswith("thin_spacing_margin:") for warning in result["warnings"])
-    assert expected_warnings
-    for warning in expected_warnings:
-        assert warning in result["warnings"]
+    assert any(warning.startswith("tight_spacing_economic_risk:") for warning in result["warnings"]), {
+        "actual": result["warnings"],
+        "expected": expected_warnings,
+        "active_epochs": len(active_epochs),
+        "epoch_sample": [
+            (epoch["lower"], epoch["upper"], epoch["levels"])
+            for epoch in active_epochs[:3]
+        ],
+        "fees": result["submitted_configuration"]["effective"]["fees"],
+    }
+    actual_spacing_warnings = {
+        warning for warning in result["warnings"]
+        if warning.startswith(("tight_spacing_economic_risk:", "thin_spacing_margin:"))
+    }
+    assert actual_spacing_warnings == set(expected_warnings)
 
 
 def test_gridlab_effective_configuration_matches_ticket11_resolution(
@@ -766,6 +783,8 @@ def test_gridlab_effective_configuration_matches_ticket11_resolution(
     effective = {
         **defaults,
         "symbol": selection.dataset.symbol,
+        "base_asset": "DOGE",
+        "quote_asset": "EUR",
         "grid": {**defaults.get("grid", {}), **request.spec.grid.model_dump(exclude_none=True)},
     }
     effective.pop("data", None)

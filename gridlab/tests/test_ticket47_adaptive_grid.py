@@ -20,7 +20,7 @@ from gridlab.strategy.policies.range import ATRRange, RollingRange, StaticRange
 from gridlab.strategy.policies.recenter import DriftRecenter
 from gridlab.strategy.policies.sizing import FixedQuoteSizing
 
-from conftest import ds, make_candles
+from engine_candles import ds, make_candles
 
 
 def _cfg(**kw):

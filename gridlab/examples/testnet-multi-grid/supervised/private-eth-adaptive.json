@@ -1,0 +1,18 @@
+{
+  "purpose": "supervised_testnet_campaign",
+  "order_authority": false,
+  "environment": "testnet",
+  "account_fixture": "local-supervised-spot-testnet",
+  "quote_asset": "USDT",
+  "total_quote": "670.1740276",
+  "outside_quote": "625.1740276",
+  "max_open_buy_notional": "60.00",
+  "grids": [
+    {
+      "grid_id": "diagnostic-eth",
+      "allocation_id": "protected-eth-successor",
+      "allocated_quote": "45.00",
+      "profile_file": "eth-adaptive.json"
+    }
+  ]
+}

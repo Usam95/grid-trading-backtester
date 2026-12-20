@@ -384,7 +384,7 @@ class CompiledMatcher:
             prices[index] = np.nan if order.price is None else float(order.price)
             stops[index] = np.nan if order.stop_price is None else float(order.stop_price)
             created_bars[index] = order.created_bar
-            remaining[index] = order.remaining_qty
+            remaining[index] = order.remaining_qty if order.is_active else 0.0
         self.order_conversion_seconds += max(perf_counter() - started, 0.0)
 
         started = perf_counter()

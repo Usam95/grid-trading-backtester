@@ -1,4 +1,5 @@
 import type { OperatorControlsPresentation, OperationsPort, SafetyPosturePresentation } from "./port";
+import type { TestnetReportPresentation } from "./testnet-report";
 
 function formatApiErrorDetail(detail: unknown): string | undefined {
   if (typeof detail === "string" && detail.trim()) return detail;
@@ -49,5 +50,8 @@ export class FastApiOperationsClient implements OperationsPort {
 
   getOperatorControls(): Promise<OperatorControlsPresentation> {
     return jsonResponse(fetch("/api/studio/operator-controls"));
+  }
+  getTestnetReport(): Promise<TestnetReportPresentation> {
+    return jsonResponse(fetch("/api/studio/testnet-reports/latest"));
   }
 }

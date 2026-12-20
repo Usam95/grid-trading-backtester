@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import type {
   OperatorControlsPresentation,
   OperationsPort,
   SafetyPosturePresentation,
 } from "./operations/port";
+import { TestnetReportView } from "./operations/TestnetReportView";
 
-type OperationsView = "command-center" | "qualification" | "reconciliation" | "incidents" | "evidence-audit";
+type OperationsView = "command-center" | "qualification" | "reconciliation" | "incidents" | "evidence-audit" | "testnet-report";
 
 type StudioRoute = { operationsView: OperationsView; researchRedirectTo?: string };
 
@@ -14,7 +15,7 @@ export function researchV2Href(_classicHash: string): string {
   return "/research-v2/";
 }
 function parseOperationsView(value: string | undefined): OperationsView {
-  return value === "qualification" || value === "reconciliation" || value === "incidents" || value === "evidence-audit" ? value : "command-center";
+  return value === "qualification" || value === "reconciliation" || value === "incidents" || value === "evidence-audit" || value === "testnet-report" ? value : "command-center";
 }
 
 function routeFromHash(hash: string): StudioRoute {
@@ -25,7 +26,11 @@ function routeFromHash(hash: string): StudioRoute {
   return { operationsView: parseOperationsView(segments[1]) };
 }
 
-function AuthorityHeader() {
+function AuthorityHeader({ localReport }: { localReport: boolean }) {
+  if (localReport) return <header className="authority operations">
+    <div><strong>OPERATIONS</strong><span>TESTNET</span></div>
+    <div><strong>READ-ONLY EVIDENCE</strong></div>
+  </header>;
   return (
     <header className="authority operations">
       <div><strong>OPERATIONS</strong><span>NO ENVIRONMENT SELECTED</span><span>GATEWAY NOT CONFIGURED</span></div>
@@ -35,7 +40,7 @@ function AuthorityHeader() {
 }
 
 function Navigation({ operationsView }: { operationsView: OperationsView }) {
-  const operationsLinks: Array<[string, OperationsView]> = [["Command Center", "command-center"], ["Qualification", "qualification"], ["Reconciliation", "reconciliation"], ["Incidents", "incidents"], ["Evidence & Audit", "evidence-audit"]];
+  const operationsLinks: Array<[string, OperationsView]> = [["Command Center", "command-center"], ["Qualification", "qualification"], ["Reconciliation", "reconciliation"], ["Incidents", "incidents"], ["Evidence & Audit", "evidence-audit"], ["Testnet account", "testnet-report"]];
   return (
     <nav aria-label="Studio" className="nav-groups">
       <a className="research-v2-link" href="/research-v2/">Research Studio</a>
@@ -278,6 +283,7 @@ function OperationsWorkspace({ operations, view }: { operations: OperationsPort;
 export function App({ operations }: { operations: OperationsPort }) {
   const initialRoute = routeFromHash(window.location.hash);
   const [operationsView, setOperationsView] = useState<OperationsView>(initialRoute.operationsView);
+  const loadReport = useMemo(() => operations.getTestnetReport?.bind(operations), [operations]);
   useEffect(() => {
     if (initialRoute.researchRedirectTo) window.location.assign(initialRoute.researchRedirectTo);
     const onHashChange = () => {
@@ -291,5 +297,17 @@ export function App({ operations }: { operations: OperationsPort }) {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
-  return <div className="shell"><a className="skip-link" href="#main-content">Skip to content</a><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><Navigation operationsView={operationsView} /></aside><div className="main" id="main-content" tabIndex={-1}><AuthorityHeader /><OperationsWorkspace operations={operations} view={operationsView} /></div></div>;
+  return <div className="shell">
+    <a className="skip-link" href="#main-content" onClick={(event) => {
+      event.preventDefault();
+      document.getElementById("main-content")?.focus();
+    }}>Skip to content</a>
+    <aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><Navigation operationsView={operationsView} /></aside>
+    <div className="main" id="main-content" tabIndex={-1}>
+      <AuthorityHeader localReport={operationsView === "testnet-report"} />
+      {operationsView === "testnet-report"
+        ? <TestnetReportView load={loadReport} />
+        : <OperationsWorkspace operations={operations} view={operationsView} />}
+    </div>
+  </div>;
 }

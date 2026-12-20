@@ -1,8 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("presents Ticket 09 safety facts without command controls", async ({ page }) => {
-  await page.goto("/studio/");
-  await page.getByRole("button", { name: "Operations workspace" }).click();
+  await page.goto("/studio/#/operations/command-center");
 
   await expect(page.getByRole("heading", { name: "Safety and venue evidence" })).toBeVisible();
   await expect(page.getByText("REDUCE_ONLY", { exact: true }).first()).toBeVisible();

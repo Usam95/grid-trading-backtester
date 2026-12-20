@@ -14,7 +14,7 @@ import re
 import socket
 import threading
 import time
-from typing import Any, Callable, Generator, Iterator, Mapping, Protocol
+from typing import Any, Callable, Generator, Iterator, Mapping, Protocol, TypeVar
 import urllib.error
 import urllib.request
 import uuid
@@ -207,7 +207,7 @@ def _decimal_string(value: Any, *, name: str, allow_zero: bool) -> str:
     return value
 
 
-def _domain_time_from_millis(value: int, *, name: str) -> DomainTime:
+def _domain_time_from_millis(value: int | None, *, name: str) -> DomainTime:
     if type(value) is not int or value <= 0:
         raise BinancePublicProtocolError(f"{name} must be a positive millisecond timestamp")
     try:
@@ -216,8 +216,8 @@ def _domain_time_from_millis(value: int, *, name: str) -> DomainTime:
         raise BinancePublicProtocolError(f"{name} is outside the supported time range") from exc
 
 
-def _canonical_fingerprint(data: dict[str, Any]) -> str:
-    def encode(value: Any) -> str:
+def _canonical_fingerprint(data: dict[str, object] | list[object]) -> str:
+    def encode(value: object) -> str:
         if isinstance(value, _JsonNumber):
             return f"number:{value}"
         if isinstance(value, dict):
@@ -367,6 +367,7 @@ def _validate_exchange_timestamps(
 ) -> None:
     max_event_age_seconds = config.max_exchange_event_age_seconds
     max_future_skew_seconds = config.max_exchange_future_skew_seconds
+    timestamp_fields: tuple[str, ...]
     if stream_name.endswith("@trade") or stream_name.endswith("@aggTrade"):
         timestamp_fields = ("E", "T")
     elif stream_name.endswith("@kline_1m"):
@@ -923,9 +924,7 @@ def parse_binance_public_klines_rest_page(
         row_bytes = row_payload.encode("utf-8")
         payload_sha256 = hashlib.sha256(row_bytes).hexdigest()
         fingerprint = _canonical_fingerprint(row)
-        source_event_key = (
-            f"binance-spot:{config.symbol}:kline:1m:{open_time_ms}"
-        )
+        source_event_key = f"binance-spot:{config.symbol}:kline:1m:{open_time_ms}"
         try:
             closed_kline = MarketKline(
                 schema_version="market-kline/v1",
@@ -1158,15 +1157,12 @@ class BinancePublicMarketDataConfig:
             raise ValueError("symbol must be one uppercase Binance Spot symbol")
         if type(self.additional_bbo_symbols) is not tuple:
             raise TypeError("additional_bbo_symbols must be an immutable tuple")
-        if (
-            any(
-                not isinstance(symbol, str)
-                or not re.fullmatch(r"[A-Z0-9]{1,20}", symbol)
-                or symbol == self.symbol
-                for symbol in self.additional_bbo_symbols
-            )
-            or len(set(self.additional_bbo_symbols)) != len(self.additional_bbo_symbols)
-        ):
+        if any(
+            not isinstance(symbol, str)
+            or not re.fullmatch(r"[A-Z0-9]{1,20}", symbol)
+            or symbol == self.symbol
+            for symbol in self.additional_bbo_symbols
+        ) or len(set(self.additional_bbo_symbols)) != len(self.additional_bbo_symbols):
             raise ValueError("additional BBO symbols must be distinct uppercase Spot symbols")
         if type(self.aggregate_trade_stream_enabled) is not bool:
             raise ValueError("aggregate_trade_stream_enabled must be a boolean")
@@ -1182,7 +1178,9 @@ class BinancePublicMarketDataConfig:
             or not math.isfinite(kline_limit)
             or kline_limit <= 0
         ):
-            raise ValueError("Testnet Kline queue age requires an enabled Testnet Kline stream and a positive limit")
+            raise ValueError(
+                "Testnet Kline queue age requires an enabled Testnet Kline stream and a positive limit"
+            )
         if self.aggregate_trade_stream_enabled and (
             self.aggregate_trade_reconciliation_policy is None
         ):
@@ -1279,7 +1277,10 @@ class BinancePublicMarketDataConfig:
             f"{symbol}@bookTicker",
             self.depth_stream_name,
         )
-        streams = (*streams, *(f"{item.lower()}@bookTicker" for item in self.additional_bbo_symbols))
+        streams = (
+            *streams,
+            *(f"{item.lower()}@bookTicker" for item in self.additional_bbo_symbols),
+        )
         if self.aggregate_trade_stream_enabled:
             streams = (*streams, f"{symbol}@aggTrade")
         if self.kline_1m_enabled:
@@ -1743,6 +1744,12 @@ class BinanceDepthDerivedBBOOutcome:
 
 
 class BinanceDepthDerivedBBOBook:
+    _last_update_id: int | None
+    _last_event_time: DomainTime | None
+    _last_received_time: DomainTime | None
+    _bids: dict[Decimal, tuple[str, str]]
+    _asks: dict[Decimal, tuple[str, str]]
+
     def __init__(
         self,
         *,
@@ -2107,11 +2114,11 @@ class BinanceDepthDerivedBBOBook:
         self._snapshot_identity = ""
         self._snapshot_last_update_id = 0
         self._snapshot_limit = 0
-        self._last_update_id: int | None = None
-        self._last_event_time: DomainTime | None = None
-        self._last_received_time: DomainTime | None = None
-        self._bids: dict[Decimal, tuple[str, str]] = {}
-        self._asks: dict[Decimal, tuple[str, str]] = {}
+        self._last_update_id = None
+        self._last_event_time = None
+        self._last_received_time = None
+        self._bids = {}
+        self._asks = {}
         self._bid_coverage = Decimal(0)
         self._ask_coverage = Decimal(0)
         self._bid_coverage_text = ""
@@ -2188,6 +2195,7 @@ BinanceConnectorRecord = (
     | BinanceConnectorIncident
     | BinanceGenerationClosed
 )
+_ConnectorRecord = TypeVar("_ConnectorRecord", bound=BinanceConnectorRecord)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2209,7 +2217,11 @@ class _GenerationMarketEvent:
     received_monotonic: float
 
 
-_WORKER_DONE = object()
+class _WorkerDone:
+    pass
+
+
+_WORKER_DONE = _WorkerDone()
 
 
 class _RotationHandoff:
@@ -2356,7 +2368,7 @@ class _GenerationWorker:
         | _PlannedRotationRequested
         | _GenerationConnectionReady
         | _GenerationMarketEvent
-        | object
+        | _WorkerDone
         | None
     ):
         try:
@@ -2415,6 +2427,10 @@ class BinancePublicTransportError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.retry_after = retry_after
+
+
+class BinancePublicKlineReadUnavailable(BinancePublicTransportError):
+    """A public Kline read failed at the network boundary."""
 
 
 class BinancePublicWebSocketSession(Protocol):
@@ -2762,7 +2778,7 @@ class UrllibBinancePublicKlineRestTransport:
             ConnectionError,
             OSError,
         ) as exc:
-            raise BinancePublicTransportError("public Binance Kline request failed") from exc
+            raise BinancePublicKlineReadUnavailable("public Binance Kline request failed") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -3023,9 +3039,8 @@ def _receive_frames(
                 _emit_market_diagnostic(
                     diagnostic_observer,
                     "raw_frame_received",
-                    stream=_best_effort_configured_stream_name(
-                        frame.raw_message, config=config
-                    ) or "unknown",
+                    stream=_best_effort_configured_stream_name(frame.raw_message, config=config)
+                    or "unknown",
                     observed_frames=observed,
                     raw_queue_depth_frames=queued_frames,
                     raw_queue_peak_frames=peak_frames,
@@ -3137,7 +3152,8 @@ def _stale_frame_diagnostic(
 
 
 def _frame_queue_age_limit(
-    raw_message: str | bytes, config: BinancePublicMarketDataConfig,
+    raw_message: str | bytes,
+    config: BinancePublicMarketDataConfig,
 ) -> float:
     limit = config.testnet_kline_queue_age_seconds
     if limit is None:
@@ -4831,7 +4847,7 @@ class BinancePublicMarketDataConnector:
                     if stop_event is not None and stop_event.is_set():
                         active.cancel()
                     continue
-                if item is _WORKER_DONE:
+                if isinstance(item, _WorkerDone):
                     if active_closed is None:
                         return
                     if (
@@ -4891,6 +4907,7 @@ class BinancePublicMarketDataConnector:
                         raise RuntimeError("planned rotation preceded generation start evidence")
                     rotation_requested = True
                     while rotation_requested:
+                        assert active_start is not None
                         outcome = yield from self._planned_rotation_handoff(
                             predecessor_worker=active,
                             predecessor_start=active_start,
@@ -5156,9 +5173,9 @@ class BinancePublicMarketDataConnector:
 
     @staticmethod
     def _with_generation_continuity(
-        record: BinanceConnectorRecord,
+        record: _ConnectorRecord,
         continuity: str,
-    ) -> BinanceConnectorRecord:
+    ) -> _ConnectorRecord:
         if isinstance(record, BinanceGenerationStarted):
             return replace(
                 record,
@@ -5196,7 +5213,7 @@ class BinancePublicMarketDataConnector:
         predecessor_start: BinanceGenerationStarted,
         deadline_monotonic: float,
         stop_event: threading.Event | None,
-    ) -> Iterator[BinanceConnectorRecord]:
+    ) -> Generator[BinanceConnectorRecord, None, _PlannedRotationOutcome]:
         config = self.config
         predecessor_control = predecessor_worker.rotation_control
         successor_worker = self._new_generation_worker(
@@ -5277,7 +5294,9 @@ class BinancePublicMarketDataConnector:
                     config.testnet_kline_queue_age_seconds is not None
                     and record.event.closed_kline is not None
                 ):
-                    successor_kline_receipts[record.event.source_event_key] = record.received_monotonic
+                    successor_kline_receipts[record.event.source_event_key] = (
+                        record.received_monotonic
+                    )
                 record = record.event
             if isinstance(record, BinanceGenerationStarted):
                 successor_start = record
@@ -5415,7 +5434,7 @@ class BinancePublicMarketDataConnector:
             item = worker.receive(timeout=0)
             if item is None:
                 return False
-            if item is _WORKER_DONE:
+            if isinstance(item, _WorkerDone):
                 return True
             if isinstance(item, _GenerationConnectionReady):
                 if not is_predecessor:
@@ -5577,7 +5596,10 @@ class BinancePublicMarketDataConnector:
                     return None
                 age = self._monotonic() - received
                 if age < 0:
-                    return "CLOCK_REGRESSION", "monotonic receive clock moved backward during rotation replay"
+                    return (
+                        "CLOCK_REGRESSION",
+                        "monotonic receive clock moved backward during rotation replay",
+                    )
                 if age > limit:
                     return (
                         "STALE_MARKET_EVENT",
@@ -5984,6 +6006,7 @@ class BinancePublicMarketDataConnector:
                                 max(0.001, config.connection_lifetime_seconds - elapsed),
                             )
                             try:
+                                frame: _ReceivedFrame | None
                                 if bootstrap_frames:
                                     frame = bootstrap_frames.popleft()
                                     buffer.release_held(frame)
@@ -6520,7 +6543,7 @@ class BinancePublicMarketDataConnector:
                                 f"snapshot_last_update_id={snapshot.last_update_id}; "
                                 f"next_expected_update_id={snapshot.last_update_id + 1}; "
                                 f"frames_buffered_at_snapshot_return={bootstrap_timing.get('frames_at_snapshot_return', 'unavailable')}; "
-                                                                f"reader_frames_observed_at_snapshot_return={bootstrap_timing.get('reader_frames_observed', 'unavailable')}; "
+                                f"reader_frames_observed_at_snapshot_return={bootstrap_timing.get('reader_frames_observed', 'unavailable')}; "
                                 f"max_event_age_ms={int(config.max_event_age_seconds * 1000)}; "
                                 f"deferred_stream_frame_count={len(deferred_frames)}; "
                                 f"frame_first_update_id={first_update_id}; "
@@ -6593,7 +6616,7 @@ class BinancePublicMarketDataConnector:
                 f"snapshot_request_ms={bootstrap_timing.get('snapshot_request_ms', 'unavailable')}; "
                 f"snapshot_attempt={bootstrap_timing.get('attempt', 'unavailable')}; "
                 f"frames_buffered_at_snapshot_return={bootstrap_timing.get('frames_at_snapshot_return', 'unavailable')}; "
-                                f"reader_frames_observed_at_snapshot_return={bootstrap_timing.get('reader_frames_observed', 'unavailable')}; "
+                f"reader_frames_observed_at_snapshot_return={bootstrap_timing.get('reader_frames_observed', 'unavailable')}; "
                 f"queue_capacity_frames={config.max_buffered_frames}; "
                 f"max_event_age_ms={int(config.max_event_age_seconds * 1000)}; "
                 f"frame_residence_ms_min={min(ages_ms) if ages_ms else 'none'}; "

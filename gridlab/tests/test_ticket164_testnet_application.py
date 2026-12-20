@@ -4217,6 +4217,17 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     monkeypatch: pytest.MonkeyPatch,
     scenario: str,
 ) -> None:
+    _run_recorded_strategy_application(tmp_path, capsys, monkeypatch, scenario)
+
+
+def _run_recorded_strategy_application(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    *,
+    app_started_at: datetime | None = None,
+) -> dict[str, object] | None:
     from dataclasses import replace
 
     from gridlab.accounting.allocation import Account
@@ -4239,12 +4250,22 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
     from urllib.parse import parse_qs
 
     active_depth_boundary = scenario == "active_depth_snapshot_after_ack"
+    if active_depth_boundary or app_started_at is not None:
+        import socket
+
+        def deny_network_connect(*_args, **_kwargs):
+            raise AssertionError("recorded Testnet characterization attempted network I/O")
+
+        monkeypatch.setattr(socket.socket, "connect", deny_network_connect)
+        monkeypatch.setattr(socket.socket, "connect_ex", deny_network_connect)
     if active_depth_boundary:
         scenario = "rest_depth_fallback_m3_lifecycle"
 
     # Pin the wall clock to :20 of a minute so a completed 1m bar can roll over
     # deterministically between preview and START.
-    app_start = DomainTime(datetime.now(timezone.utc).replace(second=20, microsecond=0))
+    app_start = DomainTime(
+        app_started_at or datetime.now(timezone.utc).replace(second=20, microsecond=0)
+    )
     app_clock = [app_start.value]
 
     import gridlab.runtime.isolated as isolated_runtime
@@ -5277,6 +5298,19 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             assert old_quote is not None
             old_mark = runtime.testnet_safety_accounting_snapshot(at=clock())
             source_generation = session.market_ingress.generation.source_identity
+            monitor_time = [0.0]
+            monitor_path = tmp_path / "active-depth-monitor.json"
+            session.active_trace = testnet_application.TestnetReadinessTrace(
+                monotonic=lambda: monitor_time[0], startup_seconds=300,
+            )
+            monitor = testnet_application.TestnetActiveRunMonitor(
+                monitor_path, 21_600, lambda: monitor_time[0], resource_reader=lambda: {},
+            )
+            observer = testnet_application._ExtendedTestnetObservation(
+                session, monitor, clock=clock,
+            )
+            assert observer.capture()
+            assert monitor.monitor_error is None
             app_clock[0] += timedelta(milliseconds=10)
             snapshot = parse_binance_depth_snapshot(
                 BinanceHttpResponse(
@@ -5303,6 +5337,9 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                 mark = runtime.testnet_safety_accounting_snapshot(at=clock())
                 assert mark.active_bbo_observed_at == old_mark.active_bbo_observed_at
                 assert mark.active_bbo_bid == old_mark.active_bbo_bid
+                monitor_time[0] = 300.0
+                assert observer.capture()
+                assert monitor.monitor_error is None
                 return next_quote
 
             def after_quote():
@@ -5313,6 +5350,9 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
                 assert runtime.testnet_budget_snapshot() == budget_before
                 assert runtime.allocation_projection() == allocation_before
                 assert len(recorded_transport.requests) == dispatched_count
+                monitor_time[0] = 600.0
+                assert observer.capture()
+                assert monitor.monitor_error is None
                 return UnsupportedMarketRecord()
 
             session.market_pump = _Pump([sample, after_snapshot, after_quote])
@@ -5633,7 +5673,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             "POST", "DELETE"
         ]
         assert start_report["budget"]["placement_intents"] == len(preview.order_intents)
-        return
+        return None
     if scenario not in {
         "same_bar", "completed_bar_rollover", "long_startup_same_bar", "fill_restart_stop",
         "bbo_ages_after_start_confirmation",
@@ -5667,7 +5707,7 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             state.intent.command_kind.value in {"BOOTSTRAP_BUY", "PLACE_RUNG_ORDER"}
             for state in startup_session.runtime.projection().command_states
         )
-        return
+        return None
     assert result == 0, start_report
     assert start_report["lifecycle_action"] == "start"
     # START re-derives the reviewed terms from the preview-bound Kline, even when
@@ -5808,6 +5848,72 @@ def test_recorded_strategy_application_previews_starts_and_dispatches_first_cano
             state.lifecycle.value in {"OUTCOME_UNKNOWN", "UNRESOLVED", "CANCELLATION_PENDING"}
             for state in final_runtime.command_states()
         )
+        if app_started_at is not None:
+            projection = final_runtime.projection()
+            allocation = final_runtime.allocation_projection()
+            # The legacy account scope includes the DB path and changes the
+            # projection's fill-ID order. Compare the multiset of economics
+            # and compare order ownership by the recorded venue bindings.
+            return {
+                "run_id": projection.run_id,
+                "symbol": preview.symbol,
+                "rung_count": preview.rung_count,
+                "preview_terms": tuple(
+                    (intent.side, intent.price.decimal, intent.quantity.decimal)
+                    for intent in preview.order_intents
+                ),
+                "order_terms": tuple(
+                    (command.command_kind.value, command.side, command.price, command.quantity)
+                    for command in recorded_transport.commands
+                ),
+                "owned_venue_orders": tuple(
+                    final_runtime.testnet_order_binding(client_id).venue_order_id
+                    for client_id in placement_client_ids
+                ),
+                "cancelled_venue_order": str(cancel_ack["orderId"]),
+                "balances": allocation.balances,
+                "fills": sorted(
+                    (fill.side, fill.base_quantity, fill.quote_quantity,
+                     fill.fee_asset, fill.fee_quantity)
+                    for fill in allocation.fills
+                ),
+                "fees_paid_usdt": allocation.fee_paid("USDT"),
+                "interlock": projection.dispatch_interlock_active,
+                "runtime_phase": projection.runtime_phase,
+                "safety_posture": projection.safety_posture,
+                "stop_disposition": projection.operator_stop_disposition,
+                "budget": final_budget,
+                "stop_complete": stop_report["stop_reconciliation"]["complete"],
+            }
+    return None
+
+
+def test_recorded_single_grid_reference_replays_on_two_fresh_stores(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app_started_at = datetime.now(timezone.utc).replace(second=20, microsecond=0)
+    observed = []
+    for directory in ("first", "second"):
+        store = tmp_path / directory
+        store.mkdir()
+        with monkeypatch.context() as replay:
+            result = _run_recorded_strategy_application(
+                store, capsys, replay, "rest_depth_fallback_m3_lifecycle",
+                app_started_at=app_started_at,
+            )
+        assert result is not None
+        assert (store / "recorded-strategy.sqlite3").is_file()
+        observed.append(result)
+
+    first, second = observed
+    assert first.pop("run_id") != second.pop("run_id")
+    assert first == second
+    assert len(first["fills"]) == 2  # One partial execution and one completing execution.
+    assert first["fees_paid_usdt"] == Decimal("0.010")
+    assert first["interlock"] is True
+    assert first["stop_complete"] is True
 
 
 def test_strategy_stop_schedules_only_registry_bound_strategy_order_cancellations(

@@ -301,7 +301,8 @@ class EngineeringPaperSnapshotStore:
     ) -> _OwnedPaperMarketTransition:
         self._assert_owner()
         if (
-            engine is not self._owned_engine
+            self._owned_engine is None
+            or engine is not self._owned_engine
             or snapshot is not self._owned_snapshot
             or snapshot_identity != self._owned_identity
             or self._owned_transition_pending
@@ -320,8 +321,10 @@ class EngineeringPaperSnapshotStore:
         self, engine: PaperSimulationEngine
     ) -> tuple[PaperSimulationSnapshot, PaperSimulationIntegrity, tuple[str, str, str]]:
         self._assert_owner()
-        if engine is not self._owned_engine or (
-            self._owned_transition_pending and self._owned_transition is None
+        if (
+            self._owned_engine is None
+            or engine is not self._owned_engine
+            or (self._owned_transition_pending and self._owned_transition is None)
         ):
             raise PaperSnapshotStoreError("Paper simulator belongs to another transaction or store")
         succeeded = False

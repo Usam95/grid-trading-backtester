@@ -375,16 +375,24 @@ def bind_candidate_panel_job(
     )
 
     window_request = PanelRobustnessJobRequest(
-        qualification_track=qualification_track,
-        qualification_policy_id=qualification_policy_id,
+        qualification_track=typing.cast(
+            typing.Literal["symbol_specific", "cross_symbol_generalization"],
+            qualification_track,
+        ),
+        qualification_policy_id=typing.cast(
+            typing.Literal["candidate-qualification-policy/v1"], qualification_policy_id
+        ),
         base=base,
         dataset_id=selection.dataset_id,
         start=selection.requested_start,
         end=selection.requested_end,
     )
-    resolved = resolve_panel_robustness_request(
-        window_request, archive, candidate_calendar=True
-    )
+    try:
+        resolved = resolve_panel_robustness_request(
+            window_request, archive, candidate_calendar=True
+        )
+    except ValueError as exc:
+        raise CandidateBindingError(str(exc)) from exc
     if resolved.proposed_symbol != selection.symbol.upper():
         raise CandidateBindingError(
             "the archive dataset symbol does not match the bound data selection"
@@ -425,8 +433,13 @@ def bind_candidate_panel_job(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         producer_identity=PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
-        qualification_track=qualification_track,
-        qualification_policy_id=qualification_policy_id,
+        qualification_track=typing.cast(
+            typing.Literal["symbol_specific", "cross_symbol_generalization"],
+            qualification_track,
+        ),
+        qualification_policy_id=typing.cast(
+            typing.Literal["candidate-qualification-policy/v1"], qualification_policy_id
+        ),
         fold_selection=PanelRobustnessFoldSelectionContract.model_validate(
             fold_selection
         ),

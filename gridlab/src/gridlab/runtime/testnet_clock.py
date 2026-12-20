@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING
 from functools import partial
-from typing import Any, Callable, Mapping, NoReturn
+from typing import TYPE_CHECKING, Any, Callable, Mapping, NoReturn, TypeGuard
 from urllib.parse import urlsplit
 
 from gridlab.canonical._identity import content_identity
@@ -47,10 +47,20 @@ from gridlab.runtime.testnet_transport import (
     request_safe_get,
 )
 
+if TYPE_CHECKING:
+    from gridlab.runtime.testnet_private_api import TestnetRestEvidence
+
+
+def _is_rest_evidence(response: object) -> TypeGuard[TestnetRestEvidence]:
+    from gridlab.runtime.testnet_private_api import TestnetRestEvidence
+
+    return type(response) is TestnetRestEvidence
+
 
 UTC = timezone.utc
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _ALLOWED_TESTNET_HOSTS = {"testnet.binance.vision", "api1.testnet.binance.vision"}
+
 
 class TestnetClockUnavailable(RuntimeError):
     """The Testnet server-time source cannot provide a bounded clock estimate."""
@@ -89,10 +99,7 @@ class TestnetClockSample:
             )
         ):
             raise TypeError("Testnet clock measurements must be finite Decimals")
-        if (
-            self.round_trip_ms < 0
-            or self.wall_monotonic_disagreement_ms < 0
-        ):
+        if self.round_trip_ms < 0 or self.wall_monotonic_disagreement_ms < 0:
             raise ValueError("Testnet clock timing measurements cannot be negative")
         if any(
             type(value) not in (int, float) or not math.isfinite(float(value))
@@ -233,15 +240,23 @@ class BinanceSpotTestnetClock(ClockCalibration):
         sent = self._candidate_time(calibration)
         try:
             response = request_safe_get(
-                self._transport, "/api/v3/time", policy=self._retry_policy,
-                monotonic=self._monotonic, sleep=self._sleep,
-                read_deadline=self._read_deadline, read_observer=self._read_observer,
+                self._transport,
+                "/api/v3/time",
+                policy=self._retry_policy,
+                monotonic=self._monotonic,
+                sleep=self._sleep,
+                read_deadline=self._read_deadline,
+                read_observer=self._read_observer,
             )
         except TestnetTransportError:
             self._reject_calibration("clock_renewal_validation_transport_failed")
         evidence = TestnetRestEvidence(
-            "GET", "/api/v3/time", response.json_body, response.raw,
-            self._candidate_time(calibration), response.status_code,
+            "GET",
+            "/api/v3/time",
+            response.json_body,
+            response.raw,
+            self._candidate_time(calibration),
+            response.status_code,
         )
         check = self._evaluate_check(evidence, sent, calibration=calibration, refresh_error=None)
         self._install_calibration(calibration, check=check)
@@ -274,8 +289,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
             if (
                 sample.round_trip_ms <= MAX_SAMPLE_ROUND_TRIP_MS
                 and abs(sample.server_minus_local_ms) <= MAX_ABSOLUTE_OFFSET_MS
-                and sample.wall_monotonic_disagreement_ms
-                <= MAX_WALL_MONOTONIC_DISAGREEMENT_MS
+                and sample.wall_monotonic_disagreement_ms <= MAX_WALL_MONOTONIC_DISAGREEMENT_MS
             ):
                 samples.append(sample)
             else:
@@ -338,13 +352,18 @@ class BinanceSpotTestnetClock(ClockCalibration):
                 self._reject_calibration("server_time_recalibration_step_exceeds_uncertainty")
 
     def _install_calibration(
-        self, calibration: _Calibration, *, check: TestnetClockCheck | None = None,
+        self,
+        calibration: _Calibration,
+        *,
+        check: TestnetClockCheck | None = None,
     ) -> None:
         with self._lock:
             self._require_consistent_calibration(calibration)
             self._calibration = calibration
             self._refresh_error = None
-            self._next_refresh_monotonic = calibration.completed_monotonic + REFRESH_INTERVAL_SECONDS
+            self._next_refresh_monotonic = (
+                calibration.completed_monotonic + REFRESH_INTERVAL_SECONDS
+            )
             self._retry_at_monotonic = 0.0
             self._consecutive_uncertainty_failures = 0
             self._last_check = None
@@ -365,8 +384,10 @@ class BinanceSpotTestnetClock(ClockCalibration):
         """Validate an independent `/api/v3/time` observation against this estimate."""
         with self._lock:
             check = self._evaluate_check(
-                response, request_started_at,
-                calibration=self._calibration, refresh_error=self._refresh_error,
+                response,
+                request_started_at,
+                calibration=self._calibration,
+                refresh_error=self._refresh_error,
             )
             self._publish_check(check)
             return check
@@ -380,17 +401,21 @@ class BinanceSpotTestnetClock(ClockCalibration):
             self._retry_at_monotonic = self._monotonic() + FAILED_REFRESH_RETRY_SECONDS
 
     def _evaluate_check(
-        self, response: object, request_started_at: DomainTime, *,
-        calibration: _Calibration | None, refresh_error: str | None,
+        self,
+        response: object,
+        request_started_at: DomainTime,
+        *,
+        calibration: _Calibration | None,
+        refresh_error: str | None,
     ) -> TestnetClockCheck:
-        from gridlab.runtime.testnet_private_api import TestnetRestEvidence
-
         if not isinstance(request_started_at, DomainTime):
             raise TypeError("Testnet clock validation requires a typed request timestamp")
-        if type(response) is not TestnetRestEvidence:
+        if not _is_rest_evidence(response):
             raise TypeError("Testnet clock validation requires typed REST evidence")
         make_check = partial(
-            self._make_check, calibration=calibration, response=response,
+            self._make_check,
+            calibration=calibration,
+            response=response,
             request_started_at=request_started_at,
         )
         if (
@@ -425,7 +450,10 @@ class BinanceSpotTestnetClock(ClockCalibration):
                 round_trip_ms=Decimal("0"),
                 reason="server_time_observation_preceded_request",
             )
-        round_trip_ms = Decimal(_epoch_microseconds(response.received_at.value) - _epoch_microseconds(request_started_at.value)) / Decimal("1000")
+        round_trip_ms = Decimal(
+            _epoch_microseconds(response.received_at.value)
+            - _epoch_microseconds(request_started_at.value)
+        ) / Decimal("1000")
         midpoint_us = (
             _epoch_microseconds(request_started_at.value)
             + _epoch_microseconds(response.received_at.value)
@@ -448,11 +476,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
             reason = "clock_not_synchronized"
         elif refresh_error is not None:
             reason = "clock_refresh_failed"
-        elif (
-            not math.isfinite(sample_age)
-            or sample_age < 0
-            or sample_age > MAX_SAMPLE_AGE_SECONDS
-        ):
+        elif not math.isfinite(sample_age) or sample_age < 0 or sample_age > MAX_SAMPLE_AGE_SECONDS:
             reason = "clock_calibration_stale"
         elif round_trip_ms > MAX_SAMPLE_ROUND_TRIP_MS:
             reason = "clock_round_trip_exceeded"
@@ -496,18 +520,15 @@ class BinanceSpotTestnetClock(ClockCalibration):
         with self._lock:
             calibration = self._calibration
             return (
-                (
-                    calibration is None
-                    or self._refresh_error is not None
-                    or now >= self._next_refresh_monotonic
-                    or (
-                        self._consecutive_uncertainty_failures
-                        >= _CONSECUTIVE_UNCERTAINTY_FAILURES_FOR_REFRESH
-                        and now - calibration.completed_monotonic >= FAILED_REFRESH_RETRY_SECONDS
-                    )
+                calibration is None
+                or self._refresh_error is not None
+                or now >= self._next_refresh_monotonic
+                or (
+                    self._consecutive_uncertainty_failures
+                    >= _CONSECUTIVE_UNCERTAINTY_FAILURES_FOR_REFRESH
+                    and now - calibration.completed_monotonic >= FAILED_REFRESH_RETRY_SECONDS
                 )
-                and now >= self._retry_at_monotonic
-            )
+            ) and now >= self._retry_at_monotonic
 
     @property
     def early_recalibration_due(self) -> bool:
@@ -538,7 +559,8 @@ class BinanceSpotTestnetClock(ClockCalibration):
                 and 0 <= now - calibration.completed_monotonic <= MAX_SAMPLE_AGE_SECONDS
                 and check is not None
                 and not check.healthy
-                and now - self._check_monotonic(check.evidence_id) >= FAILED_VALIDATION_RETRY_SECONDS
+                and now - self._check_monotonic(check.evidence_id)
+                >= FAILED_VALIDATION_RETRY_SECONDS
             )
 
     def report(self) -> dict[str, Any]:
@@ -606,9 +628,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
         )
         sample_age_report = round(age_seconds, 3) if math.isfinite(age_seconds) else None
         check_age_report = (
-            round(check_age, 3)
-            if check_age is not None and math.isfinite(check_age)
-            else None
+            round(check_age, 3) if check_age is not None and math.isfinite(check_age) else None
         )
         return {
             "source": "binance-spot-testnet-server-time",
@@ -619,14 +639,10 @@ class BinanceSpotTestnetClock(ClockCalibration):
             "reason": reason,
             "validation_reason": check.reason if check is not None else None,
             "raw_local_clock_deviation_ms": (
-                format(raw_local_deviation_ms, "f")
-                if raw_local_deviation_ms is not None
-                else None
+                format(raw_local_deviation_ms, "f") if raw_local_deviation_ms is not None else None
             ),
             "applied_correction_ms": (
-                format(applied_correction_ms, "f")
-                if applied_correction_ms is not None
-                else None
+                format(applied_correction_ms, "f") if applied_correction_ms is not None else None
             ),
             "calibration_quality": {
                 "healthy": healthy,
@@ -644,14 +660,10 @@ class BinanceSpotTestnetClock(ClockCalibration):
                 "validation_age_seconds": check_age_report,
             },
             "server_minus_host_offset_ms": (
-                format(applied_correction_ms, "f")
-                if applied_correction_ms is not None
-                else None
+                format(applied_correction_ms, "f") if applied_correction_ms is not None else None
             ),
             "local_clock_ahead_by_ms": (
-                format(raw_local_deviation_ms, "f")
-                if raw_local_deviation_ms is not None
-                else None
+                format(raw_local_deviation_ms, "f") if raw_local_deviation_ms is not None else None
             ),
             "sample_server_minus_host_offset_ms": format(sample.server_minus_local_ms, "f"),
             "corrected_residual_ms": (
@@ -664,7 +676,9 @@ class BinanceSpotTestnetClock(ClockCalibration):
             "sample_round_trip_ms": format(sample.round_trip_ms, "f"),
             "sample_count": calibration.sample_count,
             "sample_spread_ms": format(calibration.sample_spread_ms, "f"),
-            "sample_wall_monotonic_disagreement_ms": format(sample.wall_monotonic_disagreement_ms, "f"),
+            "sample_wall_monotonic_disagreement_ms": format(
+                sample.wall_monotonic_disagreement_ms, "f"
+            ),
             "sample_age_seconds": sample_age_report,
             "validation_round_trip_ms": (
                 format(check.round_trip_ms, "f") if check is not None else None
@@ -710,7 +724,9 @@ class BinanceSpotTestnetClock(ClockCalibration):
         midpoint_local_us = (
             _epoch_microseconds(sent_at.value) + _epoch_microseconds(received_at.value)
         ) / Decimal("2")
-        offset_ms = Decimal(server_ms * 1000) / Decimal("1000") - midpoint_local_us / Decimal("1000")
+        offset_ms = Decimal(server_ms * 1000) / Decimal("1000") - midpoint_local_us / Decimal(
+            "1000"
+        )
         raw_hash = hashlib.sha256(response.raw.encode("utf-8")).hexdigest()
         evidence_id = content_identity(
             "binance-spot-testnet-clock-sample/v1",
@@ -748,11 +764,9 @@ class BinanceSpotTestnetClock(ClockCalibration):
         reason: str | None,
         calibration: _Calibration | None,
     ) -> TestnetClockCheck:
-        from gridlab.runtime.testnet_private_api import TestnetRestEvidence
-
         response_identity = (
             hashlib.sha256(response.raw_payload.encode("utf-8")).hexdigest()
-            if type(response) is TestnetRestEvidence
+            if _is_rest_evidence(response)
             else "invalid"
         )
         evidence_id = content_identity(
@@ -777,6 +791,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
             evidence_id=evidence_id,
             reason=reason,
         )
+
     def _publish_check(self, check: TestnetClockCheck) -> None:
         self._last_check = check
         self._check_monotonic_by_id = {check.evidence_id: self._monotonic()}
@@ -803,11 +818,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
         before = self._monotonic()
         local_time = self._local_clock()
         after = self._monotonic()
-        if (
-            not math.isfinite(before)
-            or not math.isfinite(after)
-            or after < before
-        ):
+        if not math.isfinite(before) or not math.isfinite(after) or after < before:
             return None
         effective_time_ms = self._server_time_at(calibration, (before + after) / 2.0)
         local_time_ms = Decimal(_epoch_microseconds(local_time.value)) / Decimal("1000")
@@ -817,6 +828,7 @@ class BinanceSpotTestnetClock(ClockCalibration):
     def _server_time_at(calibration: _Calibration, monotonic_at: float) -> Decimal:
         elapsed = Decimal(str(monotonic_at - calibration.selected_sample.midpoint_monotonic))
         return Decimal(calibration.selected_sample.server_time_ms) + elapsed * Decimal("1000")
+
 
 __all__ = [
     "BinanceSpotTestnetClock",

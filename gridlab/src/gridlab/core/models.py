@@ -4,6 +4,7 @@ These are plain, dependency-free dataclasses. The engine, accounting and
 strategy layers all speak this vocabulary. Money values are in the quote
 currency (e.g. USDT) unless stated otherwise; sizes are in the base asset.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -28,9 +29,11 @@ def _utcnow() -> datetime:
 # Candle
 # ---------------------------------------------------------------------------
 
+
 @dataclass(slots=True)
 class Candle:
     """A single OHLCV bar with optional precomputed indicator values in `extra`."""
+
     timestamp: datetime
     open: float
     high: float
@@ -47,6 +50,7 @@ class Candle:
 # ---------------------------------------------------------------------------
 # Order
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True, slots=True)
 class GridOrderProvenance:
@@ -69,23 +73,24 @@ class GridOrderProvenance:
 @dataclass(slots=True)
 class Order:
     """A working order. `qty` is the original size; `filled_qty` accumulates fills."""
+
     symbol: str
     side: Side
     type: OrderType
     qty: float
 
-    price: Optional[float] = None        # limit price (LIMIT / STOP_LIMIT)
-    stop_price: Optional[float] = None   # trigger (STOP / STOP_LIMIT)
+    price: Optional[float] = None  # limit price (LIMIT / STOP_LIMIT)
+    stop_price: Optional[float] = None  # trigger (STOP / STOP_LIMIT)
     tif: TimeInForce = TimeInForce.GTC
     reduce_only: bool = False
 
-    id: str = ""                         # assigned by the engine
-    client_tag: Optional[str] = None     # strategy-side correlation key
+    id: str = ""  # assigned by the engine
+    client_tag: Optional[str] = None  # strategy-side correlation key
     status: OrderStatus = OrderStatus.OPEN
     filled_qty: float = 0.0
     created_at: Optional[datetime] = None
     created_bar: int = -1
-    triggered: bool = False              # for STOP / STOP_LIMIT
+    triggered: bool = False  # for STOP / STOP_LIMIT
     grid_provenance: GridOrderProvenance | None = None
 
     @property
@@ -105,9 +110,11 @@ class Order:
 # Fill
 # ---------------------------------------------------------------------------
 
+
 @dataclass(slots=True, frozen=True)
 class Fill:
     """An executed (possibly partial) trade against an order."""
+
     order_id: str
     symbol: str
     side: Side
@@ -118,7 +125,7 @@ class Fill:
     timestamp: datetime
     bar_index: int
     client_tag: Optional[str] = None
-    reason: str = "limit"   # limit | market | stop | liquidation | flatten | bootstrap
+    reason: str = "limit"  # limit | market | stop | liquidation | flatten | bootstrap
     grid_provenance: GridOrderProvenance | None = None
     # The simulator computes fees from quote notional and charges them to the
     # quote wallet; legacy or external fills may omit the denomination.
@@ -132,6 +139,7 @@ class Fill:
 # ---------------------------------------------------------------------------
 # Lot — FIFO accounting unit (one open lot per directional fill)
 # ---------------------------------------------------------------------------
+
 
 @dataclass(slots=True)
 class Lot:
@@ -147,12 +155,13 @@ class Lot:
 # Position — aggregate view of net exposure in a symbol
 # ---------------------------------------------------------------------------
 
+
 @dataclass(slots=True)
 class Position:
     symbol: str
     side: PositionSide
-    qty: float                 # absolute base qty
-    entry_price: float         # size-weighted average entry
+    qty: float  # absolute base qty
+    entry_price: float  # size-weighted average entry
     opened_at: datetime
     fees_paid: float = 0.0
 
@@ -171,6 +180,7 @@ class Position:
 # AccountState — snapshot handed to strategies each bar
 # ---------------------------------------------------------------------------
 
+
 @dataclass(slots=True)
 class AccountState:
     """Read-only snapshot of the account at a point in time.
@@ -178,10 +188,11 @@ class AccountState:
     All values in quote currency. `available_cash` already excludes funds
     reserved by open orders and margin used by open positions.
     """
+
     cash: float
     equity: float
     available_cash: float
-    base_inventory: float = 0.0     # net signed base qty (long positive, short negative)
+    base_inventory: float = 0.0  # net signed base qty (long positive, short negative)
     used_margin: float = 0.0
     reserved_cash: float = 0.0
     unrealized_pnl: float = 0.0

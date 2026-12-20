@@ -948,9 +948,7 @@ class BoundedProcessPool:
         try:
             for index in range(self.worker_count):
                 retained = (
-                    previous_slots[index]
-                    if index < len(previous_slots)
-                    else None
+                    previous_slots[index] if index < len(previous_slots) else None
                 )
                 if (
                     retained is not None

@@ -485,7 +485,7 @@ def _capacity_job(
     request = ResearchSearchRequest(
         expected_revision=1,
         execution_mode="parameter_search",
-        trial_budget=min(max(trial_count, 1), 512),
+        trial_budget=min(max(trial_count, 1), 32),
         seed=79,
     )
     preview = ResearchSearchPreview(
@@ -509,7 +509,7 @@ def _capacity_job(
         },
         stage_budgets={
             "static_admission": 9_488,
-            "broad_exploration": 512,
+            "broad_exploration": 32,
             "finalist_replay": 8,
         },
         estimated_work="large",
@@ -554,9 +554,9 @@ def _capacity_job(
         stage="FINALIST_REPLAY" if status == "COMPLETED" else "BROAD_EXPLORATION",
         stage_index=4 if status == "COMPLETED" else 1,
         stage_progress=100 if status == "COMPLETED" else 0,
-        stage_budget=8 if status == "COMPLETED" else 512,
+        stage_budget=8 if status == "COMPLETED" else 32,
         stage_consumed=sum(trial.finalist for trial in trials),
-        stage_remaining=0 if status == "COMPLETED" else 512,
+        stage_remaining=0 if status == "COMPLETED" else 32,
         consumed_budget=trial_count,
         remaining_budget=0 if status == "COMPLETED" else trial_count,
         finalist_ordinals=[trial.ordinal for trial in trials if trial.finalist],
@@ -1091,11 +1091,11 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
             {
                 "ordinal": ordinal,
                 "configuration_identity": configuration_identity,
-                "stage": "BROAD_EXPLORATION" if ordinal < 512 else "STATIC_ADMISSION",
+                "stage": "BROAD_EXPLORATION" if ordinal < 32 else "STATIC_ADMISSION",
                 "status": "COMPACT_OUTCOME_RETAINED",
-                "evidence_level": "discovery" if ordinal < 512 else "admission",
+                "evidence_level": "discovery" if ordinal < 32 else "admission",
                 "reason": "declared broad budget"
-                if ordinal < 512
+                if ordinal < 32
                 else "outside declared broad budget",
             }
         )
@@ -1105,11 +1105,11 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
         int.from_bytes(
             hashlib.sha256(f"{family_identity}:{i}".encode()).digest()[:4], "big"
         )
-        % 512
+        % 32
         for i in range(FINALIST_COUNT)
     ]
     finalist_ordinals = list(dict.fromkeys(finalist_ordinals))
-    for ordinal in range(512):
+    for ordinal in range(32):
         if len(finalist_ordinals) >= FINALIST_COUNT:
             break
         if ordinal not in finalist_ordinals:
@@ -1356,7 +1356,7 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
 
     families: dict[str, Any] = {}
     for trials in REPRESENTATIVE_TRIAL_COUNTS:
-        bars = QUALIFICATION_BARS if trials == 512 else 1_000
+        bars = QUALIFICATION_BARS if trials == 32 else 1_000
         families[str(trials)] = _run_trial_family(
             trials,
             bars,
@@ -1382,7 +1382,7 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
     linear_status = "PROVEN" if linear_ratio <= 4.8 else "MISSED"
     warm_93000 = replay["93000"]["warm_seconds"]
     warm_525600 = replay["525600"]["warm_seconds"]
-    trial_512 = families["512"]["elapsed_seconds"]
+    trial_32 = families["32"]["elapsed_seconds"]
     staged_elapsed = staged["elapsed_seconds"]
     heartbeat = controls["heartbeat"]
     heartbeat_scaling_status = _status(
@@ -1434,26 +1434,15 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
             "trial_families.1",
         ),
         _limit(
-            "trial-32-family",
-            "PROVEN",
-            float(families["32"]["elapsed_seconds"]["median"]),
-            None,
-            "seconds",
-            args.trial_repeats,
-            float(families["32"]["elapsed_seconds"]["median"]),
-            float(families["32"]["elapsed_seconds"]["spread"]),
-            "trial_families.32",
-        ),
-        _limit(
-            "trial-512-90-day",
-            _status(float(trial_512["median"]), 900.0),
-            float(trial_512["median"]),
+            "trial-32-90-day",
+            _status(float(trial_32["median"]), 900.0),
+            float(trial_32["median"]),
             900.0,
             "seconds",
-            int(trial_512["samples"]),
-            float(trial_512["median"]),
-            float(trial_512["spread"]),
-            "trial_families.512",
+            int(trial_32["samples"]),
+            float(trial_32["median"]),
+            float(trial_32["spread"]),
+            "trial_families.32",
         ),
         _limit(
             "staged-10000-family",
@@ -1592,10 +1581,10 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
             )
     if args.trial_repeats < 3:
         warnings.append(
-            f"The 512-trial 90-day family used {args.trial_repeats} sample(s); rerun with --trial-repeats 3 for a spread estimate."
+            f"The 32-trial 90-day family used {args.trial_repeats} sample(s); rerun with --trial-repeats 3 for a spread estimate."
         )
     eta_per_bar = float(warm_93000["median"]) / 93_000
-    trial_throughput = float(families["512"]["throughput_per_second"]["median"])
+    trial_throughput = float(families["32"]["throughput_per_second"]["median"])
     core_payload = {
         "schema_version": CAPACITY_QUALIFICATION_SCHEMA_VERSION,
         "workload_version": CAPACITY_WORKLOAD_VERSION,

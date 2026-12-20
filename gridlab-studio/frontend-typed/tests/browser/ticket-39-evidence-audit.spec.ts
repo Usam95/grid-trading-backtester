@@ -1,30 +1,26 @@
 import { expect, test } from "@playwright/test";
 
-test("fails closed until a calendar-backed evidence dataset is selected", async ({ page }) => {
-  await page.route("**/api/research/walk-forward-evidence", async (route) => {
-    await route.fulfill({ json: {
-      schema: "walk-forward-return-activity-evidence/v1",
-      summary: { fold_count: 8, linked_annualized_return: 0.071 },
-      selection: { primary_path: "rolling_primary", expanding_influences_primary: false },
-      folds: [],
-      identity: { artifact_id: "sha256:" + "w".repeat(64) },
-    } });
+test("fails closed until a calendar-backed evidence dataset is selected", async ({ page, request }) => {
+  const created = await request.post("/api/studio/research/projects", {
+    data: { name: `Ticket39 evidence boundary ${Date.now()}` },
   });
-  await page.route("**/api/research/panel-robustness-evidence", async (route) => {
-    await route.fulfill({ json: {
-      schema: "panel-regime-adverse-evidence/v1",
-      identity: { artifact_id: "sha256:" + "p".repeat(64) },
-      panel: { proposed_symbol: "BTCEUR", symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR"], breadth_rule: { passed: true, symbols_passing: 4, required_symbols: 4 } },
-      regimes: { cells: [], analytical_cells_separate_from_adaptation_states: true },
-      adaptation: { states: ["RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN"] },
-      stress: { settings: [], combined: { positive: true, terminal_stop: false } },
-      economics: { flow_adjusted_total_result: { value: 0.019 }, positive_realized_paired_cycle_evidence: { value: 0.011 }, buy_and_hold_base_appreciation: { value: 0.014 } },
-    } });
-  });
+  expect(created.status()).toBe(201);
+  const project = await created.json() as { id: string };
+  const candidateResponse = await request.get(`/api/studio/research/projects/${project.id}/candidates`);
+  expect(candidateResponse.ok()).toBeTruthy();
+  const candidateView = await candidateResponse.json() as {
+    candidates: unknown[];
+    handoff: { eligible: boolean; blocking_reasons: string[] };
+  };
+  expect(candidateView.candidates).toEqual([]);
+  expect(candidateView.handoff.eligible).toBe(false);
+  expect(candidateView.handoff.blocking_reasons).toContain(
+    "A backend-bound Search job and strict development selection are required.",
+  );
 
-  await page.goto("/studio/#/research/evidence-audit");
-  await expect(page.getByRole("heading", { name: "Walk-forward evidence" })).toBeVisible();
-  await expect(page.getByText(/unavailable for the current synthetic sandbox/i)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Run Ticket 16 evidence" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Run Ticket 17 robustness" })).toBeDisabled();
+  await page.goto(`/research-v2/#/projects/${project.id}/candidates`);
+  await expect(page.getByRole("heading", { name: "No candidate results yet" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run Ticket 16 evidence" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Run Ticket 17 robustness" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Prepare handoff manifest" })).toHaveCount(0);
 });

@@ -8,7 +8,6 @@ one another, there is no composite score, and a missing or unsupported check is
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from backend.schemas import (
@@ -17,6 +16,7 @@ from backend.schemas import (
     PanelRobustnessJob,
     ResearchCandidateEvidence,
     ResearchCandidateGate,
+    ResearchCandidateConcentrationEvidence,
     ResearchCandidateRobustnessEvidence,
     ResearchEvidenceAuditRecord,
 )
@@ -28,6 +28,7 @@ from gridlab.research.panel_robustness import (
     required_hard_gate_manifest_for,
 )
 from gridlab.research.methodology import independent_fold_local_evidence
+from gridlab.research.qualification_policy import concentration_gate_outcome
 
 _JOB_STATUS_TO_ROBUSTNESS = {
     "QUEUED": "queued",
@@ -110,87 +111,27 @@ def _evaluate_gate(
         )
 
     if check == "positive_regime_cell_concentration":
-        if not isinstance(value, dict):
-            return result("MISSING", f"{path} is absent from the sealed artifact")
-        expected_gate_id = gate.get("gate_id")
-        if not expected_gate_id or value.get("gate_id") != expected_gate_id:
-            return result(
-                "MISSING", "concentration gate identity is missing or unsupported"
-            )
-        denominator = value.get("denominator")
-        numerator = value.get("numerator")
-        share = value.get("share")
-        if (
-            not isinstance(denominator, (int, float))
-            or not isinstance(numerator, (int, float))
-            or not isinstance(share, (int, float))
-        ):
-            return result(
-                "MISSING",
-                str(
-                    value.get("reason")
-                    or "positive regime-cell result is insufficient to evaluate concentration"
-                ),
-            )
-        try:
-            exact_numerator = Decimal(str(numerator))
-            exact_denominator = Decimal(str(denominator))
-            display_share = Decimal(str(share))
-        except InvalidOperation:
-            return result("MISSING", "concentration amounts or share are invalid")
-        if (
-            not exact_numerator.is_finite()
-            or not exact_denominator.is_finite()
-            or not display_share.is_finite()
-            or exact_numerator <= 0
-            or exact_denominator <= 0
-        ):
-            return result(
-                "MISSING",
-                str(
-                    value.get("reason")
-                    or "positive regime-cell result is insufficient to evaluate concentration"
-                ),
-            )
-        if value.get("accepted_limit") != 0.70:
-            return result(
-                "MISSING",
-                "concentration accepted limit does not match the canonical 70% threshold",
-            )
-        within_limit = exact_numerator * 100 <= exact_denominator * 70
-        expected_status = "PASSED" if within_limit else "FAILED"
-        if value.get("status") != expected_status or value.get("passed") is not within_limit:
-            return result("MISSING", "concentration status conflicts with exact numerator and denominator")
-        if within_limit:
-            return result(
-                "PASSED",
-                str(
-                    value.get("reason")
-                    or "positive regime-cell net-result share is within the accepted limit"
-                ),
-            )
-        if not within_limit:
-            return result(
-                "FAILED",
-                str(
-                    value.get("reason")
-                    or "positive regime-cell net-result share exceeds the accepted limit"
-                ),
-            )
-        return result("MISSING", "concentration share is invalid")
+        outcome, detail = concentration_gate_outcome(value, gate.get("gate_id"))
+        return result(outcome, detail)
 
     if check == "true":
         if value is None:
             return result("MISSING", f"{path} is absent from the sealed artifact")
         proposed_coverage = _at(artifact, "regimes.coverage.proposed_symbol")
         panel_coverage = _at(artifact, "regimes.coverage.panel")
-        if value is False and name in {
-            "positive_regime_cells",
-            "sideways_aggregate",
-            "adverse_cells_within_risk",
-            "regime_coverage_gate",
-            "regime_coverage_complete",
-        } and isinstance(proposed_coverage, dict) and proposed_coverage.get("passed") is False:
+        if (
+            value is False
+            and name
+            in {
+                "positive_regime_cells",
+                "sideways_aggregate",
+                "adverse_cells_within_risk",
+                "regime_coverage_gate",
+                "regime_coverage_complete",
+            }
+            and isinstance(proposed_coverage, dict)
+            and proposed_coverage.get("passed") is False
+        ):
             return result(
                 "FAILED",
                 "insufficient classified rolling test-day coverage in one or more proposed-symbol classes or cells; this is not a negative measured performance result",
@@ -376,9 +317,7 @@ def evaluate_gate_matrix(
         }
         for gate in manifest
     )
-    return [
-        _evaluate_gate(artifact, dict(gate)) for gate in track_manifest
-    ]
+    return [_evaluate_gate(artifact, dict(gate)) for gate in track_manifest]
 
 
 def _gate_outcome(
@@ -734,7 +673,11 @@ def _audit_records(
         section_names=("regimes.coverage",),
         dimensions={
             "scope": "development_rolling_primary_test_folds",
-            "cells": len((regime_coverage.get("coverage") or {}).get("panel", {}).get("cells", [])),
+            "cells": len(
+                (regime_coverage.get("coverage") or {})
+                .get("panel", {})
+                .get("cells", [])
+            ),
         },
         summary=(regime_coverage.get("coverage") or {}).get("panel", {}),
         gate_names=("panel_regime_day_coverage",),
@@ -1187,6 +1130,16 @@ def _robustness_from_job(
         )
     )
     computed = provenance.get("computed") is True
+    concentration = artifact.get("concentration")
+    if isinstance(concentration, dict) and (
+        concentration.get("reason") is None
+        and concentration.get("status") == "PASSED"
+        and concentration.get("passed") is True
+    ):
+        concentration = {
+            **concentration,
+            "reason": "Concentration is within the accepted limit.",
+        }
     return ResearchCandidateRobustnessEvidence(
         **{
             **base,
@@ -1258,8 +1211,8 @@ def _robustness_from_job(
             "NOT_EVALUATED" if stale_reasons or not computed else _gate_outcome(gates)
         ),
         concentration=(
-            artifact.get("concentration")
-            if isinstance(artifact.get("concentration"), dict)
+            ResearchCandidateConcentrationEvidence.model_validate(concentration)
+            if isinstance(concentration, dict)
             else None
         ),
         stress=dict(artifact.get("stress") or {}),
@@ -1371,6 +1324,8 @@ def compose_candidate_evidence(
     robustness = (
         ResearchCandidateRobustnessEvidence(
             status="not_submitted",
+            qualification_track=binding.qualification_track,
+            qualification_policy_id=binding.qualification_policy_id,
             reason=(
                 calendar_readiness.reason
                 if calendar_readiness is not None

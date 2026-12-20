@@ -13,7 +13,7 @@ import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[1]
 STUDIO_ROOT = ROOT / "gridlab-studio"
@@ -66,9 +66,15 @@ def _family(manifest_path: Path) -> tuple[Any, Any, list[Any], dict[str, Any]]:
     bar_count = len(candles)
     closes = [candle.close for candle in candles]
     market_bars = [
-        {"bar_index": candle.index, "timestamp": candle.timestamp.isoformat(),
-         "open": candle.open, "high": candle.high, "low": candle.low,
-         "close": candle.close, "volume": candle.volume}
+        {
+            "bar_index": candle.index,
+            "timestamp": candle.timestamp.isoformat(),
+            "open": candle.open,
+            "high": candle.high,
+            "low": candle.low,
+            "close": candle.close,
+            "volume": candle.volume,
+        }
         for candle in candles
     ]
     market_digest = hashlib.sha256(canonical_json(market_bars)).hexdigest()
@@ -77,8 +83,13 @@ def _family(manifest_path: Path) -> tuple[Any, Any, list[Any], dict[str, Any]]:
         datetime.fromisoformat(manifest["identity"]["start"]),
         datetime.fromisoformat(manifest["identity"]["end"]),
     )
-    if range_identity != "0dae451062e9076774d740defda83953e602f8713df23198f03431b9eba51eb7":
-        raise RuntimeError("canonical range identity does not match Ticket 156 evidence")
+    if (
+        range_identity
+        != "0dae451062e9076774d740defda83953e602f8713df23198f03431b9eba51eb7"
+    ):
+        raise RuntimeError(
+            "canonical range identity does not match Ticket 156 evidence"
+        )
     lower = min(closes) * 0.9
     upper = max(closes) * 1.1
 
@@ -88,7 +99,9 @@ def _family(manifest_path: Path) -> tuple[Any, Any, list[Any], dict[str, Any]]:
     for ordinal in range(TRIAL_COUNT):
         execution = BacktestEngine(
             BacktestConfig(
-                symbol="BTCEUR", base_asset="BTC", quote_currency="EUR",
+                symbol="BTCEUR",
+                base_asset="BTC",
+                quote_currency="EUR",
                 initial_cash=1000.0,
                 fees=FeeConfig(0.001, 0.001),
                 slippage=SlippageConfig(0.0, 0.0),
@@ -161,7 +174,8 @@ def _family(manifest_path: Path) -> tuple[Any, Any, list[Any], dict[str, Any]]:
         "range_identity": range_identity,
         "market_ohlcv_sha256": market_digest,
         "canonical_ohlcv_content_bytes_per_trial": len(canonical_json(market_bars)),
-        "duplicated_ohlcv_logical_bytes_for_16_trials": 15 * len(canonical_json(market_bars)),
+        "duplicated_ohlcv_logical_bytes_for_16_trials": 15
+        * len(canonical_json(market_bars)),
         "market_rows_shared_across_trials": True,
         "trial_equity_variation": "canonical engine outputs from distinct grid levels 4 through 19",
         "provenance": "checksum-verified manifested OHLCV; 16 canonical engine replays with distinct grid levels",
@@ -218,7 +232,9 @@ def _run_store(
         with SqliteStudioRunStore(path) as store:
             store.save_project(project)
             store.save_research_search_job(job)
-            sizes = store.measure_research_trial_artifact_storage(job.id)
+            sizes = cast(
+                dict[str, Any], store.measure_research_trial_artifact_storage(job.id)
+            )
             per_trial_column = (
                 "studio_research_trial_artifact_shared_chunks"
                 if shared
@@ -249,10 +265,15 @@ def _run_store(
                     "grid_and_trades",
                     expected_result_id=actual.result_id,
                 )
-                expected_payload = partition_payloads(expected.result)["grid_and_trades"]
+                expected_payload = partition_payloads(expected.result)[
+                    "grid_and_trades"
+                ]
                 actual_payload = exact["payload"]
                 for key, value in expected_payload.items():
-                    if key not in {"exact_bars", "exact_source"} and actual_payload[key] != value:
+                    if (
+                        key not in {"exact_bars", "exact_source"}
+                        and actual_payload[key] != value
+                    ):
                         raise RuntimeError(
                             f"normalized exact-bar section changed for trial {actual.ordinal}:{key}"
                         )
@@ -260,9 +281,9 @@ def _run_store(
                     project.id,
                     job.id,
                     actual.ordinal,
-                    expected_result_id=actual.result_id,
-                    expected_artifact_id=actual.artifact_id,
-                    expected_artifact_digest=actual.artifact_digest,
+                    expected_result_id=cast(str, actual.result_id),
+                    expected_artifact_id=cast(str, actual.artifact_id),
+                    expected_artifact_digest=cast(str, actual.artifact_digest),
                     exact_source=actual_payload["exact_source"],
                     identity=actual_payload["identity"],
                     start_bar_index=0,
@@ -279,7 +300,10 @@ def _run_store(
                     "performance",
                     expected_result_id=actual.result_id,
                 )["payload"]["engine"]
-                if performance.get("price_curve") != expected.result["engine"]["price_curve"]:
+                if (
+                    performance.get("price_curve")
+                    != expected.result["engine"]["price_curve"]
+                ):
                     raise RuntimeError(
                         f"performance price curve changed for trial {actual.ordinal}"
                     )
@@ -294,9 +318,7 @@ def _run_store(
             "shared_trial_value_chunk_bytes": int(
                 sizes["shared_trial_value_chunk_bytes"]
             ),
-            "inline_exact_bar_chunk_bytes": int(
-                sizes["inline_exact_bar_chunk_bytes"]
-            ),
+            "inline_exact_bar_chunk_bytes": int(sizes["inline_exact_bar_chunk_bytes"]),
             "index_bytes": int(sizes["index_bytes"]),
             "result_ids": [trial.result_id for trial in persisted.trials],
             "artifact_ids": [trial.artifact_id for trial in persisted.trials],
@@ -337,16 +359,16 @@ Measured: `{datetime.now(timezone.utc).isoformat()}`
 
 ## Decision
 
-The bounded format prototype retained **{baseline['payload_bytes']:,} payload bytes** in the inline representation and **{shared['payload_bytes']:,} bytes** with versioned shared market chunks, a reduction of **{payload_savings:,} bytes ({payload_percent:.2f}%)**. SQLite database files were {baseline['database_file_bytes']:,} and {shared['database_file_bytes']:,} bytes respectively (change {database_change:+,} bytes, {database_percent:+.2f}%). These figures compare this prototype's serialized artifacts; they are not representative production Search artifact-family totals.
+The bounded format prototype retained **{baseline["payload_bytes"]:,} payload bytes** in the inline representation and **{shared["payload_bytes"]:,} bytes** with versioned shared market chunks, a reduction of **{payload_savings:,} bytes ({payload_percent:.2f}%)**. SQLite database files were {baseline["database_file_bytes"]:,} and {shared["database_file_bytes"]:,} bytes respectively (change {database_change:+,} bytes, {database_percent:+.2f}%). These figures compare this prototype's serialized artifacts; they are not representative production Search artifact-family totals.
 
 ## Input and limits
 
-- Input: {fixture['provenance']}; {fixture['bar_count']} verified manifested OHLCV bars and {fixture['trial_count']} trial artifacts.
-- Dataset identity: `{fixture['dataset_identity']}`.
-- Range identity: `{fixture['range_identity']}`.
-- OHLCV content SHA-256: `{fixture['market_ohlcv_sha256']}`.
-- Canonical raw OHLCV content: {fixture['canonical_ohlcv_content_bytes_per_trial']:,} bytes per artifact; 15 duplicate copies represent {fixture['duplicated_ohlcv_logical_bytes_for_16_trials']:,} logical bytes in a 16-trial inline family.
-- Every artifact was written through `SqliteStudioRunStore`; the bounded exact-bar reader expanded all {shared['expanded_trial_count']} trials and each expanded bar list exactly matched the input evidence. The returned performance close curve also matched each trial's declared series.
+- Input: {fixture["provenance"]}; {fixture["bar_count"]} verified manifested OHLCV bars and {fixture["trial_count"]} trial artifacts.
+- Dataset identity: `{fixture["dataset_identity"]}`.
+- Range identity: `{fixture["range_identity"]}`.
+- OHLCV content SHA-256: `{fixture["market_ohlcv_sha256"]}`.
+- Canonical raw OHLCV content: {fixture["canonical_ohlcv_content_bytes_per_trial"]:,} bytes per artifact; 15 duplicate copies represent {fixture["duplicated_ohlcv_logical_bytes_for_16_trials"]:,} logical bytes in a 16-trial inline family.
+- Every artifact was written through `SqliteStudioRunStore`; the bounded exact-bar reader expanded all {shared["expanded_trial_count"]} trials and each expanded bar list exactly matched the input evidence. The returned performance close curve also matched each trial's declared series.
 - Stored result IDs: baseline and shared identities matched: `{identities_match}`.
 - Market bars, equity curves, and grid evidence come from 16 canonical engine replays with distinct grid levels over the same manifested range. The surrounding `_completed_trial()` schema fixtures retain fixture-derived parameters, configuration identities, and some summary sections that do not describe those configurations. Treat byte totals strictly as a bounded format prototype, not representative production Search artifact-family totals. This does not measure economics across regimes, profitability, strict replay readiness, capacity, or trading authority.
 
@@ -354,22 +376,22 @@ The bounded format prototype retained **{baseline['payload_bytes']:,} payload by
 
 | Storage measure | Existing inline chunks | Shared market chunks |
 |---|---:|---:|
-| Compressed sections | {baseline['section_bytes']:,} | {shared['section_bytes']:,} |
-| Exact-bar payloads | {baseline['exact_bar_chunk_bytes']:,} | {shared['exact_bar_chunk_bytes']:,} |
-| Shared OHLCV chunk | 0 | {shared['shared_market_bar_chunk_bytes']:,} |
-| Per-trial equity/anchor chunks | 0 | {shared['shared_trial_value_chunk_bytes']:,} |
-| Total retained payload bytes | {baseline['payload_bytes']:,} | {shared['payload_bytes']:,} |
-| SQLite database file | {baseline['database_file_bytes']:,} | {shared['database_file_bytes']:,} |
+| Compressed sections | {baseline["section_bytes"]:,} | {shared["section_bytes"]:,} |
+| Exact-bar payloads | {baseline["exact_bar_chunk_bytes"]:,} | {shared["exact_bar_chunk_bytes"]:,} |
+| Shared OHLCV chunk | 0 | {shared["shared_market_bar_chunk_bytes"]:,} |
+| Per-trial equity/anchor chunks | 0 | {shared["shared_trial_value_chunk_bytes"]:,} |
+| Total retained payload bytes | {baseline["payload_bytes"]:,} | {shared["payload_bytes"]:,} |
+| SQLite database file | {baseline["database_file_bytes"]:,} | {shared["database_file_bytes"]:,} |
 
-Per-trial retained bytes, excluding the one family-level shared OHLCV chunk: inline section/exact-bar payload min/median/max `{baseline['per_trial_retained_payload_bytes']['min']:,}` / `{baseline['per_trial_retained_payload_bytes']['median']:,.1f}` / `{baseline['per_trial_retained_payload_bytes']['max']:,}`; shared section/trial-value payload min/median/max `{shared['per_trial_retained_payload_bytes']['min']:,}` / `{shared['per_trial_retained_payload_bytes']['median']:,.1f}` / `{shared['per_trial_retained_payload_bytes']['max']:,}`. The shared OHLCV payload is counted once at family level ({shared['shared_market_bar_chunk_bytes']:,} bytes).
+Per-trial retained bytes, excluding the one family-level shared OHLCV chunk: inline section/exact-bar payload min/median/max `{baseline["per_trial_retained_payload_bytes"]["min"]:,}` / `{baseline["per_trial_retained_payload_bytes"]["median"]:,.1f}` / `{baseline["per_trial_retained_payload_bytes"]["max"]:,}`; shared section/trial-value payload min/median/max `{shared["per_trial_retained_payload_bytes"]["min"]:,}` / `{shared["per_trial_retained_payload_bytes"]["median"]:,.1f}` / `{shared["per_trial_retained_payload_bytes"]["max"]:,}`. The shared OHLCV payload is counted once at family level ({shared["shared_market_bar_chunk_bytes"]:,} bytes).
 
 The shared representation stored one OHLCV chunk for all 16 artifacts and one trial-value chunk per artifact. V2 also replaces the repeated close-only performance series with an identity-bound reference to the shared OHLCV chunks. Result IDs and artifact IDs remained unchanged; v2 section manifests are versioned and differ by design.
 
 ## Encoding and verification
 
-Encoding plus hashing for one full 16-artifact family, measured over {encoding['repeats']} repetitions: {timings}. Samples: baseline `{encoding['baseline_seconds']}`; shared `{encoding['shared_seconds']}`. The timing samples are noisy and do not demonstrate an encoding-speed improvement.
+Encoding plus hashing for one full 16-artifact family, measured over {encoding["repeats"]} repetitions: {timings}. Samples: baseline `{encoding["baseline_seconds"]}`; shared `{encoding["shared_seconds"]}`. The timing samples are noisy and do not demonstrate an encoding-speed improvement.
 
-Exact result-ID equality: `{identities_match}`. Exact-bar expansions: `{shared['expanded_trial_count']}/{shared['expanded_trial_count']}`. Corruption and legacy-reader behavior are covered by `gridlab-studio/tests/test_ticket160_shared_market_bars.py`.
+Exact result-ID equality: `{identities_match}`. Exact-bar expansions: `{shared["expanded_trial_count"]}/{shared["expanded_trial_count"]}`. Corruption and legacy-reader behavior are covered by `gridlab-studio/tests/test_ticket160_shared_market_bars.py`.
 
 ## Reproduction
 
@@ -385,7 +407,9 @@ The evaluator compares separate temporary SQLite databases, first with the v1 in
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--manifest", required=True, type=Path, help="verified dataset manifest.json")
+    parser.add_argument(
+        "--manifest", required=True, type=Path, help="verified dataset manifest.json"
+    )
     args = parser.parse_args()
     project, job, trials, fixture = _family(args.manifest)
     encoding = _encoding_times(job, trials)
@@ -404,9 +428,14 @@ def main() -> None:
         encoding=encoding,
     )
     compact_storage_fields = (
-        "payload_bytes", "section_bytes", "exact_bar_chunk_bytes",
-        "shared_market_bar_chunk_bytes", "shared_trial_value_chunk_bytes",
-        "inline_exact_bar_chunk_bytes", "database_file_bytes", "expanded_trial_count",
+        "payload_bytes",
+        "section_bytes",
+        "exact_bar_chunk_bytes",
+        "shared_market_bar_chunk_bytes",
+        "shared_trial_value_chunk_bytes",
+        "inline_exact_bar_chunk_bytes",
+        "database_file_bytes",
+        "expanded_trial_count",
         "per_trial_retained_payload_bytes",
     )
     output = {
@@ -414,18 +443,28 @@ def main() -> None:
         "bar_count": fixture["bar_count"],
         "range_identity": fixture["range_identity"],
         "market_ohlcv_sha256": fixture["market_ohlcv_sha256"],
-        "canonical_ohlcv_content_bytes_per_trial": fixture["canonical_ohlcv_content_bytes_per_trial"],
-        "duplicated_ohlcv_logical_bytes_for_16_trials": fixture["duplicated_ohlcv_logical_bytes_for_16_trials"],
+        "canonical_ohlcv_content_bytes_per_trial": fixture[
+            "canonical_ohlcv_content_bytes_per_trial"
+        ],
+        "duplicated_ohlcv_logical_bytes_for_16_trials": fixture[
+            "duplicated_ohlcv_logical_bytes_for_16_trials"
+        ],
         "baseline": {key: baseline[key] for key in compact_storage_fields},
         "shared": {key: shared[key] for key in compact_storage_fields},
         "payload_savings_bytes": baseline["payload_bytes"] - shared["payload_bytes"],
         "payload_savings_percent": round(
-            100 * (baseline["payload_bytes"] - shared["payload_bytes"]) / baseline["payload_bytes"], 4
+            100
+            * (baseline["payload_bytes"] - shared["payload_bytes"])
+            / baseline["payload_bytes"],
+            4,
         ),
-        "database_change_bytes": shared["database_file_bytes"] - baseline["database_file_bytes"],
+        "database_change_bytes": shared["database_file_bytes"]
+        - baseline["database_file_bytes"],
         "database_change_percent": round(
-            100 * (shared["database_file_bytes"] - baseline["database_file_bytes"])
-            / baseline["database_file_bytes"], 4
+            100
+            * (shared["database_file_bytes"] - baseline["database_file_bytes"])
+            / baseline["database_file_bytes"],
+            4,
         ),
         "result_ids_unchanged": baseline["result_ids"] == shared["result_ids"],
         "artifact_ids_unchanged": baseline["artifact_ids"] == shared["artifact_ids"],
@@ -438,7 +477,12 @@ def main() -> None:
     try:
         REPORT_PATH.write_text(report, encoding="utf-8")
     except OSError as exc:
-        print(json.dumps({"report_write_error": str(exc), "saved_json": str(temp_output)}), flush=True)
+        print(
+            json.dumps(
+                {"report_write_error": str(exc), "saved_json": str(temp_output)}
+            ),
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

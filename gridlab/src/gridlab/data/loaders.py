@@ -24,6 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from os import PathLike
 from pathlib import Path
 from typing import Optional
 
@@ -170,7 +171,7 @@ def fetch_binance_klines_df(
 def load_binance_klines(
     symbol: str = "BTCUSDT", interval: str = "1h", *,
     start: object = None, end: object = None,
-    cache_dir: object = None, use_cache: bool = True,
+    cache_dir: str | PathLike[str] | None = None, use_cache: bool = True,
     max_candles: int = 50_000, timeout: float = 20.0,
 ) -> InMemoryDataSource:
     """Load Binance spot klines as a DataSource, caching to local CSV.

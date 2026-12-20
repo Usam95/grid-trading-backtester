@@ -3,12 +3,16 @@ from __future__ import annotations
 import json
 import hashlib
 import threading
+import urllib.error
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 
+from gridlab.runtime import paper_launch
 from gridlab.canonical.events import DomainTime, EventSource
 from gridlab.canonical.plan import VenueRuleEvidence
 from gridlab.canonical.values import ExactDecimal
@@ -41,6 +45,7 @@ from gridlab.runtime.binance_public import (
     BinanceGenerationStarted,
     BinancePublicMarketDataConfig,
     BinancePublicProtocolError,
+    BinancePublicTransportError,
     BinanceSourceTimeError,
     normalize_binance_public_message,
 )
@@ -337,6 +342,239 @@ def test_rest_initial_history_uses_exact_recent_closed_candles():
         history.row_payload_sha256[-1]
         == hashlib.sha256(history.row_payloads[-1].encode("utf-8")).hexdigest()
     )
+
+
+@pytest.mark.parametrize("outcome", ["closed_candles", "wrong_route", "throttled", "offline"])
+def test_paper_history_fetch_keeps_the_public_data_boundary(monkeypatch, outcome):
+    row_bytes = json.dumps([
+        _rest_kline_row(AT - timedelta(minutes=5 - minute)) for minute in range(6)
+    ]).encode()
+    server_evidence = _binance_server_time_evidence(AT)
+    collector = paper_launch.BinanceSafetySourceCollector(
+        transport=paper_launch.UrllibBinanceSafetyRestTransport(),
+        policy=_safety_source_policy(),
+    )
+    monkeypatch.setattr(collector, "collect_server_time", lambda: server_evidence)
+    monkeypatch.setattr(
+        paper_launch, "_utc_now", lambda: DomainTime(AT + timedelta(milliseconds=250))
+    )
+
+    class FixtureResponse(BytesIO):
+        status = 200
+
+        def geturl(self):
+            return self.url
+
+    class FixtureOpener:
+        def open(self, request, *, timeout):
+            assert request.get_method() == "GET"
+            assert request.full_url.startswith(f"{BINANCE_PUBLIC_REST_ENDPOINT}/api/v3/klines?")
+            assert "symbol=BTCUSDT" in request.full_url
+            assert "interval=1m" in request.full_url
+            assert timeout == 3
+            if outcome == "throttled":
+                raise urllib.error.HTTPError(request.full_url, 429, "limited", {}, None)
+            if outcome == "offline":
+                raise urllib.error.URLError("fixture offline")
+            response = FixtureResponse(row_bytes)
+            response.url = (
+                "https://example.invalid" if outcome == "wrong_route" else request.full_url
+            )
+            return response
+
+    monkeypatch.setattr(paper_launch.urllib.request, "build_opener", lambda *_: FixtureOpener())
+    arguments = dict(
+        symbol="BTCUSDT",
+        safety_collector=collector,
+        adaptation_policy=engineering_paper_shakedown_adaptation_policy(),
+        maximum_response_seconds=3.0,
+    )
+    if outcome == "closed_candles":
+        history = paper_launch._fetch_initial_kline_history(**arguments)
+        assert len(history.candles) == 5
+        assert history.response_payload_sha256 == hashlib.sha256(row_bytes).hexdigest()
+    else:
+        with pytest.raises(BinancePublicTransportError) as refused:
+            paper_launch._fetch_initial_kline_history(**arguments)
+        if outcome == "throttled":
+            assert refused.value.status_code == 429
+
+
+def test_paper_cli_requires_confirmation_and_preserves_early_failure_evidence(
+    tmp_path, monkeypatch, capsys
+):
+    assert paper_launch.main(["--duration-seconds", "60"]) == 1
+    assert "explicitly start local Paper" in capsys.readouterr().err
+    monkeypatch.setattr(paper_launch, "_repository_root", lambda _: tmp_path)
+    monkeypatch.setattr(paper_launch, "_reproducible_revision", lambda _: "a" * 40)
+
+    def unavailable(**_):
+        raise BinancePublicTransportError("fixture public source unavailable")
+
+    monkeypatch.setattr(
+        paper_launch, "BinanceSafetySourceCollector",
+        lambda **_: SimpleNamespace(collect_exchange_info=unavailable),
+    )
+    assert paper_launch.main(["--confirm-start", "--duration-seconds", "60"]) == 1
+    assert "startup evidence saved" in capsys.readouterr().err
+    report, = tmp_path.glob("analysis-reports/engineering-paper/reports/*startup-*.json")
+    evidence = json.loads(report.read_text(encoding="utf-8"))
+    assert evidence["run_state"] == "STARTUP_ABORTED_BEFORE_RUNTIME"
+    assert evidence["evidence_authority"] == "NON_QUALIFYING"
+    assert not list(tmp_path.rglob("*.sqlite3"))
+
+
+@pytest.mark.parametrize(
+    ("input_kind", "reason"),
+    [
+        ("invalid_json", "not valid UTF-8 JSON"),
+        ("too_few_rows", "too few initial Kline rows"),
+        ("wrong_row_shape", "invalid shape"),
+        ("duplicate_row", "unordered or malformed"),
+        ("slow_response", "exceeded its deadline"),
+        ("stale_clock", "server-time evidence is stale"),
+        ("oversized_payload", "exceeded its byte limit"),
+        ("incomplete_candles", "fewer than five closed candles"),
+    ],
+)
+def test_paper_history_refuses_unusable_source_evidence(input_kind, reason):
+    rows = [_rest_kline_row(AT - timedelta(minutes=5 - minute)) for minute in range(6)]
+    if input_kind == "too_few_rows":
+        rows.pop()
+        rows.pop()
+    if input_kind == "wrong_row_shape":
+        rows[0].pop()
+    if input_kind == "duplicate_row":
+        rows[1] = rows[0]
+    if input_kind == "incomplete_candles":
+        rows = [_rest_kline_row(AT + timedelta(minutes=minute)) for minute in range(5)]
+    body = b"invalid json" if input_kind == "invalid_json" else json.dumps(rows).encode()
+    if input_kind == "oversized_payload":
+        body = b" " * (paper_launch.MAX_INITIAL_KLINE_RESPONSE_BYTES + 1)
+    clock = AT - timedelta(minutes=10) if input_kind == "stale_clock" else AT
+    with pytest.raises(BinancePublicProtocolError, match=reason):
+        _parse_initial_kline_history(
+            response=BinanceHttpResponse(200, {}, body),
+            symbol="BTCUSDT",
+            request_started_at=DomainTime(AT),
+            response_received_at=DomainTime(AT + timedelta(milliseconds=250)),
+            request_duration_seconds=4.0 if input_kind == "slow_response" else 0.25,
+            server_time_evidence=_binance_server_time_evidence(clock),
+            adaptation_policy=engineering_paper_shakedown_adaptation_policy(),
+            safety_policy=_safety_source_policy(),
+            maximum_response_seconds=3.0,
+        )
+
+
+@pytest.mark.parametrize(
+    ("changes", "error", "reason"),
+    [
+        ({"safety_collector": None}, TypeError, "validated Binance server-time"),
+        ({"adaptation_policy": None}, TypeError, "canonical adaptation policy"),
+        ({"maximum_response_seconds": 0.0}, ValueError, "deadline must be positive"),
+        ({"symbol": "ETHUSDT"}, ValueError, "fixed Paper preset"),
+    ],
+)
+def test_paper_history_refuses_unbound_requests_before_public_io(
+    monkeypatch, changes, error, reason
+):
+    collector = paper_launch.BinanceSafetySourceCollector(
+        transport=paper_launch.UrllibBinanceSafetyRestTransport(),
+        policy=_safety_source_policy(),
+    )
+
+    def network_forbidden():
+        pytest.fail("unbound source request reached public IO")
+
+    monkeypatch.setattr(collector, "collect_server_time", network_forbidden)
+    arguments = dict(
+        symbol="BTCUSDT",
+        safety_collector=collector,
+        adaptation_policy=engineering_paper_shakedown_adaptation_policy(),
+        maximum_response_seconds=3.0,
+    )
+    with pytest.raises(error, match=reason):
+        paper_launch._fetch_initial_kline_history(**(arguments | changes))
+
+
+@pytest.mark.parametrize(
+    ("revision", "status", "reason"),
+    [
+        ("a" * 40, "", None),
+        ("a" * 40, " M gridlab/source.py", "requires a clean committed source"),
+        ("not-a-revision", "", "could not establish the committed source revision"),
+    ],
+)
+def test_paper_launch_reproducibility_gate_checks_revision_and_worktree(
+    tmp_path, monkeypatch, revision, status, reason
+):
+    outputs = iter((revision, status))
+
+    def git(command, **options):
+        assert command[:3] == ["git", "-C", str(tmp_path)]
+        assert options == {"check": True, "capture_output": True, "text": True}
+        return SimpleNamespace(stdout=next(outputs) + "\n")
+
+    monkeypatch.setattr(paper_launch.subprocess, "run", git)
+    if reason is None:
+        assert paper_launch._reproducible_revision(tmp_path) == revision
+    else:
+        with pytest.raises(RuntimeError, match=reason):
+            paper_launch._reproducible_revision(tmp_path)
+
+
+@pytest.mark.parametrize("handoff_available", [False, True])
+def test_paper_launch_without_a_safety_baseline_persists_unqualified_evidence(
+    tmp_path, monkeypatch, handoff_available
+):
+    history = _history_response(
+        [_rest_kline_row(AT - timedelta(minutes=5 - minute)) for minute in range(6)]
+    )
+    exchange_info = SimpleNamespace(symbol="BTCUSDT", base_asset="BTC", quote_asset="USDT")
+
+    class FixtureSafetyCollector(paper_launch.BinanceSafetySourceCollector):
+        def collect_exchange_info(self, *, symbol):
+            assert symbol == "BTCUSDT"
+            return exchange_info
+
+        def collect_server_time(self):
+            raise BinancePublicProtocolError("fixture has no current server-time evidence")
+
+    class FixtureConnector:
+        def __init__(self, _config, *, generation_identity_factory):
+            self.generation_identity = generation_identity_factory()
+
+        def records(self, *, stop_event, max_reconnects):
+            assert not stop_event.is_set() and max_reconnects == 0
+            if handoff_available:
+                yield BinanceGenerationStarted(_live_generation(self.generation_identity))
+                yield _closed_kline_event(AT, self.generation_identity)
+
+    monkeypatch.setattr(paper_launch, "_reproducible_revision", lambda _root: "a" * 40)
+    monkeypatch.setattr(paper_launch, "_utc_now", lambda: DomainTime(AT))
+    monkeypatch.setattr(
+        paper_launch,
+        "BinanceSafetySourceCollector",
+        FixtureSafetyCollector,
+    )
+    monkeypatch.setattr(paper_launch, "_fetch_initial_kline_history", lambda **_: history)
+    monkeypatch.setattr(
+        paper_launch, "production_venue_rules_from_exchange_info", lambda _: _venue_rules()
+    )
+    monkeypatch.setattr(paper_launch, "BinancePublicMarketDataConnector", FixtureConnector)
+
+    with pytest.raises(RuntimeError, match="Paper runner failed"):
+        paper_launch.launch_local_engineering_paper(
+            duration_seconds=60, confirm_start=True, repository_root=tmp_path
+        )
+
+    report, = tmp_path.glob("analysis-reports/engineering-paper/reports/*shakedown-*.json")
+    evidence = json.loads(report.read_text(encoding="utf-8"))
+    assert evidence["run_state"] != "BOUNDED_PAPER_RUN_COMPLETED"
+    assert evidence["market"]["live_kline_handoff"]["gap_free"] is handoff_available
+    assert evidence["evidence_authority"] == "NON_QUALIFYING"
+    assert evidence["persistence"]["managed_orders"] == 0
+    assert evidence["persistence"]["fills"] == 0
 
 
 @pytest.mark.parametrize(

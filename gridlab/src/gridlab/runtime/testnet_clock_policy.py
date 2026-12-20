@@ -37,7 +37,9 @@ class TestnetClockPolicy:
                 "max_sample_offset_spread_ms": format(self.max_sample_offset_spread_ms, "f"),
                 "max_absolute_offset_ms": format(self.max_absolute_offset_ms, "f"),
                 "max_correction_uncertainty_ms": format(self.max_correction_uncertainty_ms, "f"),
-                "max_wall_monotonic_disagreement_ms": format(self.max_wall_monotonic_disagreement_ms, "f"),
+                "max_wall_monotonic_disagreement_ms": format(
+                    self.max_wall_monotonic_disagreement_ms, "f"
+                ),
             },
             "validation_max_round_trip_ms": format(self.max_sample_round_trip_ms, "f"),
             "refresh_interval_seconds": format(self.refresh_interval_seconds, "f"),

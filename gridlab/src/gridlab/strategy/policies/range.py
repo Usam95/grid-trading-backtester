@@ -1,4 +1,5 @@
 """Range policies: where the grid's lower/upper bounds come from."""
+
 from __future__ import annotations
 
 from typing import Optional
@@ -8,6 +9,7 @@ from gridlab.strategy.base import StrategyContext
 
 class StaticRange:
     """Fixed bounds supplied at construction (classic grid)."""
+
     __slots__ = ("lower", "upper")
 
     def __init__(self, lower: float, upper: float) -> None:
@@ -29,10 +31,16 @@ class RollingRange:
     so the first adaptive range is only ever built from a full window of
     genuinely observed history — never a partial/undersized one.
     """
+
     __slots__ = ("pct", "low_key", "high_key", "lookback")
 
-    def __init__(self, fallback_pct: float = 0.1, lookback: int = 1,
-                 low_key: str = "roll_low", high_key: str = "roll_high") -> None:
+    def __init__(
+        self,
+        fallback_pct: float = 0.1,
+        lookback: int = 1,
+        low_key: str = "roll_low",
+        high_key: str = "roll_high",
+    ) -> None:
         self.pct = fallback_pct
         self.low_key = low_key
         self.high_key = high_key
@@ -58,10 +66,16 @@ class ATRRange:
     ``atr_period`` bars have been observed and a positive ATR is available —
     an early low-sample ATR reading is not treated as a valid range.
     """
+
     __slots__ = ("atr_mult", "atr_key", "center_key", "atr_period")
 
-    def __init__(self, atr_mult: float = 2.0, atr_period: int = 1,
-                 atr_key: str = "atr", center_key: str = "center") -> None:
+    def __init__(
+        self,
+        atr_mult: float = 2.0,
+        atr_period: int = 1,
+        atr_key: str = "atr",
+        center_key: str = "center",
+    ) -> None:
         self.atr_mult = atr_mult
         self.atr_key = atr_key
         self.center_key = center_key

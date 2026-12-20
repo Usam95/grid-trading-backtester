@@ -23095,6 +23095,140 @@
         "title": "TerminalGoldenReplayPresentation",
         "type": "object"
       },
+      "TestnetReportLatestResponse": {
+        "additionalProperties": false,
+        "description": "Strict transport shape; nested exact native values remain decimal strings.",
+        "properties": {
+          "checkpoint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
+          },
+          "last_good_age_microseconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Good Age Microseconds"
+          },
+          "missing_sequence_range": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Sequence Range"
+          },
+          "producer_health": {
+            "const": "UNKNOWN",
+            "title": "Producer Health",
+            "type": "string"
+          },
+          "publication_lag_microseconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publication Lag Microseconds"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "CURRENT",
+              "MORE_AVAILABLE",
+              "BLOCKED",
+              "UNCONFIGURED"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "sequence",
+          "checkpoint",
+          "last_good_age_microseconds",
+          "publication_lag_microseconds",
+          "missing_sequence_range",
+          "producer_health",
+          "reason"
+        ],
+        "title": "TestnetReportLatestResponse",
+        "type": "object"
+      },
+      "TestnetReportPortableResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "checkpoint": {
+            "additionalProperties": true,
+            "title": "Checkpoint",
+            "type": "object"
+          },
+          "checkpoint_id": {
+            "title": "Checkpoint Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "testnet-portable-checkpoint/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema_version",
+          "checkpoint_id",
+          "sequence",
+          "checkpoint"
+        ],
+        "title": "TestnetReportPortableResponse",
+        "type": "object"
+      },
       "Ticket16CandidateEvidenceIdentity": {
         "properties": {
           "cache_key": {
@@ -29772,6 +29906,115 @@
           }
         },
         "summary": "Safety Posture"
+      }
+    },
+    "/api/studio/testnet-reports/latest": {
+      "get": {
+        "operationId": "latest_testnet_report_api_studio_testnet_reports_latest_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetReportLatestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Latest Testnet Report",
+        "tags": [
+          "testnet-reports"
+        ]
+      }
+    },
+    "/api/studio/testnet-reports/portable": {
+      "get": {
+        "operationId": "portable_testnet_report_api_studio_testnet_reports_portable_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "checkpoint_id",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "title": "Checkpoint Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetReportPortableResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Portable Testnet Report",
+        "tags": [
+          "testnet-reports"
+        ]
       }
     }
   }

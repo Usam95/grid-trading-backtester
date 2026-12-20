@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
 from enum import Enum
+from fractions import Fraction
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import (
@@ -109,6 +110,23 @@ class PlanAdmissionContext:
             still_effective_inventory_commitment=ExactDecimal.parse("0", kind="base_quantity"),
             still_effective_order_count=0,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _ReservedAdmission(PlanAdmissionContext):
+    predecessor: GridPlanEpoch
+
+
+def _inventory_fits(context: PlanAdmissionContext, additional: Decimal) -> bool:
+    limit = additional
+    if isinstance(context, _ReservedAdmission):
+        bound = context.predecessor.plan.maximum_planned_inventory
+        if bound is None:
+            return False
+        limit = bound.decimal
+    return Fraction(context.still_effective_inventory_commitment.decimal) + Fraction(
+        additional
+    ) <= Fraction(limit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -614,9 +632,7 @@ def evaluate_adjacent_maker_cycle(
     if right.sell_price is None:
         raise ValueError("the paired rung has no directional SELL price")
     buy_quantity_before_rounding = principal / left.price.decimal
-    sell_quantity_before_rounding = (
-        buy_quantity * (Decimal("1") - maker_fee.decimal)
-    )
+    sell_quantity_before_rounding = buy_quantity * (Decimal("1") - maker_fee.decimal)
     acquired = _round_to_increment(
         sell_quantity_before_rounding,
         venue_rules.step_size.decimal,
@@ -644,16 +660,12 @@ def evaluate_adjacent_maker_cycle(
         quantized_buy_price=left.buy_price or left.price,
         intended_sell_price=_exact(intended_sell_price, "price"),
         quantized_sell_price=right.sell_price,
-        buy_quantity_before_rounding=_exact(
-            buy_quantity_before_rounding, "base_quantity"
-        ),
+        buy_quantity_before_rounding=_exact(buy_quantity_before_rounding, "base_quantity"),
         buy_quantity=_exact(buy_quantity, "base_quantity"),
         buy_quantity_rounding_residual=_exact(
             buy_quantity_before_rounding - buy_quantity, "base_quantity"
         ),
-        sell_quantity_before_rounding=_exact(
-            sell_quantity_before_rounding, "base_quantity"
-        ),
+        sell_quantity_before_rounding=_exact(sell_quantity_before_rounding, "base_quantity"),
         net_sell_quantity=_exact(acquired, "base_quantity"),
         sell_quantity_rounding_residual=_exact(
             sell_quantity_before_rounding - acquired, "base_quantity"
@@ -676,20 +688,14 @@ def evaluate_adjacent_maker_cycle(
         tick_size=venue_rules.tick_size,
         step_size=venue_rules.step_size,
         minimum_notional=venue_rules.minimum_notional,
-        execution_rounding_allowance=_exact(
-            execution_allowance, "quote_quantity"
-        ),
+        execution_rounding_allowance=_exact(execution_allowance, "quote_quantity"),
         required_safety_margin=_exact(safety_margin, "quote_quantity"),
         net_cycle_margin=_exact(net_margin, "quote_quantity"),
         required_minimum_margin=_exact(Decimal("0"), "quote_quantity"),
         required_inequality="net_cycle_margin > 0",
         shortfall=_exact(max(Decimal("0"), -net_margin), "quote_quantity"),
         economic_status=(
-            "REJECTED_FILTER"
-            if not minimum_quantity_met
-            else "PASS"
-            if positive
-            else "REJECTED"
+            "REJECTED_FILTER" if not minimum_quantity_met else "PASS" if positive else "REJECTED"
         ),
     )
 
@@ -745,9 +751,7 @@ def _evaluate_principal(
                     if quantity_before_rounding is not None and quantity is not None
                     else None
                 ),
-                notional=(
-                    _exact(notional, "quote_quantity") if notional is not None else None
-                ),
+                notional=(_exact(notional, "quote_quantity") if notional is not None else None),
                 evaluation_status=status,
                 rejection_reason=reason,
             )
@@ -901,10 +905,18 @@ def _evaluate_principal(
         assert right.sell_price is not None
         buy_quantity = quantities_by_rung[left.index]
         cycle = evaluate_adjacent_maker_cycle(
-            left=left, right=right, buy_quantity=buy_quantity, principal=principal,
-            maker_fee=configuration.maker_fee, venue_rules=venue_rules,
-            intended_buy_price=intended_rung_prices[left.index] if intended_rung_prices is not None else None,
-            intended_sell_price=intended_rung_prices[right.index] if intended_rung_prices is not None else None,
+            left=left,
+            right=right,
+            buy_quantity=buy_quantity,
+            principal=principal,
+            maker_fee=configuration.maker_fee,
+            venue_rules=venue_rules,
+            intended_buy_price=intended_rung_prices[left.index]
+            if intended_rung_prices is not None
+            else None,
+            intended_sell_price=intended_rung_prices[right.index]
+            if intended_rung_prices is not None
+            else None,
         )
         cycle_diagnostics.append(cycle)
         minimum_quantity_met = cycle.minimum_quantity_met
@@ -965,9 +977,7 @@ def _initial_epoch_economic_diagnostic(
     initial_buy_order_count = sum(
         1 for rung in quantized_rungs if rung.role == "BUY" and "BUY" in initial_roles
     )
-    initial_order_count = sum(
-        1 for rung in quantized_rungs if rung.role in initial_roles
-    )
+    initial_order_count = sum(1 for rung in quantized_rungs if rung.role in initial_roles)
     planned_buy_rung_count = sum(
         1 for obligation in evaluation.obligations if obligation.role == "BUY"
     )
@@ -1014,9 +1024,7 @@ def _initial_epoch_economic_diagnostic(
             "quote_quantity",
         ),
         buy_principal_commitment=_exact(evaluation.buy_principal, "quote_quantity"),
-        bootstrap_quote_commitment=_exact(
-            evaluation.bootstrap_quote_commitment, "quote_quantity"
-        ),
+        bootstrap_quote_commitment=_exact(evaluation.bootstrap_quote_commitment, "quote_quantity"),
         existing_quote_commitment=admission_context.still_effective_quote_commitment,
         total_quote_reservation=_exact(total_quote_reservation, "quote_quantity"),
         fee_reserve=configuration.fee_reserve,
@@ -1077,11 +1085,7 @@ def _admission_failures(
         > configuration.maximum_quote_capital.decimal
     ):
         reasons.append("planned_obligations_exceed_capital_envelope")
-    total_worst_case_inventory = (
-        admission_context.still_effective_inventory_commitment.decimal
-        + evaluation.maximum_inventory
-    )
-    if total_worst_case_inventory > evaluation.maximum_inventory:
+    if not _inventory_fits(admission_context, evaluation.maximum_inventory):
         reasons.append("planned_inventory_exceeds_maximum_inventory")
     if any(not item.positive for item in evaluation.cycle_economics):
         reasons.append("adjacent_cycle_not_positive_after_fees_rounding_allowance_and_margin")
@@ -1288,6 +1292,9 @@ def _derive_initial_epoch(
             if provisional_role == "SELL"
             else "INACTIVE"
         )
+        if isinstance(context, _ReservedAdmission) and role == "SELL":
+            role = "INACTIVE"
+            quantized_price = buy_price
         rung = QuantizedRung(
             index,
             _exact(quantized_price, "price"),
@@ -1463,14 +1470,12 @@ def _derive_initial_epoch(
         "maximum_planned_inventory",
         (
             ActivationGateOutcome.PASSED
-            if context.still_effective_inventory_commitment.decimal + maximum_inventory.decimal
-            <= maximum_inventory.decimal
+            if _inventory_fits(context, maximum_inventory.decimal)
             else ActivationGateOutcome.FAILED
         ),
         (
             "still_effective_inventory_fits_proposed_maximum"
-            if context.still_effective_inventory_commitment.decimal + maximum_inventory.decimal
-            <= maximum_inventory.decimal
+            if _inventory_fits(context, maximum_inventory.decimal)
             else "planned_inventory_exceeds_maximum_inventory"
         ),
     )
@@ -1575,7 +1580,14 @@ def _derive_initial_epoch(
         ),
         activation_price=activation_price,
         bootstrap_obligation=bootstrap_obligation,
-        maximum_planned_inventory=maximum_inventory,
+        maximum_planned_inventory=(
+            _exact(
+                context.still_effective_inventory_commitment.decimal + maximum_inventory.decimal,
+                "base_quantity",
+            )
+            if isinstance(context, _ReservedAdmission)
+            else maximum_inventory
+        ),
     )
     epoch = GridPlanEpoch.derive(
         configuration=configuration,
@@ -1628,7 +1640,7 @@ def _derive_initial_epoch(
         derived_width=_exact(width, "ratio"),
         epoch=epoch,
         bootstrap_obligation=bootstrap_obligation,
-        maximum_planned_inventory=maximum_inventory,
+        maximum_planned_inventory=plan.maximum_planned_inventory,
         bootstrap_evidence=bootstrap_evidence,
         ladder_placement_allowed=bootstrap_complete,
     )

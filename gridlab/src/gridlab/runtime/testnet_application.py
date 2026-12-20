@@ -18,8 +18,8 @@ import re
 import shutil
 import threading
 import time
-from types import SimpleNamespace
-from typing import Callable, Mapping, Protocol, Sequence
+from functools import partial
+from typing import TYPE_CHECKING, Callable, TypedDict, TypeVar, Mapping, Protocol, Sequence
 import uuid
 
 from gridlab.canonical.events import DomainTime
@@ -45,8 +45,105 @@ from gridlab.runtime.contracts import (
 from gridlab.runtime.testnet_active_monitor import TestnetActiveRunMonitor
 from gridlab.runtime.testnet_clock_policy import TESTNET_CLOCK_POLICY
 from gridlab.runtime.testnet_readiness import (
-    TestnetReadinessDeadline, TestnetReadinessTrace, refusal_site,
+    TestnetReadinessDeadline,
+    TestnetReadinessTrace,
+    refusal_site,
 )
+
+if TYPE_CHECKING:
+    from gridlab.canonical.configuration import StrategyConfiguration
+    from gridlab.canonical.initial_epoch import (
+        InitialEpochActivation,
+        InitialEpochEconomicDiagnostic,
+    )
+    from gridlab.canonical.plan import GridPlanEpoch, VenueRuleEvidence
+    from gridlab.canonical.safety import ClockEvidence, SafetyEvaluation
+    from gridlab.canonical.values import ExactDecimal
+    from gridlab.runtime.binance_public import (
+        BinanceGenerationStarted,
+        BinancePublicMarketDataConnector,
+    )
+    from gridlab.runtime.contracts import (
+        ManagedCommandIntent,
+        RuntimeSeed,
+        TestnetAccountState,
+        TestnetExecution,
+        TestnetOrderUpdate,
+        TestnetDiagnosticQuoteEvidenceV1,
+        TestnetDiagnosticReadinessV1,
+        TestnetRuntimeContextV1,
+        TestnetSafetyAccountingSnapshotV1,
+    )
+    from gridlab.runtime.isolated import IngressCapacityPolicy, SQLiteModeIsolatedRuntime
+    from gridlab.runtime.market_data import BestBidOffer, MarketDataGeneration, MarketKline
+    from gridlab.runtime.testnet import (
+        BinanceTestnetAdapter,
+        BinanceTestnetCredential,
+        TestnetPlanPreview,
+    )
+    from gridlab.runtime.testnet_clock import BinanceSpotTestnetClock, TestnetClockCheck
+    from gridlab.runtime.testnet_identity import TestnetAccountMarker, TestnetGeneration
+    from gridlab.runtime.testnet_private_api import BinanceSpotTestnetRestApi, TestnetRestEvidence
+    from gridlab.runtime.testnet_reconciliation import TestnetRestOverlapEvidence
+    from gridlab.runtime.testnet_rules import TestnetVenueDiscoveryEvidence
+    from gridlab.runtime.testnet_transport import TestnetRestTransport
+    from gridlab.runtime.testnet_user_stream import (
+        BinanceSpotTestnetUserDataStreamClient,
+        TestnetUserDataStreamConnection,
+        TestnetUserDataStreamSupervisor,
+    )
+
+    class _ModeCeilings(TypedDict, total=False):
+        max_open_managed_orders: int
+        max_new_placement_intents: int
+        max_cumulative_submitted_notional_usdt: Decimal
+        max_managed_capital_usdt: Decimal
+
+    class _ConnectorOptions(TypedDict, total=False):
+        wall_clock: Callable[[], DomainTime]
+        monotonic_clock: Callable[[], float]
+        diagnostic_observer: Callable[[Mapping[str, int | str]], None]
+
+    class _Incident(TypedDict, total=False):
+        count: int
+        last_at: str
+        last_reason: str
+        details: Mapping[str, object]
+
+    class _RestOptions(TypedDict, total=False):
+        transport_factory: Callable[[], TestnetRestTransport]
+        readiness_trace: TestnetReadinessTrace
+
+    class _BootstrapOptions(TypedDict, total=False):
+        readiness_trace: TestnetReadinessTrace
+        receipt_clock: Callable[[], DomainTime]
+
+    class _SessionOptions(TypedDict, total=False):
+        cancel_only: bool
+        monitor_trace: TestnetReadinessTrace
+
+    class _RunnerOptions(TypedDict, total=False):
+        checkpoint_after_first_reconciled_order: bool
+        monitor_evidence_file: Path
+
+
+@dataclass(frozen=True)
+class _PersistedActivation:
+    epoch: GridPlanEpoch | None
+
+
+@dataclass(frozen=True)
+class _ClockObservation:
+    server_time_response: TestnetRestEvidence
+
+
+_T = TypeVar("_T")
+
+
+def _required(value: _T | None, name: str) -> _T:
+    if value is None:
+        raise RuntimeError(f"missing Testnet {name}")
+    return value
 
 
 TESTNET_CAPITAL_ACCOUNTING_DEFINITION = (
@@ -158,9 +255,7 @@ class TestnetCredentialMaterial:
 
 
 class TestnetCredentialProvider(Protocol):
-    def load(
-        self, environ: Mapping[str, str] | None = None
-    ) -> TestnetCredentialMaterial: ...
+    def load(self, environ: Mapping[str, str] | None = None) -> TestnetCredentialMaterial: ...
 
 
 class EnvironmentTestnetCredentialProvider:
@@ -202,16 +297,16 @@ class EnvironmentTestnetCredentialProvider:
             if name not in {self.api_key_variable, self.api_secret_variable, self.version_variable}:
                 continue
             if name in values:
-                raise RuntimeError("local Testnet credential file contains a duplicate credential entry")
+                raise RuntimeError(
+                    "local Testnet credential file contains a duplicate credential entry"
+                )
             value = value.strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
                 value = value[1:-1]
             values[name] = value
         return values
 
-    def load(
-        self, environ: Mapping[str, str] | None = None
-    ) -> TestnetCredentialMaterial:
+    def load(self, environ: Mapping[str, str] | None = None) -> TestnetCredentialMaterial:
         process_values = os.environ if environ is None else environ
         required_names = (self.api_key_variable, self.api_secret_variable)
         merged = self._read_local_values()
@@ -257,7 +352,9 @@ class TestnetApplicationIdentity:
         ):
             raise ValueError("Testnet application identities must be opaque SHA-256 identities")
         if len(set(values)) != len(values):
-            raise ValueError("Testnet run, account, generation, and allocation identities must differ")
+            raise ValueError(
+                "Testnet run, account, generation, and allocation identities must differ"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,13 +396,15 @@ class TestnetApplicationConfig:
     max_kline_response_bytes: int = field(default=_MAX_KLINE_RESPONSE_BYTES, init=False)
 
     @classmethod
-    def from_environment(
-        cls, environ: Mapping[str, str] | None = None
-    ) -> TestnetApplicationConfig:
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> TestnetApplicationConfig:
         """Load non-secret application settings without resolving credentials."""
         values = os.environ if environ is None else environ
+        try:
+            mode = TestnetMode(values.get("GRIDLAB_TESTNET_MODE", TestnetMode.STRATEGY.value))
+        except ValueError as exc:
+            raise ValueError("Testnet mode must be order-smoke or strategy") from exc
         return cls(
-            mode=values.get("GRIDLAB_TESTNET_MODE", TestnetMode.STRATEGY.value),
+            mode=mode,
             fill_observation_candidate=values.get("GRIDLAB_TESTNET_FILL_CANDIDATE"),
             database_path=Path(
                 values.get(
@@ -319,9 +418,7 @@ class TestnetApplicationConfig:
             readiness_deadline_seconds=_int_setting(
                 values, "GRIDLAB_TESTNET_READINESS_SECONDS", _MAX_READINESS_SECONDS
             ),
-            active_duration_seconds=_optional_int_setting(
-                values, "GRIDLAB_TESTNET_ACTIVE_SECONDS"
-            ),
+            active_duration_seconds=_optional_int_setting(values, "GRIDLAB_TESTNET_ACTIVE_SECONDS"),
             max_open_managed_orders=_optional_int_setting(
                 values, "GRIDLAB_TESTNET_MAX_OPEN_ORDERS"
             ),
@@ -375,7 +472,11 @@ class TestnetApplicationConfig:
             object.__setattr__(self, "database_path", Path(self.database_path))
         if not str(self.database_path).strip():
             raise ValueError("a separate Testnet runtime database path is required")
-        if not isinstance(self.symbol, str) or not self.symbol.isascii() or not self.symbol.isalnum():
+        if (
+            not isinstance(self.symbol, str)
+            or not self.symbol.isascii()
+            or not self.symbol.isalnum()
+        ):
             raise ValueError("symbol must be an uppercase Binance Spot symbol")
         if self.symbol != self.symbol.upper() or len(self.symbol) > 20:
             raise ValueError("symbol must be an uppercase Binance Spot symbol")
@@ -392,7 +493,9 @@ class TestnetApplicationConfig:
         if type(self.fee_reserves) is not tuple or any(
             type(item) is not TestnetFeeReserveConfig for item in self.fee_reserves
         ):
-            raise TypeError("fee_reserves must be a tuple of explicit typed native-quantity reserves")
+            raise TypeError(
+                "fee_reserves must be a tuple of explicit typed native-quantity reserves"
+            )
         reserve_assets = tuple(item.asset for item in self.fee_reserves)
         if len(set(reserve_assets)) != len(reserve_assets):
             raise ValueError("each third-asset fee reserve may be configured only once")
@@ -405,14 +508,17 @@ class TestnetApplicationConfig:
         ):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip() or len(value) > 80:
-                raise ValueError(f"{field_name} must be a non-empty local label of at most 80 characters")
+                raise ValueError(
+                    f"{field_name} must be a non-empty local label of at most 80 characters"
+                )
         if type(self.readiness_deadline_seconds) is not int or not (
             1 <= self.readiness_deadline_seconds <= _MAX_READINESS_SECONDS
         ):
             raise ValueError("readiness deadline must be between 1 and 300 seconds")
         if self.fill_observation_candidate is not None and (
             self.fill_observation_candidate not in TESTNET_FILL_OBSERVATION_CANDIDATES
-            or self.mode is not TestnetMode.STRATEGY or self.symbol != "ETHUSDT"
+            or self.mode is not TestnetMode.STRATEGY
+            or self.symbol != "ETHUSDT"
             or self.active_duration_seconds != 21_600
             or self.grid_quote_principal_usdt != Decimal("15")
             or self.initial_quote_allocation_usdt != Decimal("150")
@@ -420,7 +526,9 @@ class TestnetApplicationConfig:
             or self.fee_headroom_usdt != Decimal("5")
             or self.fee_reserves
         ):
-            raise ValueError("the fill-observation candidate requires the ETHUSDT 15/150 zero-base six-hour profile")
+            raise ValueError(
+                "the fill-observation candidate requires the ETHUSDT 15/150 zero-base six-hour profile"
+            )
 
         if self.mode is TestnetMode.ORDER_SMOKE:
             defaults = {
@@ -430,7 +538,7 @@ class TestnetApplicationConfig:
                 "max_cumulative_submitted_notional_usdt": _MAX_SMOKE_CUMULATIVE_NOTIONAL_USDT,
                 "max_managed_capital_usdt": _MAX_SMOKE_MANAGED_CAPITAL_USDT,
             }
-            ceilings = {
+            ceilings: _ModeCeilings = {
                 "max_open_managed_orders": 1,
                 "max_new_placement_intents": 2,
                 "max_cumulative_submitted_notional_usdt": _MAX_SMOKE_CUMULATIVE_NOTIONAL_USDT,
@@ -459,11 +567,11 @@ class TestnetApplicationConfig:
             "order_lifecycle_smoke" if self.mode is TestnetMode.ORDER_SMOKE else "strategy_run",
             self.active_duration_seconds,
         )
-        for field_name in ("max_open_managed_orders", "max_new_placement_intents"):
-            value = getattr(self, field_name)
-            ceiling = ceilings[field_name]
+        for limit_name in ("max_open_managed_orders", "max_new_placement_intents"):
+            value = getattr(self, limit_name)
+            ceiling = ceilings[limit_name]
             if type(value) is not int or not 1 <= value <= ceiling:
-                raise ValueError(f"{field_name} cannot exceed the {ceiling} limit")
+                raise ValueError(f"{limit_name} cannot exceed the {ceiling} limit")
 
         if type(self.max_order_notional_usdt) is not Decimal or (
             not self.max_order_notional_usdt.is_finite()
@@ -495,15 +603,18 @@ class TestnetApplicationConfig:
             not self.grid_quote_principal_usdt.is_finite()
             or not Decimal(0) < self.grid_quote_principal_usdt <= self.max_order_notional_usdt
         ):
-            raise ValueError("grid quote principal must be positive and no greater than the per-order cap")
+            raise ValueError(
+                "grid quote principal must be positive and no greater than the per-order cap"
+            )
         if type(self.initial_base_allocation) is not Decimal or (
-            not self.initial_base_allocation.is_finite()
-            or self.initial_base_allocation < 0
+            not self.initial_base_allocation.is_finite() or self.initial_base_allocation < 0
         ):
             raise ValueError("initial base allocation must be a non-negative Decimal")
         quote_ceiling = self.max_managed_capital_usdt - self.fee_headroom_usdt
         if quote_ceiling <= self.grid_quote_principal_usdt:
-            raise ValueError("managed capital must cover fee headroom and the configured grid principal")
+            raise ValueError(
+                "managed capital must cover fee headroom and the configured grid principal"
+            )
         if self.mode is TestnetMode.ORDER_SMOKE:
             quote_ceiling -= self.grid_quote_principal_usdt
         if self.initial_quote_allocation_usdt is not None and (
@@ -524,7 +635,9 @@ class TestnetApplicationConfig:
             ):
                 raise ValueError("smoke cumulative submitted notional cannot exceed 50 USDT")
             if self.mode is TestnetMode.STRATEGY:
-                raise ValueError("strategy mode uses the managed-capital bound, not a cumulative cap")
+                raise ValueError(
+                    "strategy mode uses the managed-capital bound, not a cumulative cap"
+                )
         if (
             type(self.marketable_limit_deviation_bps) is not int
             or not 0 <= self.marketable_limit_deviation_bps <= _MAX_MARKETABLE_DEVIATION_BPS
@@ -536,9 +649,7 @@ class TestnetApplicationConfig:
     def market_data_config(self) -> BinancePublicMarketDataConfig:
         return BinancePublicMarketDataConfig(
             symbol=self.symbol,
-            additional_bbo_symbols=tuple(
-                f"{reserve.asset}USDT" for reserve in self.fee_reserves
-            ),
+            additional_bbo_symbols=tuple(f"{reserve.asset}USDT" for reserve in self.fee_reserves),
             aggregate_trade_stream_enabled=False,
             raw_trade_stream_enabled=False,
             kline_1m_enabled=self.mode is TestnetMode.STRATEGY,
@@ -554,9 +665,7 @@ class TestnetApplicationConfig:
 
     @property
     def required_bbo_symbols(self) -> frozenset[str]:
-        return frozenset(
-            (self.symbol, *(f"{reserve.asset}USDT" for reserve in self.fee_reserves))
-        )
+        return frozenset((self.symbol, *(f"{reserve.asset}USDT" for reserve in self.fee_reserves)))
 
     def runtime_identity(self, *, account_generation_id: str) -> TestnetApplicationIdentity:
         """Bind deterministic app scopes to an authenticated Testnet generation."""
@@ -619,9 +728,7 @@ class TestnetApplicationConfig:
         from gridlab.runtime.contracts import TestnetRunLimitsV1
 
         purpose = (
-            "order_lifecycle_smoke"
-            if self.mode is TestnetMode.ORDER_SMOKE
-            else "strategy_run"
+            "order_lifecycle_smoke" if self.mode is TestnetMode.ORDER_SMOKE else "strategy_run"
         )
         cumulative = self.max_cumulative_submitted_notional_usdt
         return TestnetRunLimitsV1(
@@ -658,7 +765,9 @@ class TestnetApplicationConfig:
     @property
     def strategy_geometry(self) -> tuple[str, str, str, str]:
         if self.fill_observation_candidate is None:
-            return "0.025", "0.03", "0.03", "0.01"
+            from gridlab.runtime.testnet_bootstrap_policy import DEFAULT_TESTNET_GEOMETRY
+
+            return DEFAULT_TESTNET_GEOMETRY
         _, normal, high = TESTNET_FILL_OBSERVATION_CANDIDATES[self.fill_observation_candidate]
         return normal, high, high, "0"
 
@@ -673,24 +782,26 @@ class TestnetSeedBuildResult:
 
     __test__ = False
 
-    seed: object
-    context: object
+    seed: RuntimeSeed
+    context: TestnetRuntimeContextV1
     initial_quote_allocation_usdt: Decimal
-    initial_base_allocation: object
-    strategy_configuration: object
-    activation: object
-    market_data_generation: object | None
+    initial_base_allocation: ExactDecimal
+    strategy_configuration: StrategyConfiguration | None
+    activation: InitialEpochActivation | None
+    market_data_generation: MarketDataGeneration | None
     market_data_generation_identity: str | None
-    account_generation: object
-    account_origin_marker: object
-    initial_account_state: object
-    economic_diagnostic: object | None = None
+    account_generation: TestnetGeneration
+    account_origin_marker: TestnetAccountMarker
+    initial_account_state: TestnetAccountState
+    economic_diagnostic: InitialEpochEconomicDiagnostic | None = None
 
 
 class TestnetMarketStartupIncident(RuntimeError):
     """A fatal public-market incident ended startup; carries only redacted bounded detail."""
 
-    def __init__(self, *, kind: str, application_phase: str, rendered: str, incident: object) -> None:
+    def __init__(
+        self, *, kind: str, application_phase: str, rendered: str, incident: object
+    ) -> None:
         self.kind = kind
         self.application_phase = application_phase
         self.rendered = rendered
@@ -699,7 +810,9 @@ class TestnetMarketStartupIncident(RuntimeError):
         super().__init__("Testnet market connector reported fatal incident " + rendered)
 
 
-def _startup_incident_report(config: "TestnetApplicationConfig", error: TestnetMarketStartupIncident) -> dict[str, object]:
+def _startup_incident_report(
+    config: "TestnetApplicationConfig", error: TestnetMarketStartupIncident
+) -> dict[str, object]:
     fields: dict[str, str] = {}
     for part in error.incident_detail.split("; "):
         key, separator, value = part.partition("=")
@@ -757,7 +870,12 @@ def _start_refusal_from(
 class TestnetCanonicalPlanRejected(ValueError):
     """A canonical strategy plan was refused with its non-actionable operands."""
 
-    def __init__(self, *, activation: object, economic_diagnostic: object | None) -> None:
+    def __init__(
+        self,
+        *,
+        activation: InitialEpochActivation,
+        economic_diagnostic: InitialEpochEconomicDiagnostic | None,
+    ) -> None:
         self.activation = activation
         self.economic_diagnostic = economic_diagnostic
         failed_gates = tuple(
@@ -775,7 +893,7 @@ class TestnetStartupReadinessEvidence:
 
     __test__ = False
 
-    clock_evidence: object
+    clock_evidence: ClockEvidence
     private_stream_subscribed_at: DomainTime
     private_stream_subscription_id: int
     control_path_observed_at: DomainTime
@@ -788,7 +906,10 @@ class TestnetStartupReadinessEvidence:
             raise TypeError("Testnet startup requires typed observed clock evidence")
         if not isinstance(self.private_stream_subscribed_at, DomainTime):
             raise TypeError("Testnet startup requires authenticated private-stream receipt time")
-        if type(self.private_stream_subscription_id) is not int or self.private_stream_subscription_id < 0:
+        if (
+            type(self.private_stream_subscription_id) is not int
+            or self.private_stream_subscription_id < 0
+        ):
             raise ValueError("Testnet private-stream subscription ID must be non-negative")
         if not isinstance(self.control_path_observed_at, DomainTime):
             raise TypeError("Testnet startup requires an observed local confirmation time")
@@ -804,37 +925,43 @@ class TestnetApplicationStartupSession:
 
     __test__ = False
 
-    runtime: object
+    runtime: SQLiteModeIsolatedRuntime
     config: TestnetApplicationConfig
-    credential: object = field(repr=False)
-    rest_api: object = field(repr=False)
-    market_pump: object | None = field(repr=False)
-    private_client: object = field(repr=False)
-    private_connection: object = field(repr=False)
-    market_ingress: object = field(repr=False)
-    active_market_generation: object | None
+    credential: BinanceTestnetCredential = field(repr=False)
+    rest_api: BinanceSpotTestnetRestApi = field(repr=False)
+    market_pump: _TestnetMarketRecordPump | None = field(repr=False)
+    private_client: BinanceSpotTestnetUserDataStreamClient | None = field(repr=False)
+    private_connection: TestnetUserDataStreamConnection | None = field(repr=False)
+    market_ingress: TestnetMarketDataRuntimeIngress | None = field(repr=False)
+    active_market_generation: MarketDataGeneration | None
     latest_closed_klines: tuple[BinancePublicMarketEvent, ...]
-    venue_rules: object
-    private_supervisor: object | None = field(default=None, repr=False)
-    private_stream_client: object | None = field(default=None, repr=False)
-    private_frame_pump: object | None = field(default=None, repr=False)
+    venue_rules: VenueRuleEvidence
+    private_supervisor: TestnetUserDataStreamSupervisor | None = field(default=None, repr=False)
+    private_stream_client: _InitialConnectionTestnetStreamClient | None = field(
+        default=None, repr=False
+    )
+    private_frame_pump: _PrivateTestnetFramePump | None = field(default=None, repr=False)
     private_gap_open: threading.Event = field(default_factory=threading.Event, repr=False)
     market_gap_open: bool = False
     market_reconciled_symbols: set[str] = field(default_factory=set, repr=False)
-    seed: object | None = field(default=None, repr=False)
-    rest_overlap_evidence: object | None = field(default=None, repr=False)
-    clock_evidence: object | None = field(default=None, repr=False)
+    seed: RuntimeSeed | None = field(default=None, repr=False)
+    rest_overlap_evidence: TestnetRestOverlapEvidence | None = field(default=None, repr=False)
+    clock_evidence: ClockEvidence | None = field(default=None, repr=False)
     private_stream_subscribed_at: DomainTime | None = None
     private_stream_last_received_at: DomainTime | None = None
-    current_best_bid_event: object | None = field(default=None, repr=False)
-    fee_reserve_best_bid_events: tuple[object, ...] = field(default=(), repr=False)
+    current_best_bid_event: BinancePublicMarketEvent | None = field(default=None, repr=False)
+    fee_reserve_best_bid_events: tuple[BinancePublicMarketEvent, ...] = field(
+        default=(), repr=False
+    )
     clock_discipline: ClockCalibration | None = field(default=None, repr=False)
-    diagnostic_quote_evidence: object | None = field(default=None, repr=False)
-    economic_diagnostic: object | None = field(default=None, repr=False)
+    diagnostic_quote_evidence: TestnetDiagnosticQuoteEvidenceV1 | None = field(
+        default=None, repr=False
+    )
+    economic_diagnostic: InitialEpochEconomicDiagnostic | None = field(default=None, repr=False)
     refresh_strategy_readiness: Callable[[], None] | None = field(default=None, repr=False)
     active_trace: TestnetReadinessTrace | None = field(default=None, repr=False)
     order_disabled: bool = False
-    observation_incidents: dict[str, dict[str, object]] = field(default_factory=dict)
+    observation_incidents: dict[str, _Incident] = field(default_factory=dict)
     private_frames_processed: int = 0
     active_depth_snapshot_count: int = 0
     latest_active_depth_snapshot: dict[str, object] | None = None
@@ -854,6 +981,10 @@ class TestnetApplicationStartupSession:
             config.mode is not TestnetMode.STRATEGY
             or config.initial_base_allocation != 0
             or allocation is None
+            or config.max_managed_capital_usdt is None
+            or config.max_open_managed_orders is None
+            or config.max_order_notional_usdt is None
+            or config.grid_quote_principal_usdt is None
             or allocation > config.max_managed_capital_usdt
             or self.market_gap_open
             or self.private_gap_open.is_set()
@@ -864,8 +995,11 @@ class TestnetApplicationStartupSession:
             or not rules.spot_trading_allowed
         ):
             raise ValueError("quote grid needs uninterrupted, quote-only Testnet inputs")
-        slots = min(8, config.max_open_managed_orders, rules.max_open_orders
-                    if rules.max_open_orders is not None else 8)
+        slots = min(
+            8,
+            config.max_open_managed_orders,
+            rules.max_open_orders if rules.max_open_orders is not None else 8,
+        )
         budget = GridBudget(
             allocation=allocation,
             reserve=max(config.fee_headroom_usdt, allocation * Decimal("0.20")),
@@ -881,17 +1015,24 @@ class TestnetApplicationStartupSession:
         if len(history) != 60:
             raise ValueError("quote grid needs sixty admitted minutes")
         session = QuoteGridSession(
-            variant, history[0].open_time_ms, budget,
-            symbol=config.symbol, quote_asset=config.quote_asset,
+            variant,
+            history[0].open_time_ms,
+            budget,
+            symbol=config.symbol,
+            quote_asset=config.quote_asset,
         )
         for candle in history:
             session.candle(candle)
         return session
 
-    def current_safety_evaluation(self, *, control_path_observed_at: DomainTime) -> object:
+    def current_safety_evaluation(
+        self, *, control_path_observed_at: DomainTime
+    ) -> SafetyEvaluation:
         """Evaluate current safety from the retained, typed Testnet evidence."""
         if getattr(getattr(self.seed, "active_epoch", None), "epoch_id", None) is None:
-            raise RuntimeError("epoch-free diagnostic Testnet runs use diagnostic readiness, not strategy safety")
+            raise RuntimeError(
+                "epoch-free diagnostic Testnet runs use diagnostic readiness, not strategy safety"
+            )
         return _derive_testnet_session_safety_evaluation(
             self,
             control_path_observed_at=control_path_observed_at,
@@ -952,10 +1093,7 @@ class TestnetApplicationStartupSession:
                 "current market classification is unconfirmed: " + current.reason,
                 details=details,
             )
-        if (
-            current.state is not epoch.decision.state
-            or not current.permits_exposure_increasing_buy
-        ):
+        if current.state is not epoch.decision.state or not current.permits_exposure_increasing_buy:
             raise TestnetStartRefusal(
                 "STRATEGY_ELIGIBILITY_CHANGED",
                 "market classification changed after preview; the approved plan is obsolete",
@@ -986,22 +1124,24 @@ class TestnetApplicationStartupSession:
             except Exception as exc:
                 failures.append(exc)
         if failures:
-            raise RuntimeError("Testnet application session resources did not close cleanly") from failures[0]
+            raise RuntimeError(
+                "Testnet application session resources did not close cleanly"
+            ) from failures[0]
 
 
 def build_testnet_runtime_seed(
     *,
     config: TestnetApplicationConfig,
-    market_data_generation: object,
-    account_generation: object,
-    account_origin_marker: object,
+    market_data_generation: MarketDataGeneration,
+    account_generation: TestnetGeneration,
+    account_origin_marker: TestnetAccountMarker,
     closed_kline_events: tuple[BinancePublicMarketEvent, ...],
     current_best_bid_event: BinancePublicMarketEvent,
     fee_reserve_best_bid_events: tuple[BinancePublicMarketEvent, ...] = (),
-    fee_reserve_venue_rules: Mapping[str, object] | None = None,
-    venue_rules: object,
-    rest_evidence: object,
-    safety_evaluation: object | None = None,
+    fee_reserve_venue_rules: Mapping[str, VenueRuleEvidence] | None = None,
+    venue_rules: VenueRuleEvidence,
+    rest_evidence: TestnetRestOverlapEvidence,
+    safety_evaluation: SafetyEvaluation | None = None,
     startup_readiness: TestnetStartupReadinessEvidence | None = None,
     decision_time: DomainTime,
 ) -> TestnetSeedBuildResult:
@@ -1013,7 +1153,6 @@ def build_testnet_runtime_seed(
     Restart must reopen the original seed snapshot stored by the runtime.
     """
     from gridlab.canonical._identity import content_identity
-    from gridlab.canonical.adaptation import AdaptationPolicy
     from gridlab.canonical.candle_simulation import build_observation_from_closed_candles
     from gridlab.canonical.configuration import Spacing, StrategyConfiguration
     from gridlab.canonical.events import EventSource
@@ -1025,22 +1164,13 @@ def build_testnet_runtime_seed(
     from gridlab.canonical.operator_controls import InventoryBasis
     from gridlab.canonical.plan import VenueRuleEvidence
     from gridlab.canonical.safety import (
-        CapitalCommitmentFacts,
-        ClockEvidence,
         EvidenceClass,
         EvidenceCondition,
-        FreshnessEvidence,
-        LifecycleFacts,
-        LossFacts,
-        RangeCondition,
-        SafetyRecoveryFacts,
         SafetyEvaluation,
         SafetyPosture,
-        SymbolCondition,
-        VenueConditionEvidence,
-        evaluate_safety_posture,
     )
     from gridlab.canonical.values import ExactDecimal
+    from gridlab.runtime.testnet_bootstrap_policy import default_testnet_bootstrap_policy
     from gridlab.runtime.contracts import (
         RuntimeSeed,
         TestnetAccountState,
@@ -1085,7 +1215,10 @@ def build_testnet_runtime_seed(
     if market_data_generation.started_at.value > decision_time.value:
         raise ValueError("Testnet market generation cannot start after the seed decision time")
 
-    if type(closed_kline_events) is not tuple or len(closed_kline_events) != config.initial_kline_bars:
+    if (
+        type(closed_kline_events) is not tuple
+        or len(closed_kline_events) != config.initial_kline_bars
+    ):
         raise ValueError("new Testnet strategy seed requires exactly 120 closed Kline events")
     candles = []
     for event in closed_kline_events:
@@ -1124,12 +1257,7 @@ def build_testnet_runtime_seed(
         best_ask = Decimal(current_best_bid_event.best_bid_offer.ask_price)
     except (InvalidOperation, TypeError) as exc:
         raise ValueError("Testnet best bid and ask must be exact decimal strings") from exc
-    if (
-        not best_bid.is_finite()
-        or not best_ask.is_finite()
-        or best_bid <= 0
-        or best_ask < best_bid
-    ):
+    if not best_bid.is_finite() or not best_ask.is_finite() or best_bid <= 0 or best_ask < best_bid:
         raise ValueError("Testnet best bid/ask is not a valid executable market observation")
 
     if type(venue_rules) is not VenueRuleEvidence:
@@ -1162,8 +1290,12 @@ def build_testnet_runtime_seed(
         account_raw_body = json.loads(rest_evidence.account_evidence.raw_payload)
         open_orders_raw_body = json.loads(rest_evidence.open_orders_evidence.raw_payload)
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise ValueError("Testnet account marker requires parseable exact REST response bodies") from exc
-    raw_update_time = account_raw_body.get("updateTime") if isinstance(account_raw_body, Mapping) else None
+        raise ValueError(
+            "Testnet account marker requires parseable exact REST response bodies"
+        ) from exc
+    raw_update_time = (
+        account_raw_body.get("updateTime") if isinstance(account_raw_body, Mapping) else None
+    )
 
     if (
         rest_evidence.account_evidence.status_code != 200
@@ -1183,7 +1315,9 @@ def build_testnet_runtime_seed(
         or type(raw_update_time) is not int
         or int(account_state.exchange_update_time.value.timestamp() * 1000) != raw_update_time
     ):
-        raise ValueError("Testnet origin marker requires exact successful REST account/openOrders evidence")
+        raise ValueError(
+            "Testnet origin marker requires exact successful REST account/openOrders evidence"
+        )
     decoded_account_state = decode_testnet_account_state(
         account_raw_body,
         account_scope_id=account_state.account_scope_id,
@@ -1200,9 +1334,7 @@ def build_testnet_runtime_seed(
     )
     if observed_origin_marker != account_origin_marker:
         raise ValueError("Testnet account generation origin marker differs from its REST snapshot")
-    identity = config.runtime_identity(
-        account_generation_id=account_generation.generation_id
-    )
+    identity = config.runtime_identity(account_generation_id=account_generation.generation_id)
     if (
         account_state.environment != "testnet"
         or account_state.observation_kind != "account_snapshot"
@@ -1212,7 +1344,9 @@ def build_testnet_runtime_seed(
         or rest_evidence.open_orders
         or not rest_evidence.trade_history_complete
     ):
-        raise ValueError("new Testnet run requires reconciled, scoped account evidence and no open orders")
+        raise ValueError(
+            "new Testnet run requires reconciled, scoped account evidence and no open orders"
+        )
     for evidence, expected_path in (
         (rest_evidence.account_evidence, "/api/v3/account"),
         (rest_evidence.open_orders_evidence, "/api/v3/openOrders"),
@@ -1237,27 +1371,19 @@ def build_testnet_runtime_seed(
     balances = {item.asset: item for item in account_state.balances}
     quote_balance = balances.get(config.quote_asset)
     base_balance = balances.get(config.base_asset)
-    quote_free = (
-        quote_balance.free.decimal
-        if quote_balance is not None
-        else Decimal("0")
-    )
-    base_free = (
-        base_balance.free.decimal
-        if base_balance is not None
-        else Decimal("0")
-    )
+    quote_free = quote_balance.free.decimal if quote_balance is not None else Decimal("0")
+    base_free = base_balance.free.decimal if base_balance is not None else Decimal("0")
     base_allocation_decimal = config.initial_base_allocation
     if base_allocation_decimal > base_free:
         raise ValueError("configured base allocation exceeds free Testnet account balance")
     base_value_quote = base_allocation_decimal * best_bid
     reserve_marks: dict[str, Decimal] = {}
-    reserve_symbols = {
-        f"{item.asset}USDT": item for item in config.fee_reserves
-    }
+    reserve_symbols = {f"{item.asset}USDT": item for item in config.fee_reserves}
     fee_rules = dict(fee_reserve_venue_rules or {})
     if set(fee_rules) != set(reserve_symbols):
-        raise ValueError("each configured third-asset reserve requires current Testnet symbol rules")
+        raise ValueError(
+            "each configured third-asset reserve requires current Testnet symbol rules"
+        )
     if any(
         getattr(rules, "environment", None) != "testnet"
         or getattr(rules, "symbol_status", None) != "TRADING"
@@ -1276,7 +1402,9 @@ def build_testnet_runtime_seed(
             or event.symbol not in reserve_symbols
             or event.best_bid_offer is None
         ):
-            raise ValueError("fee reserve valuation requires its BBO from the active Testnet generation")
+            raise ValueError(
+                "fee reserve valuation requires its BBO from the active Testnet generation"
+            )
         age = _testnet_quote_age(event, decision_time)
         if age < timedelta(0) or age > timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS):
             raise ValueError("fee reserve best bid is stale or future-dated")
@@ -1292,6 +1420,7 @@ def build_testnet_runtime_seed(
         if available < reserve.quantity:
             raise ValueError("configured third-asset fee reserve exceeds its free Testnet balance")
         fee_reserve_quote_equivalent += reserve.quantity * reserve_marks[symbol]
+    assert config.max_managed_capital_usdt is not None
     quote_allocation_ceiling = (
         config.max_managed_capital_usdt
         - config.fee_headroom_usdt
@@ -1299,7 +1428,9 @@ def build_testnet_runtime_seed(
         - fee_reserve_quote_equivalent
     )
     if quote_allocation_ceiling <= 0:
-        raise ValueError("Testnet allocation leaves no quote capital after inventory and fee headroom")
+        raise ValueError(
+            "Testnet allocation leaves no quote capital after inventory and fee headroom"
+        )
     quote_allocation = config.initial_quote_allocation_usdt
     if quote_allocation is None:
         raise ValueError(
@@ -1351,27 +1482,9 @@ def build_testnet_runtime_seed(
         ),
     )
 
-    reference_price = ExactDecimal.parse(
-        candles[-1].close.source, kind="price"
-    )
-    normal_width, high_width, max_width, upward_shift = config.strategy_geometry
-    policy = AdaptationPolicy(
-        schema_version="adaptation-policy/v1",
-        observation_window=timedelta(minutes=5),
-        maximum_observation_age=timedelta(minutes=5),
-        trend_threshold=ExactDecimal.parse("0.005", kind="ratio"),
-        high_volatility_threshold=ExactDecimal.parse("0.008", kind="ratio"),
-        confirmation_count=2,
-        hysteresis=ExactDecimal.parse("0.001", kind="ratio"),
-        minimum_epoch_residence=timedelta(minutes=5),
-        transition_cooldown=timedelta(minutes=2),
-        transition_expiry=timedelta(minutes=5),
-        maximum_transitions_per_day=2,
-        normal_width=ExactDecimal.parse(normal_width, kind="ratio"),
-        high_volatility_width=ExactDecimal.parse(high_width, kind="ratio"),
-        maximum_width=ExactDecimal.parse(max_width, kind="ratio"),
-        maximum_upward_shift=ExactDecimal.parse(upward_shift, kind="ratio"),
-    )
+    reference_price = ExactDecimal.parse(candles[-1].close.source, kind="price")
+    bootstrap_policy = default_testnet_bootstrap_policy(config.strategy_geometry)
+    policy = bootstrap_policy.adaptation_policy
     if quote_allocation <= config.fee_headroom_usdt:
         raise ValueError(
             "explicit Testnet quote allocation must cover fee headroom and grid obligations"
@@ -1392,8 +1505,8 @@ def build_testnet_runtime_seed(
         fixed_quote_principal=ExactDecimal.parse(
             format(config.grid_quote_principal_usdt, "f"), kind="quote_quantity"
         ),
-        maker_fee=ExactDecimal.parse("0.001", kind="fee_rate"),
-        taker_fee=ExactDecimal.parse("0.001", kind="fee_rate"),
+        maker_fee=bootstrap_policy.maker_fee,
+        taker_fee=bootstrap_policy.taker_fee,
         maximum_quote_capital=ExactDecimal.parse(
             format(strategy_capital_ceiling, "f"), kind="quote_quantity"
         ),
@@ -1401,13 +1514,16 @@ def build_testnet_runtime_seed(
             format(config.fee_headroom_usdt, "f"), kind="quote_quantity"
         ),
         stop_price=ExactDecimal.parse(
-            format(reference_price.decimal * Decimal("0.75"), "f"), kind="price"
+            format(reference_price.decimal * bootstrap_policy.stop_price_ratio.decimal, "f"),
+            kind="price",
         ),
         lower_bound_limit=ExactDecimal.parse(
-            format(reference_price.decimal * Decimal("0.80"), "f"), kind="price"
+            format(reference_price.decimal * bootstrap_policy.lower_bound_ratio.decimal, "f"),
+            kind="price",
         ),
         upper_bound_limit=ExactDecimal.parse(
-            format(reference_price.decimal * Decimal("1.20"), "f"), kind="price"
+            format(reference_price.decimal * bootstrap_policy.upper_bound_ratio.decimal, "f"),
+            kind="price",
         ),
         execution_policy_id=content_identity(
             "binance-spot-testnet-limit-maker-policy/v1",
@@ -1547,9 +1663,7 @@ def build_testnet_runtime_seed(
     runtime_fee_reserves = tuple(
         TestnetFeeReserveV1(
             asset=item.asset,
-            quantity=ExactDecimal.parse(
-                format(item.quantity, "f"), kind="native_asset_quantity"
-            ),
+            quantity=ExactDecimal.parse(format(item.quantity, "f"), kind="native_asset_quantity"),
         )
         for item in config.fee_reserves
     )
@@ -1606,12 +1720,12 @@ def build_testnet_runtime_seed(
 def build_testnet_diagnostic_runtime_seed(
     *,
     config: TestnetApplicationConfig,
-    account_generation: object,
-    account_origin_marker: object,
-    venue_discovery: object,
-    rest_evidence: object,
-    quote_evidence: object,
-    clock_evidence: object,
+    account_generation: TestnetGeneration,
+    account_origin_marker: TestnetAccountMarker,
+    venue_discovery: TestnetVenueDiscoveryEvidence,
+    rest_evidence: TestnetRestOverlapEvidence,
+    quote_evidence: TestnetDiagnosticQuoteEvidenceV1,
+    clock_evidence: ClockEvidence,
     decision_time: DomainTime,
 ) -> TestnetSeedBuildResult:
     """Build the M2 order-smoke seed without constructing a strategy epoch.
@@ -1647,7 +1761,9 @@ def build_testnet_diagnostic_runtime_seed(
             "the independent M2 diagnostic scope supports quote-only allocation without third-asset fee reserves"
         )
     if type(account_generation) is not TestnetGeneration:
-        raise TypeError("diagnostic seed requires authenticated Testnet account generation evidence")
+        raise TypeError(
+            "diagnostic seed requires authenticated Testnet account generation evidence"
+        )
     if type(account_origin_marker) is not TestnetAccountMarker:
         raise TypeError("diagnostic seed requires its authenticated origin account marker")
     if type(venue_discovery) is not TestnetVenueDiscoveryEvidence:
@@ -1703,7 +1819,9 @@ def build_testnet_diagnostic_runtime_seed(
         or not isinstance(rest_evidence.account_evidence.body, Mapping)
         or rest_evidence.account_state.observation_kind != "account_snapshot"
     ):
-        raise ValueError("diagnostic seed requires a clean authenticated account/order/trade overlap")
+        raise ValueError(
+            "diagnostic seed requires a clean authenticated account/order/trade overlap"
+        )
     account_state = rest_evidence.account_state
     if type(account_state) is not TestnetAccountState:
         raise TypeError("diagnostic seed requires a typed authenticated account snapshot")
@@ -1717,9 +1835,12 @@ def build_testnet_diagnostic_runtime_seed(
         or decision_time.value - account_state.received_time.value > timedelta(seconds=5)
         or testnet_account_marker_from_rest_snapshot(
             rest_evidence.account_evidence.body, rest_evidence.open_orders
-        ) != account_origin_marker
+        )
+        != account_origin_marker
     ):
-        raise ValueError("diagnostic account snapshot is not fresh or does not match the origin marker")
+        raise ValueError(
+            "diagnostic account snapshot is not fresh or does not match the origin marker"
+        )
     if config.initial_quote_allocation_usdt is None:
         raise ValueError("diagnostic Testnet startup requires an explicit quote allocation")
     quote_free = next(
@@ -1728,19 +1849,27 @@ def build_testnet_diagnostic_runtime_seed(
     )
     if config.initial_quote_allocation_usdt > quote_free:
         raise ValueError("diagnostic quote allocation exceeds the fresh free Testnet balance")
+    assert (
+        config.max_managed_capital_usdt is not None and config.grid_quote_principal_usdt is not None
+    )
     if (
         config.initial_quote_allocation_usdt
         + config.fee_headroom_usdt
         + config.grid_quote_principal_usdt
         > config.max_managed_capital_usdt
     ):
-        raise ValueError("diagnostic allocation, principal, and fee headroom exceed the smoke capital cap")
+        raise ValueError(
+            "diagnostic allocation, principal, and fee headroom exceed the smoke capital cap"
+        )
 
     zero_inventory = ExactDecimal.parse("0", kind="base_quantity")
     basis = InventoryBasis(
         basis_id=content_identity(
             "binance-spot-testnet-diagnostic-inventory-basis/v1",
-            {"account_state_identity": account_state.state_identity, "allocation_id": identity.allocation_id},
+            {
+                "account_state_identity": account_state.state_identity,
+                "allocation_id": identity.allocation_id,
+            },
         ),
         source=f"binance-testnet-rest-account-snapshot:{account_state.state_identity}",
         base_asset=config.base_asset,
@@ -1808,18 +1937,18 @@ def build_testnet_diagnostic_runtime_seed(
 def _derive_testnet_startup_safety_evaluation(
     *,
     config: TestnetApplicationConfig,
-    activation: object,
-    venue_rules: object,
-    rest_evidence: object,
+    activation: InitialEpochActivation | _PersistedActivation,
+    venue_rules: VenueRuleEvidence,
+    rest_evidence: TestnetRestOverlapEvidence,
     closed_kline_events: tuple[BinancePublicMarketEvent, ...],
     current_best_bid_event: BinancePublicMarketEvent,
     fee_reserve_quote_equivalent: Decimal,
     startup_readiness: TestnetStartupReadinessEvidence,
     decision_time: DomainTime,
-    safety_accounting_snapshot: object | None = None,
+    safety_accounting_snapshot: TestnetSafetyAccountingSnapshotV1 | None = None,
     runtime_lifecycle: str = "READY_TO_START",
     effective_managed_orders: int = 0,
-) -> object:
+) -> SafetyEvaluation:
     """Evaluate startup safety from the exact initial plan and current evidence."""
     from gridlab.canonical._identity import content_identity
     from gridlab.canonical.safety import (
@@ -1839,7 +1968,7 @@ def _derive_testnet_startup_safety_evaluation(
 
     epoch = getattr(activation, "epoch", None)
     plan = getattr(epoch, "plan", None)
-    if plan is None or plan.maximum_planned_inventory is None:
+    if epoch is None or plan is None or plan.maximum_planned_inventory is None:
         raise ValueError("Testnet startup safety requires the exact obligation-backed initial plan")
     if venue_rules.max_open_orders is None or venue_rules.max_open_orders <= 0:
         raise ValueError("Testnet startup safety requires an authenticated venue open-order limit")
@@ -1852,9 +1981,7 @@ def _derive_testnet_startup_safety_evaluation(
             if any(obligation.role == role for obligation in plan.obligations)
         )
     )
-    initial_order_count = sum(
-        obligation.role in initial_roles for obligation in plan.obligations
-    )
+    initial_order_count = sum(obligation.role in initial_roles for obligation in plan.obligations)
     if initial_order_count == 0:
         raise ValueError("initial Testnet plan has no obligation for its canonical initial roles")
     # The plan retains future paired obligations for conservative capital and
@@ -1875,7 +2002,8 @@ def _derive_testnet_startup_safety_evaluation(
     if rest_evidence.open_orders and safety_accounting_snapshot is None:
         raise ValueError("initial Testnet safety requires a reconciled empty symbol open-order set")
 
-    best_bid = Decimal(current_best_bid_event.best_bid_offer.bid_price)
+    quote = _required(current_best_bid_event.best_bid_offer, "startup BBO")
+    best_bid = Decimal(quote.bid_price)
     allocation = plan.allocation_assumptions
     base_inventory = allocation.base_allocation
     quote_allocation = allocation.quote_allocation
@@ -1915,9 +2043,7 @@ def _derive_testnet_startup_safety_evaluation(
                 "account_state": rest_evidence.account_state.state_identity,
             },
         )
-        current_equity = ExactDecimal.parse(
-            format(equity_decimal, "f"), kind="quote_quantity"
-        )
+        current_equity = ExactDecimal.parse(format(equity_decimal, "f"), kind="quote_quantity")
         current_inventory = base_inventory
         fee_reserve_total = fee_reserve
         loss = LossFacts(
@@ -1966,12 +2092,13 @@ def _derive_testnet_startup_safety_evaluation(
             accounting.allocation_id == ""
             or accounting.active_bbo_generation_id != current_best_bid_event.generation_identity
             or accounting.active_bbo_bid is None
-            or accounting.active_bbo_bid.decimal
-            != Decimal(current_best_bid_event.best_bid_offer.bid_price)
+            or accounting.active_bbo_bid.decimal != Decimal(quote.bid_price)
             or accounting.account_reconciliation.snapshot_identity is None
             or accounting.allocation_processing_position <= 0
         ):
-            raise ValueError("current Testnet safety accounting does not match the admitted allocation and BBO")
+            raise ValueError(
+                "current Testnet safety accounting does not match the admitted allocation and BBO"
+            )
         current_equity = accounting.current_conservative_equity
         current_inventory = ExactDecimal.parse(
             format(accounting.current_base_inventory.decimal, "f"),
@@ -1979,8 +2106,7 @@ def _derive_testnet_startup_safety_evaluation(
         )
         fee_reserve_total = ExactDecimal.parse(
             format(
-                config.fee_headroom_usdt
-                + accounting.fee_reserve_quote_equivalent.decimal,
+                config.fee_headroom_usdt + accounting.fee_reserve_quote_equivalent.decimal,
                 "f",
             ),
             kind="quote_quantity",
@@ -2026,7 +2152,7 @@ def _derive_testnet_startup_safety_evaluation(
     evidence_specs = (
         (
             EvidenceClass.VALUATION,
-            current_best_bid_event.best_bid_offer.event_time,
+            quote.event_time,
             _testnet_quote_identity(current_best_bid_event),
             timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS),
         ),
@@ -2140,7 +2266,7 @@ def _derive_testnet_session_safety_evaluation(
     session: TestnetApplicationStartupSession,
     *,
     control_path_observed_at: DomainTime,
-) -> object:
+) -> SafetyEvaluation:
     """Re-evaluate safety from current Testnet facts and durable allocation accounting."""
     from gridlab.runtime.contracts import (
         TestnetSafetyAccountingSnapshotV1,
@@ -2156,7 +2282,11 @@ def _derive_testnet_session_safety_evaluation(
     best_bid_event = session.current_best_bid_event
     clock_evidence = session.clock_evidence
     subscribed_at = session.private_stream_subscribed_at
-    if type(rest_evidence) is not TestnetRestOverlapEvidence or not rest_evidence.trade_history_complete:
+    if (
+        rest_evidence is None
+        or type(rest_evidence) is not TestnetRestOverlapEvidence
+        or not rest_evidence.trade_history_complete
+    ):
         raise RuntimeError("current Testnet safety requires the retained complete REST overlap")
     if seed is None or getattr(seed, "environment", None) != "testnet":
         raise RuntimeError("current Testnet safety requires the original persisted Testnet seed")
@@ -2168,7 +2298,9 @@ def _derive_testnet_session_safety_evaluation(
     if best_bid_event is None or best_bid_event.best_bid_offer is None:
         raise RuntimeError("current Testnet safety requires a current Testnet best bid")
     if clock_evidence is None or subscribed_at is None:
-        raise RuntimeError("current Testnet safety requires observed clock and private-stream evidence")
+        raise RuntimeError(
+            "current Testnet safety requires observed clock and private-stream evidence"
+        )
     generation_identity = getattr(session.active_market_generation, "source_identity", None)
     if (
         getattr(best_bid_event, "generation_identity", None) != generation_identity
@@ -2176,7 +2308,7 @@ def _derive_testnet_session_safety_evaluation(
     ):
         raise RuntimeError("current Testnet safety BBO is outside the active public generation")
 
-    reserve_events: dict[str, object] = {}
+    reserve_events: dict[str, BinancePublicMarketEvent] = {}
     for event in session.fee_reserve_best_bid_events:
         symbol = getattr(event, "symbol", None)
         if (
@@ -2187,9 +2319,7 @@ def _derive_testnet_session_safety_evaluation(
         ):
             raise RuntimeError("current Testnet fee-reserve marks are invalid or cross-generation")
         reserve_events[symbol] = event
-    if set(reserve_events) != {
-        f"{reserve.asset}USDT" for reserve in session.config.fee_reserves
-    }:
+    if set(reserve_events) != {f"{reserve.asset}USDT" for reserve in session.config.fee_reserves}:
         raise RuntimeError("current Testnet safety lacks every configured fee-reserve mark")
     for event in (best_bid_event, *reserve_events.values()):
         age = _testnet_quote_age(event, control_path_observed_at)
@@ -2210,7 +2340,11 @@ def _derive_testnet_session_safety_evaluation(
     reserve_value = sum(
         (
             reserve.quantity
-            * Decimal(reserve_events[f"{reserve.asset}USDT"].best_bid_offer.bid_price)
+            * Decimal(
+                _required(
+                    reserve_events[f"{reserve.asset}USDT"].best_bid_offer, "reserve BBO"
+                ).bid_price
+            )
             for reserve in session.config.fee_reserves
         ),
         Decimal("0"),
@@ -2228,7 +2362,9 @@ def _derive_testnet_session_safety_evaluation(
     context = getattr(session.runtime, "testnet_context", None)
     projection_reader = getattr(session.runtime, "projection", None)
     if not callable(projection_reader):
-        raise RuntimeError("current Testnet safety requires the durable runtime lifecycle projection")
+        raise RuntimeError(
+            "current Testnet safety requires the durable runtime lifecycle projection"
+        )
     projection = projection_reader()
     runtime_phase = getattr(projection, "runtime_phase", None)
     runtime_lifecycle = getattr(runtime_phase, "value", None)
@@ -2246,37 +2382,35 @@ def _derive_testnet_session_safety_evaluation(
         "testnet_unmanaged_balance_deltas",
         None,
     )
-    if not all(
-        callable(reader)
-        for reader in (
-            budget_reader,
-            binding_reader,
-            reconciliation_reader,
-            unmanaged_delta_reader,
-        )
+    if (
+        not callable(budget_reader)
+        or not callable(binding_reader)
+        or not callable(reconciliation_reader)
+        or not callable(unmanaged_delta_reader)
     ):
-        raise RuntimeError("current Testnet safety requires durable managed-order reconciliation APIs")
+        raise RuntimeError(
+            "current Testnet safety requires durable managed-order reconciliation APIs"
+        )
     budget = budget_reader()
     if budget.open_managed_orders != len(rest_evidence.open_orders):
-        raise RuntimeError("current Testnet REST open orders differ from durable managed-order count")
+        raise RuntimeError(
+            "current Testnet REST open orders differ from durable managed-order count"
+        )
     current_allocation = None
-    current_intents: dict[str, object] = {}
+    current_intents: dict[str, ManagedCommandIntent] = {}
     if rest_evidence.open_orders:
         allocation_reader = getattr(session.runtime, "allocation_projection", None)
         command_reader = getattr(session.runtime, "command_states", None)
         if not callable(allocation_reader) or not callable(command_reader):
             raise RuntimeError("current Testnet safety requires canonical managed-order facts")
         current_allocation = allocation_reader()
-        managed_orders = {
-            order.order_id: order for order in current_allocation.managed_orders
-        }
-        current_intents = {
-            state.intent.command_id: state.intent
-            for state in command_reader()
-        }
+        managed_orders = {order.order_id: order for order in current_allocation.managed_orders}
+        current_intents = {state.intent.command_id: state.intent for state in command_reader()}
         fills_by_order: dict[str, tuple[Decimal, Decimal]] = {}
         for fill in current_allocation.fills:
-            prior_base, prior_quote = fills_by_order.get(fill.order_id, (Decimal("0"), Decimal("0")))
+            prior_base, prior_quote = fills_by_order.get(
+                fill.order_id, (Decimal("0"), Decimal("0"))
+            )
             fills_by_order[fill.order_id] = (
                 prior_base + fill.base_quantity,
                 prior_quote + fill.quote_quantity,
@@ -2286,7 +2420,9 @@ def _derive_testnet_session_safety_evaluation(
             binding = binding_reader(update.client_order_id)
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeError("current Testnet REST open order is not registry-bound") from exc
-        managed_order = managed_orders.get(binding.managed_order_id) if current_allocation is not None else None
+        managed_order = (
+            managed_orders.get(binding.managed_order_id) if current_allocation is not None else None
+        )
         intent = current_intents.get(binding.command_id)
         booked_base, booked_quote = fills_by_order.get(
             binding.managed_order_id,
@@ -2305,7 +2441,7 @@ def _derive_testnet_session_safety_evaluation(
             or booked_quote != update.cumulative_quote_quantity.decimal
             or intent is None
             or intent.managed_order_id != binding.managed_order_id
-                or intent.quantity.decimal != update.original_base_quantity.decimal
+            or intent.quantity.decimal != update.original_base_quantity.decimal
             or intent.price is None
             or update.environment != "testnet"
             or update.symbol != session.config.symbol
@@ -2337,10 +2473,8 @@ def _derive_testnet_session_safety_evaluation(
         accounting_mismatches.append("account_snapshot_identity")
     if accounting.active_bbo_generation_id != generation_identity:
         accounting_mismatches.append("active_bbo_generation")
-    if (
-        accounting.active_bbo_bid is None
-        or accounting.active_bbo_bid.decimal
-        != Decimal(best_bid_event.best_bid_offer.bid_price)
+    if accounting.active_bbo_bid is None or accounting.active_bbo_bid.decimal != Decimal(
+        best_bid_event.best_bid_offer.bid_price
     ):
         accounting_mismatches.append("active_bbo_bid")
     if accounting.active_bbo_observed_at != best_bid_event.best_bid_offer.event_time:
@@ -2354,14 +2488,15 @@ def _derive_testnet_session_safety_evaluation(
             f"and marks: {mismatch_list}"
         )
     valuations = {item.asset: item for item in accounting.fee_reserve_valuations}
-    if set(valuations) != {
-        reserve.asset for reserve in session.config.fee_reserves
-    }:
-        raise RuntimeError("current Testnet safety accounting omits a configured fee-reserve valuation")
+    if set(valuations) != {reserve.asset for reserve in session.config.fee_reserves}:
+        raise RuntimeError(
+            "current Testnet safety accounting omits a configured fee-reserve valuation"
+        )
     for reserve in session.config.fee_reserves:
         symbol = f"{reserve.asset}USDT"
         event = reserve_events[symbol]
         valuation = valuations[reserve.asset]
+        assert event.best_bid_offer is not None
         bid = Decimal(event.best_bid_offer.bid_price)
         if (
             valuation.quantity.decimal != reserve.quantity
@@ -2377,13 +2512,15 @@ def _derive_testnet_session_safety_evaluation(
     readiness = TestnetStartupReadinessEvidence(
         clock_evidence=clock_evidence,
         private_stream_subscribed_at=subscribed_at,
-        private_stream_subscription_id=session.private_connection.subscription_id,
+        private_stream_subscription_id=_required(
+            session.private_connection, "private subscription"
+        ).subscription_id,
         control_path_observed_at=control_path_observed_at,
         private_stream_observed_at=session.private_stream_last_received_at,
     )
     evaluation = _derive_testnet_startup_safety_evaluation(
         config=session.config,
-        activation=SimpleNamespace(epoch=seed.active_epoch),
+        activation=_PersistedActivation(epoch=seed.active_epoch),
         venue_rules=session.venue_rules,
         rest_evidence=rest_evidence,
         closed_kline_events=session.latest_closed_klines,
@@ -2536,8 +2673,11 @@ class TestnetKlineBootstrap:
             timeout = min(timeout, trace.remaining())
         started = time.monotonic()
         response: BinanceHttpResponse = self.transport.get_klines(
-            symbol=self.config.symbol, interval="1m", limit=request_limit,
-            timeout_seconds=timeout, max_response_bytes=self.config.max_kline_response_bytes,
+            symbol=self.config.symbol,
+            interval="1m",
+            limit=request_limit,
+            timeout_seconds=timeout,
+            max_response_bytes=self.config.max_kline_response_bytes,
         )
         capture_clock = receipt_clock or self._receipt_clock
         if capture_clock is not None:
@@ -2604,7 +2744,9 @@ class TestnetKlineOverlapConflict(ValueError):
             "prior_received_at": prior.received_time.identity_payload(),
             "replacement_source": replacement.stream_name,
             "replacement_received_at": replacement.received_time.identity_payload(),
-            "prior_public_row": _redacted_kline_source(self.prior_event) if self.prior_event else None,
+            "prior_public_row": _redacted_kline_source(self.prior_event)
+            if self.prior_event
+            else None,
             "replacement_public_row": _redacted_kline_source(replacement),
             "differing_fields": {
                 name: {"prior": getattr(prior, name), "replacement": getattr(observed, name)}
@@ -2616,7 +2758,7 @@ class TestnetKlineOverlapConflict(ValueError):
 
 def reconcile_testnet_kline_overlap(
     *,
-    previous_closed_klines: tuple[object, ...],
+    previous_closed_klines: tuple[BinancePublicMarketEvent | MarketKline, ...],
     replacement_closed_klines: tuple[BinancePublicMarketEvent, ...],
     prior_generation_identity: str | None = None,
 ) -> str:
@@ -2661,7 +2803,8 @@ def reconcile_testnet_kline_overlap(
         (
             item
             for item in replacement_closed_klines
-            if item.closed_kline.open_time_ms == prior.open_time_ms
+            if item.closed_kline is not None
+            and item.closed_kline.open_time_ms == prior.open_time_ms
         ),
         None,
     )
@@ -2725,7 +2868,8 @@ def fresh_testnet_klines_for_runtime_ingress(
     selected = tuple(
         event
         for event in events
-        if max(
+        if event.canonical_event is not None
+        and max(
             committed_at.value - event.canonical_event.event_time.value,
             timedelta(0),
         )
@@ -2744,7 +2888,12 @@ def _testnet_warmup_for_runtime_ingress(
     interval = timedelta(minutes=1)
     needed = max(2, observation_window // interval)
     fresh = fresh_testnet_klines_for_runtime_ingress(events, committed_at=committed_at)
-    if observation_window % interval or len(events) < needed or not fresh or fresh[-1] != events[-1]:
+    if (
+        observation_window % interval
+        or len(events) < needed
+        or not fresh
+        or fresh[-1] != events[-1]
+    ):
         raise ValueError("Testnet REST warmup lacks a current, complete adaptation window")
     return events[-needed:]
 
@@ -2754,18 +2903,20 @@ class TestnetMarketDataRuntimeIngress:
 
     __test__ = False
 
-    def __init__(self, *, runtime: object, config: TestnetApplicationConfig) -> None:
+    def __init__(
+        self, *, runtime: SQLiteModeIsolatedRuntime, config: TestnetApplicationConfig
+    ) -> None:
         if not isinstance(config, TestnetApplicationConfig):
             raise TypeError("Testnet market ingress requires Testnet application config")
         self._runtime = runtime
         self._config = config
-        self._generation = None
+        self._generation: MarketDataGeneration | None = None
 
     @property
-    def generation(self):
+    def generation(self) -> MarketDataGeneration | None:
         return self._generation
 
-    def adopt_initial_generation(self, generation: object) -> None:
+    def adopt_initial_generation(self, generation: MarketDataGeneration) -> None:
         """Attach to the initial generation already persisted by initialization."""
         from gridlab.runtime.market_data import MarketDataGeneration
 
@@ -2781,7 +2932,7 @@ class TestnetMarketDataRuntimeIngress:
             raise ValueError("only the initial open Testnet generation can be adopted")
         self._generation = generation
 
-    def adopt_recovered_generation(self, generation: object) -> None:
+    def adopt_recovered_generation(self, generation: MarketDataGeneration) -> None:
         """Attach to the persisted active generation before a REST-bridged roll."""
         from gridlab.runtime.market_data import MarketDataGeneration
 
@@ -2800,7 +2951,7 @@ class TestnetMarketDataRuntimeIngress:
 
     def bind_generation(
         self,
-        generation: object,
+        generation: MarketDataGeneration,
         *,
         committed_at: DomainTime,
         gap_reconciliation_identity: str | None = None,
@@ -2856,11 +3007,13 @@ class TestnetMarketDataRuntimeIngress:
             and quote is not None
             and event.symbol in self._config.required_bbo_symbols
         )
-        if (
-            (event.symbol != self._config.symbol and not is_reserve_bbo)
-            or (event.canonical_event is None and quote is None)
+        if (event.symbol != self._config.symbol and not is_reserve_bbo) or (
+            event.canonical_event is None and quote is None
         ):
-            raise ValueError("Testnet decision market admits only configured symbol Klines and BBOs")
+            raise ValueError(
+                "Testnet decision market admits only configured symbol Klines and BBOs"
+            )
+        market_event: MarketKline | BestBidOffer
         if event.closed_kline is not None and event.kind.value == "KLINE":
             if event.symbol != self._config.symbol:
                 raise ValueError("Testnet Kline input must match the configured strategy symbol")
@@ -2925,18 +3078,23 @@ def initialize_testnet_runtime(
     config: TestnetApplicationConfig,
     build: TestnetSeedBuildResult,
     *,
-    ingress_policy: object | None = None,
-    runtime_factory: Callable[..., object] | None = None,
-) -> object:
+    ingress_policy: IngressCapacityPolicy | None = None,
+    runtime_factory: Callable[..., SQLiteModeIsolatedRuntime] | None = None,
+) -> SQLiteModeIsolatedRuntime:
     """Create a new isolated Testnet runtime and fund only its explicit allocation."""
     from gridlab.canonical.values import ExactDecimal
     from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
 
-    if not isinstance(config, TestnetApplicationConfig) or type(build) is not TestnetSeedBuildResult:
+    if (
+        not isinstance(config, TestnetApplicationConfig)
+        or type(build) is not TestnetSeedBuildResult
+    ):
         raise TypeError("Testnet runtime initialization requires config and typed seed result")
     path = config.database_path.expanduser()
     if path.exists():
-        raise FileExistsError("Testnet runtime database already exists; initialization will not replace it")
+        raise FileExistsError(
+            "Testnet runtime database already exists; initialization will not replace it"
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     policy = ingress_policy if ingress_policy is not None else testnet_ingress_capacity_policy()
     constructor = runtime_factory if runtime_factory is not None else SQLiteModeIsolatedRuntime
@@ -2955,10 +3113,14 @@ def initialize_testnet_runtime(
             or generation is not None
             or build.seed.diagnostic_quote_evidence is None
         ):
-            raise ValueError("epoch-free runtime initialization requires the isolated diagnostic seed")
+            raise ValueError(
+                "epoch-free runtime initialization requires the isolated diagnostic seed"
+            )
     else:
         if generation is None or generation.source_name != _TESTNET_MARKET_SOURCE:
-            raise ValueError("new strategy Testnet runtime requires the actual Testnet market generation")
+            raise ValueError(
+                "new strategy Testnet runtime requires the actual Testnet market generation"
+            )
         runtime.admit_testnet_market_generation(
             generation,
             committed_at=build.seed.active_epoch_started_at,
@@ -3002,7 +3164,7 @@ def initialize_testnet_runtime(
     return runtime
 
 
-def _testnet_stop_budget_snapshot(runtime: object):
+def _testnet_stop_budget_snapshot(runtime: SQLiteModeIsolatedRuntime):
     stop_budget = getattr(runtime, "testnet_stop_budget_snapshot", None)
     if callable(stop_budget):
         return stop_budget()
@@ -3011,7 +3173,7 @@ def _testnet_stop_budget_snapshot(runtime: object):
 
 def testnet_application_evidence_report(
     config: TestnetApplicationConfig,
-    runtime: object,
+    runtime: SQLiteModeIsolatedRuntime,
     *,
     lifecycle_action: str,
     operator_receipt: object | None = None,
@@ -3039,7 +3201,9 @@ def testnet_application_evidence_report(
         "database": str(config.database_path),
         "lifecycle_action": lifecycle_action,
         "runtime_phase": getattr(projection.runtime_phase, "value", str(projection.runtime_phase)),
-        "safety_posture": getattr(projection.safety_posture, "value", str(projection.safety_posture)),
+        "safety_posture": getattr(
+            projection.safety_posture, "value", str(projection.safety_posture)
+        ),
         "limits": {
             "purpose": limits.purpose,
             "readiness_deadline_seconds": limits.readiness_deadline_seconds,
@@ -3052,9 +3216,7 @@ def testnet_application_evidence_report(
                 if limits.max_cumulative_quote_notional is not None
                 else None
             ),
-            "max_managed_capital_usdt": str(
-                limits.max_managed_capital_quote_equivalent.decimal
-            ),
+            "max_managed_capital_usdt": str(limits.max_managed_capital_quote_equivalent.decimal),
             "fee_headroom_usdt": str(limits.fee_headroom_quote_equivalent.decimal),
         },
         "budget": {
@@ -3085,9 +3247,7 @@ def testnet_application_evidence_report(
         "operator_command": (
             {
                 "admitted": getattr(operator_receipt, "admitted", None),
-                "lifecycle": getattr(
-                    getattr(operator_receipt, "lifecycle", None), "value", None
-                ),
+                "lifecycle": getattr(getattr(operator_receipt, "lifecycle", None), "value", None),
                 "refusal_reason": getattr(operator_receipt, "refusal_reason", None),
                 "preview_availability": getattr(
                     getattr(preview, "availability", None), "value", None
@@ -3129,15 +3289,16 @@ class TestnetApplicationControl:
 
     def invoke(
         self,
-        runtime: object,
+        runtime: SQLiteModeIsolatedRuntime,
         *,
         action: str,
         operator_id: str,
         confirmed: bool,
         confirmed_plan_digest: str | None = None,
-        safety_evaluation_factory: Callable[[DomainTime], object] | None = None,
+        safety_evaluation_factory: Callable[[DomainTime], SafetyEvaluation] | None = None,
         strategy_eligibility_check: Callable[[DomainTime], None] | None = None,
-        diagnostic_readiness_factory: Callable[[DomainTime], object] | None = None,
+        diagnostic_readiness_factory: Callable[[DomainTime], TestnetDiagnosticReadinessV1]
+        | None = None,
         refresh_strategy_readiness: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         if action not in {"status", "start", "stop", "restart", "smoke-second"}:
@@ -3150,7 +3311,7 @@ class TestnetApplicationControl:
             from gridlab.runtime.testnet import TestnetPlanPreview
 
             preview = getattr(runtime, "testnet_plan_preview", None)
-            if type(preview) is not TestnetPlanPreview:
+            if preview is None or type(preview) is not TestnetPlanPreview:
                 raise RuntimeError("runtime has no persisted typed Testnet plan preview")
             if confirmed_plan_digest != preview.preview_digest:
                 from gridlab.runtime.testnet import TestnetStartRefusal
@@ -3174,16 +3335,16 @@ class TestnetApplicationControl:
             raise RuntimeError("runtime does not expose the bounded smoke second-order admission")
         is_diagnostic = getattr(runtime, "is_testnet_diagnostic_order", False) is True
         if action == "restart" and is_diagnostic:
-            raise RuntimeError("diagnostic Testnet order-smoke runs do not support strategy continuation")
+            raise RuntimeError(
+                "diagnostic Testnet order-smoke runs do not support strategy continuation"
+            )
         if (
             action in {"start", "restart"}
             and callable(getattr(runtime, "testnet_safety_accounting_snapshot", None))
             and not is_diagnostic
             and safety_evaluation_factory is None
         ):
-            raise RuntimeError(
-                "Testnet exposure requires a fresh typed current-safety evaluator"
-            )
+            raise RuntimeError("Testnet exposure requires a fresh typed current-safety evaluator")
         if action == "start" and is_diagnostic and diagnostic_readiness_factory is None:
             raise RuntimeError("diagnostic Testnet exposure requires fresh typed order readiness")
         if is_diagnostic and safety_evaluation_factory is not None:
@@ -3192,6 +3353,7 @@ class TestnetApplicationControl:
         if action == "start" and is_diagnostic:
             from gridlab.runtime.contracts import TestnetDiagnosticReadinessV1
 
+            assert diagnostic_readiness_factory is not None
             readiness_started_at = self._clock()
             diagnostic_readiness = diagnostic_readiness_factory(readiness_started_at)
             if type(diagnostic_readiness) is not TestnetDiagnosticReadinessV1:
@@ -3204,13 +3366,11 @@ class TestnetApplicationControl:
             ):
                 raise ValueError("diagnostic readiness expired before explicit START")
             if preview is None or readiness_checked_at.value >= preview.expires_at.value:
-                raise ValueError("persisted diagnostic preview expired while collecting fresh readiness")
-        if action == "restart" and not callable(
-            getattr(runtime, "continue_testnet_plan", None)
-        ):
-            raise RuntimeError(
-                "runtime does not expose explicit same-plan Testnet continuation"
-            )
+                raise ValueError(
+                    "persisted diagnostic preview expired while collecting fresh readiness"
+                )
+        if action == "restart" and not callable(getattr(runtime, "continue_testnet_plan", None)):
+            raise RuntimeError("runtime does not expose explicit same-plan Testnet continuation")
         receipt = None
         if action in {"start", "stop", "restart"}:
             from gridlab.canonical.operator_controls import StopDisposition
@@ -3223,9 +3383,7 @@ class TestnetApplicationControl:
             now = self._clock()
             nonce = uuid.uuid4().hex
             kind = (
-                OperatorCommandKind.OPERATOR_STOP
-                if action == "stop"
-                else OperatorCommandKind.START
+                OperatorCommandKind.OPERATOR_STOP if action == "stop" else OperatorCommandKind.START
             )
             request = OperatorCommandRequest(
                 schema_version="operator-command-request/v1",
@@ -3237,12 +3395,13 @@ class TestnetApplicationControl:
                 nonce=nonce,
                 requested_at=now,
                 expires_at=DomainTime(now.value + timedelta(seconds=30)),
-                disposition=(
-                    StopDisposition.RETAIN_HOLDING if action == "stop" else None
-                ),
+                disposition=(StopDisposition.RETAIN_HOLDING if action == "stop" else None),
             )
             receipt = runtime.admit_operator_command(request, admitted_at=now)
-            if not receipt.admitted or receipt.lifecycle is not OperatorCommandLifecycle.PREVIEW_ISSUED:
+            if (
+                not receipt.admitted
+                or receipt.lifecycle is not OperatorCommandLifecycle.PREVIEW_ISSUED
+            ):
                 raise RuntimeError(
                     "Testnet operator command was not admitted: "
                     + (receipt.refusal_reason or receipt.lifecycle.value)
@@ -3267,13 +3426,13 @@ class TestnetApplicationControl:
                         "Testnet operator confirmation did not apply: " + refusal_reason,
                         details={"operator_refusal_reason": refusal_reason},
                     )
-                raise RuntimeError(
-                    "Testnet operator confirmation did not apply: " + refusal_reason
-                )
+                raise RuntimeError("Testnet operator confirmation did not apply: " + refusal_reason)
         if action == "start":
             admit_initial_orders = getattr(runtime, "admit_testnet_initial_orders", None)
             if not callable(admit_initial_orders):
-                raise RuntimeError("runtime does not expose durable Testnet initial-order admission")
+                raise RuntimeError(
+                    "runtime does not expose durable Testnet initial-order admission"
+                )
             try:
                 if refresh_strategy_readiness is not None and not is_diagnostic:
                     refresh_strategy_readiness()
@@ -3294,7 +3453,9 @@ class TestnetApplicationControl:
                     from gridlab.canonical.safety import SafetyEvaluation
 
                     if type(safety_evaluation) is not SafetyEvaluation:
-                        raise TypeError("Testnet safety evaluator did not return typed current evidence")
+                        raise TypeError(
+                            "Testnet safety evaluator did not return typed current evidence"
+                        )
                 if strategy_eligibility_check is not None and not is_diagnostic:
                     strategy_eligibility_check(committed_at)
                 admission_kwargs: dict[str, object] = {
@@ -3317,7 +3478,8 @@ class TestnetApplicationControl:
                 from gridlab.runtime.testnet import TestnetPlanAuthorization
 
                 if (
-                    type(authorization) is not TestnetPlanAuthorization
+                    authorization is None
+                    or type(authorization) is not TestnetPlanAuthorization
                     or authorization.preview_digest != confirmed_plan_digest
                     or authorization.operator_id != operator_id
                 ):
@@ -3368,7 +3530,9 @@ class TestnetApplicationControl:
                     from gridlab.canonical.safety import SafetyEvaluation
 
                     if type(safety_evaluation) is not SafetyEvaluation:
-                        raise TypeError("Testnet safety evaluator did not return typed current evidence")
+                        raise TypeError(
+                            "Testnet safety evaluator did not return typed current evidence"
+                        )
                 continuation_kwargs: dict[str, object] = {
                     "preview_digest": confirmed_plan_digest,
                     "operator_id": operator_id,
@@ -3386,6 +3550,7 @@ class TestnetApplicationControl:
                 )
                 from gridlab.runtime.testnet import TestnetPlanAuthorization
 
+                assert preview is not None
                 if (
                     type(authorization) is not TestnetPlanAuthorization
                     or type(persisted_authorization) is not TestnetPlanAuthorization
@@ -3445,7 +3610,7 @@ class TestnetApplicationControl:
 
 
 def _queue_testnet_diagnostic_stop_cancellations(
-    runtime: object,
+    runtime: SQLiteModeIsolatedRuntime,
     *,
     requested_at: DomainTime,
 ) -> int:
@@ -3477,12 +3642,14 @@ def _queue_testnet_diagnostic_stop_cancellations(
         while processed < 64 and runtime.process_next(committed_at=requested_at) is not None:
             processed += 1
         if processed == 64:
-            raise RuntimeError("diagnostic Testnet STOP exceeded its bounded cancel-admission drain")
+            raise RuntimeError(
+                "diagnostic Testnet STOP exceeded its bounded cancel-admission drain"
+            )
     return queued
 
 
 def _queue_testnet_strategy_stop_cancellations(
-    runtime: object,
+    runtime: SQLiteModeIsolatedRuntime,
     *,
     requested_at: DomainTime,
 ) -> int:
@@ -3512,7 +3679,9 @@ def _queue_testnet_strategy_stop_cancellations(
     queue_cancel = getattr(runtime, "queue_testnet_cancel_for_managed_order", None)
     binding_reader = getattr(runtime, "testnet_order_binding", None)
     if not callable(queue_cancel) or not callable(binding_reader):
-        raise RuntimeError("strategy Testnet STOP requires durable managed-order cancellation support")
+        raise RuntimeError(
+            "strategy Testnet STOP requires durable managed-order cancellation support"
+        )
 
     queued = 0
     for state in cancelable:
@@ -3535,9 +3704,9 @@ def _queue_testnet_strategy_stop_cancellations(
 
 
 def _resolve_testnet_fill_consequence_candidates(
-    runtime: object,
+    runtime: SQLiteModeIsolatedRuntime,
     *,
-    safety_evaluation: object | None,
+    safety_evaluation: SafetyEvaluation | None,
     committed_at: DomainTime,
 ) -> int:
     """Durably resolve registry-bound terminal strategy fills at one evidence boundary."""
@@ -3548,7 +3717,9 @@ def _resolve_testnet_fill_consequence_candidates(
     if not callable(candidates_reader) or not callable(resolve):
         return 0
     if safety_evaluation is not None and type(safety_evaluation) is not SafetyEvaluation:
-        raise TypeError("Testnet fill consequence resolution requires typed current safety evidence")
+        raise TypeError(
+            "Testnet fill consequence resolution requires typed current safety evidence"
+        )
     candidates = candidates_reader()
     resolved = 0
     for candidate in candidates:
@@ -3580,21 +3751,17 @@ def _resolve_testnet_session_fill_consequences(
     now = clock()
     safety_evaluation = None
     private_gap = getattr(session, "private_gap_open", None)
-    if (
-        not getattr(session, "market_gap_open", False)
-        and not (private_gap is not None and private_gap.is_set())
+    if not getattr(session, "market_gap_open", False) and not (
+        private_gap is not None and private_gap.is_set()
     ):
         try:
-            candidate_safety = session.current_safety_evaluation(
-                control_path_observed_at=now
-            )
+            candidate_safety = session.current_safety_evaluation(control_path_observed_at=now)
         except (RuntimeError, ValueError, TypeError):
             candidate_safety = None
         from gridlab.canonical.safety import EvidenceCondition, SafetyEvaluation
 
         if type(candidate_safety) is SafetyEvaluation and all(
-            item.condition is EvidenceCondition.HEALTHY
-            for item in candidate_safety.freshness
+            item.condition is EvidenceCondition.HEALTHY for item in candidate_safety.freshness
         ):
             safety_evaluation = candidate_safety
     return _resolve_testnet_fill_consequence_candidates(
@@ -3609,14 +3776,14 @@ def _utc_now() -> DomainTime:
 
 
 def _create_testnet_rest_api(
-    credential: object,
+    credential: BinanceTestnetCredential,
     *,
     local_clock: Callable[[], DomainTime],
     monotonic: Callable[[], float],
-    rest_api_factory: Callable[[object], object] | None,
-    transport_factory: Callable[[], object] | None = None,
+    rest_api_factory: Callable[[BinanceTestnetCredential], BinanceSpotTestnetRestApi] | None,
+    transport_factory: Callable[[], TestnetRestTransport] | None = None,
     readiness_trace: TestnetReadinessTrace | None = None,
-) -> tuple[object, ClockCalibration | None, Callable[[], DomainTime]]:
+) -> tuple[BinanceSpotTestnetRestApi, BinanceSpotTestnetClock | None, Callable[[], DomainTime]]:
     """Compose the Testnet-only server clock before constructing signed clients."""
     if rest_api_factory is not None:
         return rest_api_factory(credential), None, local_clock
@@ -3753,6 +3920,10 @@ class TestnetMarketPumpUnavailable(RuntimeError):
     """Public market pump terminated or raised before delivering a record."""
 
 
+class TestnetMarketReconnectExhausted(RuntimeError):
+    """The public market pump exhausted its finite transient reconnect budget."""
+
+
 class TestnetPrivatePumpUnavailable(RuntimeError):
     """Authenticated stream pump terminated or raised before delivering a frame."""
 
@@ -3766,23 +3937,32 @@ class _TestnetMarketRecordPump:
         *,
         wall_clock: Callable[[], DomainTime] | None = None,
         readiness_trace: TestnetReadinessTrace | None = None,
-        rest_api: object | None = None,
+        rest_api: BinanceSpotTestnetRestApi | None = None,
+        max_reconnects: int = 3,
     ) -> None:
         from gridlab.runtime.binance_public import BinancePublicMarketDataConnector
         from gridlab.runtime.testnet_bbo import TestnetBBORefresh
 
         self._stop = threading.Event()
+        if type(max_reconnects) is not int or not 0 <= max_reconnects <= 32:
+            raise ValueError("Testnet market reconnect budget must be from zero through 32")
         self._readiness_trace = readiness_trace
-        self._monotonic = readiness_trace.monotonic if readiness_trace is not None else time.monotonic
+        self._monotonic = (
+            readiness_trace.monotonic if readiness_trace is not None else time.monotonic
+        )
         fetch_depth = getattr(rest_api, "depth_top", None)
-        self._bbo_refresh = TestnetBBORefresh(
-            fetch=fetch_depth,
-            required_symbols=config.required_bbo_symbols,
-            wall_clock=wall_clock or _utc_now,
-            monotonic=self._monotonic,
-            submit=_start_testnet_read_task,
-            observe=readiness_trace.observe_market if readiness_trace is not None else None,
-        ) if fetch_depth is not None else None
+        self._bbo_refresh = (
+            TestnetBBORefresh(
+                fetch=fetch_depth,
+                required_symbols=config.required_bbo_symbols,
+                wall_clock=wall_clock or _utc_now,
+                monotonic=self._monotonic,
+                submit=_start_testnet_read_task,
+                observe=readiness_trace.observe_market if readiness_trace is not None else None,
+            )
+            if fetch_depth is not None
+            else None
+        )
         market_config = config.market_data_config()
         # A one-record handoff lets a synchronous startup REST call stall the
         # connector's consumer. Match the connector's existing frame bound so
@@ -3800,10 +3980,13 @@ class _TestnetMarketRecordPump:
             + market_config.receive_poll_seconds
             + 1.0,
         )
-        connector_kwargs = {"wall_clock": wall_clock} if wall_clock is not None else {}
+        connector_kwargs: _ConnectorOptions = (
+            {"wall_clock": wall_clock} if wall_clock is not None else {}
+        )
         if readiness_trace is not None:
             connector_kwargs["diagnostic_observer"] = readiness_trace.observe_market
             connector_kwargs["monotonic_clock"] = readiness_trace.monotonic
+        self._max_reconnects = max_reconnects
         connector = BinancePublicMarketDataConnector(market_config, **connector_kwargs)
         self._thread = threading.Thread(
             target=self._pump,
@@ -3812,6 +3995,14 @@ class _TestnetMarketRecordPump:
             daemon=True,
         )
         self._thread.start()
+
+    @property
+    def queue_depth_frames(self) -> int:
+        return self._queue.qsize()
+
+    @property
+    def queue_capacity_frames(self) -> int:
+        return self._queue.maxsize
 
     def _put(self, item: object) -> bool:
         queued_at = self._monotonic()
@@ -3831,11 +4022,48 @@ class _TestnetMarketRecordPump:
                 continue
         return False
 
-    def _pump(self, connector: object) -> None:
+    def _pump(self, connector: BinancePublicMarketDataConnector) -> None:
+        from gridlab.runtime.binance_public import BinanceConnectorIncident, BinanceGenerationClosed
+
+        transient_closures = 0
+        fatal_incident = False
+        nonretryable_closures = {
+            "DEPTH_REST_RATE_LIMIT",
+            "DEPTH_REST_BAN",
+            "WEBSOCKET_RATE_LIMIT",
+            "WEBSOCKET_BAN",
+            "PLANNED_ROTATED",
+            "PLANNED_ROTATION_FAILED",
+            "STOP_REQUESTED",
+        }
         try:
-            for record in connector.records(stop_event=self._stop, max_reconnects=3):
+            # Keep recovery bounded over the lifetime of this pump, while
+            # allowing repeated transient closures beyond the original three
+            # attempts. The connector still owns fatal-signal, continuity,
+            # generation, stop-event, and capped exponential-backoff checks.
+            for record in connector.records(
+                stop_event=self._stop, max_reconnects=self._max_reconnects
+            ):
+                if isinstance(record, BinanceConnectorIncident) and record.fatal:
+                    fatal_incident = True
+                if isinstance(record, BinanceGenerationClosed):
+                    reason = record.generation.closure_reason
+                    if reason not in nonretryable_closures:
+                        transient_closures += 1
                 if not self._put(record):
                     return
+            if (
+                not self._stop.is_set()
+                and not fatal_incident
+                and transient_closures > self._max_reconnects
+            ):
+                self._put(
+                    TestnetMarketReconnectExhausted(
+                        "public market reconnect budget exhausted after "
+                        f"{transient_closures - 1} retries (limit {self._max_reconnects}); "
+                        "market readiness remains closed"
+                    )
+                )
         except BaseException as exc:
             self._put(exc)
         finally:
@@ -3861,6 +4089,7 @@ class _TestnetMarketRecordPump:
                 if self._bbo_refresh is not None:
                     quote = self._bbo_refresh.poll()
                     if quote is not None:
+                        self.last_handoff_ms = None
                         return quote
                 if timeout_seconds == 0:
                     return None
@@ -3872,12 +4101,18 @@ class _TestnetMarketRecordPump:
                     item, queued_at = self._queue.get(timeout=wait)
                 except queue.Empty:
                     continue
+            # Includes producer backpressure before queue.put succeeds.
+            self.last_handoff_ms = (self._monotonic() - queued_at) * 1000
             if self._readiness_trace is not None:
                 self._readiness_trace.observe_market(
-                    {"event": "handoff_dequeued", "residence_ms": (self._monotonic() - queued_at) * 1000}
+                    {"event": "handoff_dequeued", "residence_ms": self.last_handoff_ms}
                 )
             if isinstance(item, BaseException):
-                raise TestnetMarketPumpUnavailable("Testnet public market stream failed during startup") from item
+                if isinstance(item, TestnetMarketReconnectExhausted):
+                    raise TestnetMarketPumpUnavailable(str(item)) from item
+                raise TestnetMarketPumpUnavailable(
+                    "Testnet public market stream failed during startup"
+                ) from item
             if self._bbo_refresh is None or self._bbo_refresh.observe_market(item):
                 return item
 
@@ -3903,15 +4138,17 @@ def _close_testnet_startup_resources_preserving_error(
             cleanup_failures.append(cleanup_error)
     if cleanup_failures:
         failure_types = ", ".join(type(error).__name__ for error in cleanup_failures)
-        primary_error.add_note(
-            "Testnet startup resource cleanup also failed: " + failure_types
-        )
+        primary_error.add_note("Testnet startup resource cleanup also failed: " + failure_types)
 
 
 class _InitialConnectionTestnetStreamClient:
     """Let the stream supervisor consume startup's readiness subscription first."""
 
-    def __init__(self, client: object, initial_connection: object) -> None:
+    def __init__(
+        self,
+        client: BinanceSpotTestnetUserDataStreamClient,
+        initial_connection: TestnetUserDataStreamConnection,
+    ) -> None:
         self._client = client
         self._initial_connection = initial_connection
         self._active_connection = initial_connection
@@ -3919,7 +4156,7 @@ class _InitialConnectionTestnetStreamClient:
         self._stopped = threading.Event()
         self._lock = threading.Lock()
 
-    def connect(self) -> object:
+    def connect(self) -> TestnetUserDataStreamConnection:
         from gridlab.runtime.testnet_transport import TestnetStreamTransportError
 
         with self._lock:
@@ -3975,7 +4212,7 @@ class _PrivateTestnetFramePump:
 
     def _pump(self) -> None:
         try:
-            for frame in self._session.private_supervisor.frames():
+            for frame in _required(self._session.private_supervisor, "stream supervisor").frames():
                 if not self._put(frame):
                     return
         except BaseException as exc:
@@ -3991,7 +4228,9 @@ class _PrivateTestnetFramePump:
         except queue.Empty:
             return None
         if isinstance(item, BaseException):
-            raise TestnetPrivatePumpUnavailable("Testnet authenticated private stream failed") from item
+            raise TestnetPrivatePumpUnavailable(
+                "Testnet authenticated private stream failed"
+            ) from item
         return item
 
     def close(self) -> None:
@@ -4008,6 +4247,8 @@ def _attach_testnet_private_supervisor(session: TestnetApplicationStartupSession
 
     if session.private_supervisor is not None:
         raise RuntimeError("Testnet session already has a private stream supervisor")
+    if session.private_client is None or session.private_connection is None:
+        raise RuntimeError("Testnet stream supervisor requires an authenticated connection")
     client = _InitialConnectionTestnetStreamClient(
         session.private_client,
         session.private_connection,
@@ -4062,7 +4303,7 @@ def _attach_testnet_private_supervisor(session: TestnetApplicationStartupSession
 
 
 def _process_testnet_runtime_until_idle(
-    runtime: object,
+    runtime: SQLiteModeIsolatedRuntime,
     *,
     clock: Callable[[], DomainTime],
     max_items: int = 1024,
@@ -4077,7 +4318,7 @@ def _process_testnet_runtime_until_idle(
 
 def _dispatch_testnet_outbox_until_idle(
     session: TestnetApplicationStartupSession,
-    adapter: object,
+    adapter: BinanceTestnetAdapter,
     *,
     clock: Callable[[], DomainTime],
     max_commands: int = 32,
@@ -4085,9 +4326,7 @@ def _dispatch_testnet_outbox_until_idle(
 ) -> int:
     dispatched = 0
     while dispatched < max_commands:
-        if not cancel_only and (
-            session.private_gap_open.is_set() or session.market_gap_open
-        ):
+        if not cancel_only and (session.private_gap_open.is_set() or session.market_gap_open):
             return dispatched
         if cancel_only and not session.runtime.projection().dispatch_interlock_active:
             raise RuntimeError("cancel-only Testnet drain requires a durable STOP interlock")
@@ -4099,7 +4338,9 @@ def _dispatch_testnet_outbox_until_idle(
             committed_at=clock(),
         )
         if not getattr(receipt, "admitted", False) and not getattr(receipt, "duplicate", False):
-            raise RuntimeError("Testnet adapter dispatch observation was rejected by runtime ingress")
+            raise RuntimeError(
+                "Testnet adapter dispatch observation was rejected by runtime ingress"
+            )
         _process_testnet_runtime_until_idle(session.runtime, clock=clock)
         if not cancel_only:
             # A placement acknowledgement binds ownership but does not update
@@ -4131,7 +4372,7 @@ def _dispatch_testnet_outbox_until_idle(
 
 def _rebind_testnet_market_generation(
     session: TestnetApplicationStartupSession,
-    started_record: object,
+    started_record: BinanceGenerationStarted,
     *,
     clock: Callable[[], DomainTime],
 ) -> None:
@@ -4142,7 +4383,8 @@ def _rebind_testnet_market_generation(
 
     if not isinstance(started_record, BinanceGenerationStarted):
         raise TypeError("Testnet market reconnect requires a generation-started record")
-    previous_generation = session.market_ingress.generation
+    ingress = _required(session.market_ingress, "market ingress")
+    previous_generation = ingress.generation
     if previous_generation is None:
         raise RuntimeError("Testnet market reconnect has no predecessor generation")
     if started_record.generation.source_identity == previous_generation.source_identity:
@@ -4177,12 +4419,13 @@ def _rebind_testnet_market_generation(
         prior_generation_identity=previous_generation.source_identity,
     )
     bound_at = clock()
+    seed = _required(session.seed, "strategy seed")
+    epoch = _required(seed.active_epoch, "active epoch")
     ingress_klines = _testnet_warmup_for_runtime_ingress(
         replacement_klines,
-        observation_window=session.seed.active_epoch.configuration.adaptation_policy.observation_window,
+        observation_window=epoch.configuration.adaptation_policy.observation_window,
         committed_at=bound_at,
     )
-    ingress = session.market_ingress
     ingress.bind_generation(
         replacement_generation,
         committed_at=bound_at,
@@ -4202,17 +4445,14 @@ def _rebind_testnet_market_generation(
 
 def _retain_testnet_live_market_evidence(
     session: TestnetApplicationStartupSession,
-    event: object,
+    event: BinancePublicMarketEvent,
 ) -> None:
     """Keep the active strategy's Kline window and valuation marks current."""
     kind = getattr(getattr(event, "kind", None), "value", None)
     if kind == "KLINE":
         if getattr(event, "closed_kline", None) is None:
             raise RuntimeError("Testnet Kline observation omitted its typed closed candle")
-        retained = {
-            item.source_event_key: item
-            for item in session.latest_closed_klines
-        }
+        retained = {item.source_event_key: item for item in session.latest_closed_klines}
         retained[event.source_event_key] = event
         session.latest_closed_klines = tuple(
             sorted(retained.values(), key=lambda item: item.source_sequence)[
@@ -4225,10 +4465,7 @@ def _retain_testnet_live_market_evidence(
         if event.symbol == session.config.symbol:
             session.current_best_bid_event = event
         elif event.symbol in session.config.required_bbo_symbols:
-            retained = {
-                item.symbol: item
-                for item in session.fee_reserve_best_bid_events
-            }
+            retained = {item.symbol: item for item in session.fee_reserve_best_bid_events}
             retained[event.symbol] = event
             session.fee_reserve_best_bid_events = tuple(
                 retained[symbol] for symbol in sorted(retained)
@@ -4247,8 +4484,7 @@ def _testnet_market_incident_detail(
     detail = str(getattr(incident, "detail", ""))
     event_identity = getattr(incident, "event_identity", None) or "unavailable"
     return (
-        f"{kind}; application_phase={application_phase}; {detail}; "
-        f"event_identity={event_identity}"
+        f"{kind}; application_phase={application_phase}; {detail}; event_identity={event_identity}"
     )
 
 
@@ -4280,7 +4516,7 @@ def _admit_testnet_private_frame(
             account_scope_id=context.account_scope_id,
             generation_id=context.generation_id,
             received_at=received_at,
-            source_channel=source_channel,
+            source_channel=_required(source_channel, "source channel"),
             source_payload=raw_payload,
         )
         receipt = session.runtime.admit_testnet_observation(
@@ -4294,7 +4530,7 @@ def _admit_testnet_private_frame(
             account_scope_id=context.account_scope_id,
             generation_id=context.generation_id,
             received_at=received_at,
-            source_channel=source_channel,
+            source_channel=_required(source_channel, "source channel"),
             source_payload=raw_payload,
         )
         receipt = session.runtime.admit_testnet_observation(
@@ -4315,10 +4551,7 @@ def _admit_testnet_private_frame(
     if (
         event_type == "executionReport"
         and getattr(receipt, "admitted", False)
-        and (
-            execution is not None
-            or order_update.order_status == "FILLED"
-        )
+        and (execution is not None or order_update.order_status == "FILLED")
     ):
         overlap = _refresh_testnet_active_account_overlap(session, clock=clock)
         overlap_reconciled = True
@@ -4341,8 +4574,7 @@ def _admit_testnet_private_frame(
                     "authenticated FILLED Testnet order has no matching REST trade evidence"
                 )
             if execution is not None and not any(
-                item.execution_identity == execution.execution_identity
-                for item in executions
+                item.execution_identity == execution.execution_identity for item in executions
             ):
                 raise RuntimeError(
                     "authenticated Testnet execution was absent from its REST reconciliation"
@@ -4357,7 +4589,9 @@ def _backpressure_seconds(backpressure: object, name: str) -> float | None:
     return value.total_seconds() if value is not None else None
 
 
-def _read_testnet_active_account_overlap(session: TestnetApplicationStartupSession) -> object:
+def _read_testnet_active_account_overlap(
+    session: TestnetApplicationStartupSession,
+) -> TestnetRestOverlapEvidence:
     from gridlab.runtime.testnet_reconciliation import collect_rest_overlap_evidence
 
     context = session.runtime.testnet_context
@@ -4378,8 +4612,8 @@ def _refresh_testnet_active_account_overlap(
     session: TestnetApplicationStartupSession,
     *,
     clock: Callable[[], DomainTime],
-    background_overlap: object | None = None,
-) -> object:
+    background_overlap: TestnetRestOverlapEvidence | None = None,
+) -> TestnetRestOverlapEvidence:
     """Reconcile every authenticated private execution against fresh REST facts."""
     from gridlab.runtime.contracts import (
         TestnetAccountState,
@@ -4392,16 +4626,14 @@ def _refresh_testnet_active_account_overlap(
     context = session.runtime.testnet_context
     overlap = (
         _read_testnet_active_account_overlap(session)
-        if background_overlap is None else background_overlap
+        if background_overlap is None
+        else background_overlap
     )
     if not overlap.trade_history_complete:
         raise RuntimeError("active Testnet fill reconciliation has incomplete trade overlap")
     for evidence, expected_path in (
         (overlap.open_orders_evidence, "/api/v3/openOrders"),
-        *(
-            (page, "/api/v3/myTrades")
-            for page in overlap.my_trades_pages
-        ),
+        *((page, "/api/v3/myTrades") for page in overlap.my_trades_pages),
         (overlap.account_evidence, "/api/v3/account"),
     ):
         if (
@@ -4419,7 +4651,7 @@ def _refresh_testnet_active_account_overlap(
         origin_update_time_ms=context.origin_account_marker.update_time_ms,
         bound_venue_order_ids=session.runtime.testnet_bound_venue_order_ids,
     )
-    observations = (
+    observations: tuple[TestnetOrderUpdate | TestnetExecution | TestnetAccountState, ...] = (
         *overlap.open_orders,
         *admissible_executions,
         overlap.account_state,
@@ -4492,7 +4724,7 @@ def _refresh_testnet_active_account_overlap(
         clock_request_started_at = clock()
         clock_response = session.rest_api.server_time()
         session.clock_evidence = _observed_testnet_clock_evidence(
-            discovery=SimpleNamespace(server_time_response=clock_response),
+            discovery=_ClockObservation(server_time_response=clock_response),
             request_started_at=clock_request_started_at,
             clock_discipline=session.clock_discipline,
         )
@@ -4501,7 +4733,7 @@ def _refresh_testnet_active_account_overlap(
 
 
 def _testnet_diagnostic_quote_from_rest(
-    rest_api: object,
+    rest_api: BinanceSpotTestnetRestApi,
     *,
     symbol: str,
     clock: Callable[[], DomainTime],
@@ -4542,23 +4774,27 @@ def _refresh_testnet_diagnostic_readiness(
     session: TestnetApplicationStartupSession,
     *,
     control_path_observed_at: DomainTime,
-) -> object:
+) -> TestnetDiagnosticReadinessV1:
     """Collect fresh account, rule, clock, and REST quote evidence for M2."""
     import hashlib
 
     from gridlab.canonical._identity import content_identity
     from gridlab.canonical.events import EventSource
-    from gridlab.canonical.safety import ClockEvidence, EvidenceCondition
+    from gridlab.canonical.safety import ClockEvidence
     from gridlab.canonical.values import ExactDecimal
     from gridlab.runtime.contracts import TestnetDiagnosticReadinessV1
     from gridlab.runtime.testnet_rules import discover_testnet_venue_rules
 
     if session.config.mode is not TestnetMode.ORDER_SMOKE or session.seed is None:
-        raise RuntimeError("diagnostic readiness is restricted to an initialized order-smoke runtime")
+        raise RuntimeError(
+            "diagnostic readiness is restricted to an initialized order-smoke runtime"
+        )
     if getattr(session.seed, "active_epoch", None) is not None:
         raise RuntimeError("strategy runtime cannot use the M2 diagnostic readiness path")
     if session.private_gap_open.is_set():
-        raise RuntimeError("diagnostic placement is blocked while authenticated private-stream recovery is open")
+        raise RuntimeError(
+            "diagnostic placement is blocked while authenticated private-stream recovery is open"
+        )
     clock = _session_testnet_clock(session, None)
     overlap = _refresh_testnet_active_account_overlap(session, clock=clock)
     request_started_at = clock()
@@ -4584,7 +4820,9 @@ def _refresh_testnet_diagnostic_readiness(
         or session.venue_rules.contradictory
         or session.venue_rules.foreign_open_orders != 0
     ):
-        raise RuntimeError("current Testnet venue permissions or filters differ from the diagnostic run")
+        raise RuntimeError(
+            "current Testnet venue permissions or filters differ from the diagnostic run"
+        )
     if session.clock_discipline is None:
         raise RuntimeError("diagnostic placement requires the calibrated Testnet clock component")
     session.clock_discipline.require_placement_ready()
@@ -4610,7 +4848,9 @@ def _refresh_testnet_diagnostic_readiness(
         or account_status.snapshot_identity != overlap.account_state.state_identity
         or account_status.observed_at != overlap.account_state.received_time
     ):
-        raise RuntimeError("diagnostic account snapshot is not reconciled against current allocation")
+        raise RuntimeError(
+            "diagnostic account snapshot is not reconciled against current allocation"
+        )
     allocation = session.runtime.allocation_projection()
     if not allocation.last_invariants.passed:
         raise RuntimeError("diagnostic allocation journal failed its accounting invariants")
@@ -4624,11 +4864,22 @@ def _refresh_testnet_diagnostic_readiness(
     residual = clock_report.get("corrected_residual_ms")
     if not isinstance(session.clock_evidence, ClockEvidence):
         raise RuntimeError("diagnostic readiness has no typed calibrated clock observation")
-    if any(value is None for value in (
-        calibration_identity, sample_age, sample_rtt, sample_uncertainty,
-        validation_age, validation_rtt, corrected_uncertainty, residual,
-    )):
-        raise RuntimeError("diagnostic clock report is missing freshness or uncertainty measurements")
+    if any(
+        value is None
+        for value in (
+            calibration_identity,
+            sample_age,
+            sample_rtt,
+            sample_uncertainty,
+            validation_age,
+            validation_rtt,
+            corrected_uncertainty,
+            residual,
+        )
+    ):
+        raise RuntimeError(
+            "diagnostic clock report is missing freshness or uncertainty measurements"
+        )
     rest_identity = content_identity(
         "testnet-diagnostic-rest-overlap/v1",
         {
@@ -4731,7 +4982,7 @@ class TestnetFinalReadinessExpired(RuntimeError):
 def _reobserve_testnet_kline_window(
     *,
     config: TestnetApplicationConfig,
-    rest_api: object,
+    rest_api: BinanceSpotTestnetRestApi,
     generation_identity: str,
     previous: tuple[BinancePublicMarketEvent, ...],
     clock: Callable[[], DomainTime],
@@ -4780,7 +5031,9 @@ def _refresh_testnet_strategy_input(
     """
     generation = session.active_market_generation
     if generation is None or not session.latest_closed_klines:
-        raise RuntimeError("final strategy-input refresh requires an active generation and Kline window")
+        raise RuntimeError(
+            "final strategy-input refresh requires an active generation and Kline window"
+        )
     fetched = _reobserve_testnet_kline_window(
         config=session.config,
         rest_api=session.rest_api,
@@ -4802,9 +5055,13 @@ def _admit_refreshed_testnet_klines(
     if new_bars:
         committed_at = clock()
         for event in new_bars:
-            receipt = session.market_ingress.admit(event, committed_at=committed_at)
+            receipt = _required(session.market_ingress, "market ingress").admit(
+                event, committed_at=committed_at
+            )
             if not getattr(receipt, "admitted", False):
-                raise RuntimeError("newly completed Testnet Kline was rejected during final readiness")
+                raise RuntimeError(
+                    "newly completed Testnet Kline was rejected during final readiness"
+                )
             _process_testnet_runtime_until_idle(session.runtime, clock=clock)
     session.latest_closed_klines = fetched
 
@@ -4826,7 +5083,8 @@ def _establish_testnet_final_readiness(
     maximum and the final failure is a structured refusal naming the stale input.
     """
     last_expiry: TestnetFinalReadinessExpired | None = None
-    if session.seed.active_epoch is None:
+    seed = _required(session.seed, "strategy seed")
+    if seed.active_epoch is None:
         _refresh_testnet_active_account_overlap(session, clock=clock)
         if session.current_best_bid_event is not None:
             try:
@@ -4841,7 +5099,9 @@ def _establish_testnet_final_readiness(
         _refresh_testnet_active_account_overlap(session, clock=clock)
         try:
             _refresh_testnet_startup_market_marks(
-                session, clock=clock, quote_headroom=quote_headroom,
+                session,
+                clock=clock,
+                quote_headroom=quote_headroom,
             )
         except TestnetFinalReadinessExpired as expired:
             last_expiry = expired
@@ -4851,6 +5111,9 @@ def _establish_testnet_final_readiness(
     if last_expiry is not None:
         raise last_expiry.refusal()
 
+    overlap = _required(session.rest_overlap_evidence, "account overlap")
+    clock_evidence = _required(session.clock_evidence, "clock evidence")
+    latest = _required(session.current_best_bid_event, "latest BBO")
     now = clock()
     checks = (
         (
@@ -4861,24 +5124,24 @@ def _establish_testnet_final_readiness(
         ),
         (
             "ACCOUNT_SNAPSHOT",
-            session.rest_overlap_evidence.account_state.received_time,
+            overlap.account_state.received_time,
             _MAX_TESTNET_BBO_AGE_SECONDS,
-            session.rest_overlap_evidence.account_state.state_identity,
+            overlap.account_state.state_identity,
         ),
         (
             "CLOCK",
-            session.clock_evidence.response_received_at,
+            clock_evidence.response_received_at,
             session.config.readiness_deadline_seconds,
-            session.clock_evidence.evidence_id,
+            clock_evidence.evidence_id,
         ),
         *(
             (
                 f"BBO:{event.symbol}",
-                event.best_bid_offer.event_time,
+                _required(event.best_bid_offer, "BBO").event_time,
                 _MAX_TESTNET_BBO_AGE_SECONDS,
                 _testnet_quote_identity(event),
             )
-            for event in (session.current_best_bid_event, *session.fee_reserve_best_bid_events)
+            for event in (latest, *session.fee_reserve_best_bid_events)
         ),
     )
     for name, observed_at, limit_seconds, identity in checks:
@@ -4913,15 +5176,13 @@ def _refresh_testnet_startup_market_marks(
         raise RuntimeError("Testnet startup market refresh requires fresh REST account evidence")
     account_received_at = session.rest_overlap_evidence.account_state.received_time
     required_symbols = session.config.required_bbo_symbols
-    active_generation = session.active_market_generation.source_identity
+    active_generation = _required(
+        session.active_market_generation, "active market generation"
+    ).source_identity
 
     def fresh_symbols_at(observed_at: DomainTime) -> set[str]:
         account_age = observed_at.value - account_received_at.value
-        if not (
-            timedelta(0)
-            <= account_age
-            <= timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)
-        ):
+        if not (timedelta(0) <= account_age <= timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)):
             return set()
         events = (session.current_best_bid_event, *session.fee_reserve_best_bid_events)
         return {
@@ -4940,9 +5201,7 @@ def _refresh_testnet_startup_market_marks(
     while not required_symbols.issubset(fresh_symbols_at(clock())):
         now = clock()
         account_age = max(now.value - account_received_at.value, timedelta(0))
-        remaining_account_freshness = (
-            timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS) - account_age
-        )
+        remaining_account_freshness = timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS) - account_age
         if remaining_account_freshness <= timedelta(0):
             raise TestnetFinalReadinessExpired(
                 "Testnet account snapshot expired before all current BBO marks were available",
@@ -4953,13 +5212,15 @@ def _refresh_testnet_startup_market_marks(
                 observation_identity=session.rest_overlap_evidence.account_state.state_identity,
             )
         try:
-            record = session.market_pump.next(
+            record = _required(session.market_pump, "market pump").next(
                 timeout_seconds=min(remaining_account_freshness.total_seconds(), 1.0)
             )
         except TimeoutError:
             continue
         if isinstance(record, (BinanceGenerationStarted, BinanceGenerationClosed)):
-            raise RuntimeError("Testnet market generation changed during final startup safety refresh")
+            raise RuntimeError(
+                "Testnet market generation changed during final startup safety refresh"
+            )
         if isinstance(record, BinanceConnectorIncident):
             if record.fatal:
                 detail = _testnet_market_incident_detail(
@@ -4998,7 +5259,9 @@ def _refresh_testnet_startup_market_marks(
         ):
             continue
 
-        receipt = session.market_ingress.admit(record, committed_at=observed_at)
+        receipt = _required(session.market_ingress, "market ingress").admit(
+            record, committed_at=observed_at
+        )
         if not getattr(receipt, "admitted", False) and not getattr(receipt, "duplicate", False):
             raise RuntimeError("fresh Testnet startup market mark was rejected by runtime ingress")
         if getattr(receipt, "admitted", False):
@@ -5023,7 +5286,12 @@ def _refresh_testnet_admission_readiness(
     quote_limit = timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS)
     strategy_limit = timedelta(seconds=_MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS)
     marks = (session.current_best_bid_event, *session.fee_reserve_best_bid_events)
-    account_age = now.value - session.rest_overlap_evidence.account_state.received_time.value
+    account_age = (
+        now.value
+        - _required(
+            session.rest_overlap_evidence, "account overlap"
+        ).account_state.received_time.value
+    )
     strategy_age = now.value - session.latest_closed_klines[-1].received_time.value
     if (
         timedelta(0) <= account_age <= quote_limit - headroom
@@ -5037,7 +5305,10 @@ def _refresh_testnet_admission_readiness(
         return
     if monotonic() < deadline:
         _establish_testnet_final_readiness(
-            session, clock=clock, monotonic=monotonic, deadline=deadline,
+            session,
+            clock=clock,
+            monotonic=monotonic,
+            deadline=deadline,
             quote_headroom=headroom,
         )
     if monotonic() >= deadline:
@@ -5060,7 +5331,9 @@ def _refresh_testnet_clock_if_due(
 
     try:
         session.clock_evidence = _read_testnet_clock_evidence(
-            discipline, session.rest_api, clock,
+            discipline,
+            session.rest_api,
+            clock,
         )
     except TestnetClockUnavailable:
         # The clock itself has closed placement readiness and retained retry state.
@@ -5072,8 +5345,11 @@ class _ExtendedTestnetObservation:
     """Keep live readiness evidence current and record one bounded active run."""
 
     def __init__(
-        self, session: TestnetApplicationStartupSession, monitor: TestnetActiveRunMonitor,
-        *, clock: Callable[[], DomainTime],
+        self,
+        session: TestnetApplicationStartupSession,
+        monitor: TestnetActiveRunMonitor,
+        *,
+        clock: Callable[[], DomainTime],
     ) -> None:
         self.session = session
         self.monitor = monitor
@@ -5097,7 +5373,7 @@ class _ExtendedTestnetObservation:
         self.previous_dispatch_ms: float | None = None
         self.account_overlap_unreconciled = False
         self.kline_overlap_conflict: TestnetKlineOverlapConflict | None = None
-        self.refresh_timing: dict[str, dict[str, object]] = {}
+        self.refresh_timing: dict[str, dict[str, float]] = {}
         self.critical_reason: str | None = None
         self.startup_verified: bool | None = None
 
@@ -5143,7 +5419,8 @@ class _ExtendedTestnetObservation:
                 self.refresh_timing["clock"]["refused"] = True
         if discipline.refresh_due or discipline.validation_retry_due:
             self.clock_read = self._background_read(
-                "clock", now,
+                "clock",
+                now,
                 lambda: _read_testnet_clock_evidence(discipline, self.session.rest_api, self.clock),
             )
 
@@ -5164,11 +5441,17 @@ class _ExtendedTestnetObservation:
                 self.read_failures += 1
             else:
                 received = overlap.account_state.received_time.value
-                previous = session.rest_overlap_evidence.account_state.received_time.value
-                if received > previous and timedelta(0) <= self.clock().value - received <= timedelta(seconds=5):
+                previous = _required(
+                    session.rest_overlap_evidence, "account overlap"
+                ).account_state.received_time.value
+                if received > previous and timedelta(
+                    0
+                ) <= self.clock().value - received <= timedelta(seconds=5):
                     try:
                         _refresh_testnet_active_account_overlap(
-                            session, clock=self.clock, background_overlap=overlap,
+                            session,
+                            clock=self.clock,
+                            background_overlap=overlap,
                         )
                     except TestnetAccountOverlapUnreconciled:
                         if not session.order_disabled:
@@ -5178,7 +5461,9 @@ class _ExtendedTestnetObservation:
                         self.account_overlap_unreconciled = False
         if self.overlap is None and now >= self.next_overlap_at:
             self.next_overlap_at = now + 3.0
-            self.overlap = self._background_read("account", now, lambda: _read_testnet_active_account_overlap(session))
+            self.overlap = self._background_read(
+                "account", now, lambda: _read_testnet_active_account_overlap(session)
+            )
         if self.klines is not None and self.klines.done():
             pending, self.klines = self.klines, None
             self.refresh_timing["kline"]["consumed_monotonic"] = now
@@ -5193,7 +5478,10 @@ class _ExtendedTestnetObservation:
             else:
                 latest = session.latest_closed_klines[-1]
                 if (
-                    generation == session.active_market_generation.source_identity
+                    generation
+                    == _required(
+                        session.active_market_generation, "active market generation"
+                    ).source_identity
                     and events[-1].source_sequence >= latest.source_sequence
                 ):
                     if self.kline_overlap_conflict is not None:
@@ -5217,10 +5505,13 @@ class _ExtendedTestnetObservation:
                 prior = (anchor,)
 
             def read_klines():
-                return generation.source_identity, _reobserve_testnet_kline_window(
-                    config=session.config, rest_api=session.rest_api,
-                    generation_identity=generation.source_identity,
-                    previous=prior, clock=self.clock,
+                active = _required(generation, "active market generation")
+                return active.source_identity, _reobserve_testnet_kline_window(
+                    config=session.config,
+                    rest_api=session.rest_api,
+                    generation_identity=active.source_identity,
+                    previous=prior,
+                    clock=self.clock,
                 )
 
             if generation is not None and prior:
@@ -5237,12 +5528,19 @@ class _ExtendedTestnetObservation:
         evidence_observed_monotonic = self.monitor.evidence_observation_time()
         try:
             reasons, details = self._facts()
-            unknown = tuple(details["unknown_gates"])
-            lifetime = float(details["evidence_hold_seconds"])
+            unknown_gates = details["unknown_gates"]
+            hold = details["evidence_hold_seconds"]
+            if not isinstance(unknown_gates, list) or not isinstance(hold, (float, int)):
+                raise TypeError("invalid Testnet readiness sample")
+            unknown = tuple(unknown_gates)
+            lifetime = float(hold)
         except Exception as error:
             self.monitor.monitor_error = type(error).__name__
             reasons = tuple(
-                name for open_gap, name in zip(state, ("public_market_gap", "private_stream_gap"), strict=True)
+                name
+                for open_gap, name in zip(
+                    state, ("public_market_gap", "private_stream_gap"), strict=True
+                )
                 if open_gap
             )
             unknown = ("monitor_sample_failed",)
@@ -5250,8 +5548,12 @@ class _ExtendedTestnetObservation:
             details = {"sqlite_path": str(self.session.config.database_path)}
         try:
             self.monitor.observe(
-                reasons, details, final=final, unknown_reasons=unknown,
-                valid_for_seconds=lifetime, evidence_observed_monotonic=evidence_observed_monotonic,
+                reasons,
+                details,
+                final=final,
+                unknown_reasons=unknown,
+                valid_for_seconds=lifetime,
+                evidence_observed_monotonic=evidence_observed_monotonic,
                 transition=force or transition,
             )
         except Exception as error:
@@ -5261,10 +5563,14 @@ class _ExtendedTestnetObservation:
         self.last_capture_ms = (time.monotonic() - capture_started) * 1000
         if self.startup_verified is None:
             self.startup_verified = not unknown and self.monitor.monitor_error is None
+        stop_reason = details.get("durable_stop_reason")
+        assert stop_reason is None or isinstance(stop_reason, str)
         self.critical_reason = (
-            "unresolved_financial_facts" if details.get("unresolved_financial_facts")
-            else "allocation_accounting_inconsistent" if "allocation_accounting_inconsistent" in reasons
-            else details.get("durable_stop_reason")
+            "unresolved_financial_facts"
+            if details.get("unresolved_financial_facts")
+            else "allocation_accounting_inconsistent"
+            if "allocation_accounting_inconsistent" in reasons
+            else stop_reason
         )
         return True
 
@@ -5282,14 +5588,18 @@ class _ExtendedTestnetObservation:
         latest = session.current_best_bid_event
         quote_age = _testnet_quote_age(latest, now).total_seconds() if latest is not None else None
         quote_ready = (
-            quote_age is not None and 0 <= quote_age <= _MAX_TESTNET_BBO_AGE_SECONDS
-            and generation is not None and latest.generation_identity == generation.source_identity
+            latest is not None
+            and quote_age is not None
+            and 0 <= quote_age <= _MAX_TESTNET_BBO_AGE_SECONDS
+            and generation is not None
+            and latest.generation_identity == generation.source_identity
         )
         if latest is None or generation is None:
             unknown.append("current_bbo_missing")
         elif not quote_ready:
             reasons.append("current_bbo_unavailable")
         else:
+            assert quote_age is not None
             evidence_lifetime["quote"] = _MAX_TESTNET_BBO_AGE_SECONDS - quote_age
         if session.market_gap_open:
             reasons.append("public_market_gap")
@@ -5299,12 +5609,16 @@ class _ExtendedTestnetObservation:
         bar_age = (now.value - bar.received_time.value).total_seconds() if bar else None
         close_age = (
             (now.value - bar.canonical_event.event_time.value).total_seconds()
-            if bar is not None and bar.canonical_event is not None else None
+            if bar is not None and bar.canonical_event is not None
+            else None
         )
         kline_ready = (
-            self.kline_overlap_conflict is None and generation is not None and bar is not None
+            self.kline_overlap_conflict is None
+            and generation is not None
+            and bar is not None
             and bar.generation_identity == generation.source_identity
-            and bar_age is not None and 0 <= bar_age <= _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS
+            and bar_age is not None
+            and 0 <= bar_age <= _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS
             and close_age is not None
             and 0 <= close_age <= testnet_ingress_capacity_policy().max_freshness.total_seconds()
         )
@@ -5315,9 +5629,14 @@ class _ExtendedTestnetObservation:
         elif not kline_ready:
             reasons.append("closed_kline_evidence_stale")
         else:
-            evidence_lifetime["kline_observation"] = _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS - bar_age
-            evidence_lifetime["kline_close"] = testnet_ingress_capacity_policy().max_freshness.total_seconds() - close_age
-        if kline_ready and bar.source_sequence != self.last_evaluated_bar:
+            assert bar_age is not None and close_age is not None
+            evidence_lifetime["kline_observation"] = (
+                _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS - bar_age
+            )
+            evidence_lifetime["kline_close"] = (
+                testnet_ingress_capacity_policy().max_freshness.total_seconds() - close_age
+            )
+        if kline_ready and bar is not None and bar.source_sequence != self.last_evaluated_bar:
             self.last_evaluated_bar = bar.source_sequence
             try:
                 session.require_strategy_still_eligible(at=now)
@@ -5328,35 +5647,54 @@ class _ExtendedTestnetObservation:
         account = runtime.testnet_account_reconciliation_status(at=now)
         if self.account_overlap_unreconciled:
             reasons.append("account_overlap_unreconciled")
-        account_age = (now.value - account.observed_at.value).total_seconds() if account.observed_at else None
+        account_age = (
+            (now.value - account.observed_at.value).total_seconds() if account.observed_at else None
+        )
         if account.snapshot_identity is None or account_age is None:
             unknown.append(account.reason or "account_evidence_missing")
         elif not account.ready:
             reasons.append(account.reason or "account_evidence_unavailable")
         else:
             evidence_lifetime["account"] = _MAX_TESTNET_BBO_AGE_SECONDS - account_age
-        clock_report = session.clock_discipline.report() if session.clock_discipline is not None else {}
+        clock_report = (
+            session.clock_discipline.report() if session.clock_discipline is not None else {}
+        )
         clock_read_timing = self.refresh_timing.get("clock", {})
         worker_begin = clock_read_timing.get("started_monotonic")
         worker_end = clock_read_timing.get("completed_monotonic")
-        if not clock_report.get("calibration_evidence_id") or not clock_report.get("validation_evidence_id"):
+        if not clock_report.get("calibration_evidence_id") or not clock_report.get(
+            "validation_evidence_id"
+        ):
             unknown.append(str(clock_report.get("reason") or "clock_evidence_unavailable"))
         elif clock_report.get("placement_ready") is not True:
             reasons.append(str(clock_report.get("reason") or "clock_evidence_unavailable"))
         else:
             max_age = float(clock_report["maximum_sample_age_seconds"])
-            evidence_lifetime["clock_calibration"] = max_age - float(clock_report["sample_age_seconds"])
-            evidence_lifetime["clock_validation"] = max_age - float(clock_report["validation_age_seconds"])
+            evidence_lifetime["clock_calibration"] = max_age - float(
+                clock_report["sample_age_seconds"]
+            )
+            evidence_lifetime["clock_validation"] = max_age - float(
+                clock_report["validation_age_seconds"]
+            )
 
         elapsed = self.monitor.elapsed_seconds
         if session.active_trace is not None and elapsed >= self.next_network_report:
             trace = session.active_trace.report()
+            market = trace["market"]
+            if not isinstance(market, Mapping):
+                raise TypeError("Testnet trace requires a market report")
             self.last_network_report = {
                 "safe_get_by_endpoint": trace["safe_get_by_endpoint"],
                 "market": {
-                    name: trace["market"][name] for name in (
-                        "continuity_events", "frames_by_stream", "interarrival_by_stream",
-                        "queue_peaks", "rest_bbo_results", "selected_bbo_observations_by_source", "residence",
+                    name: market[name]
+                    for name in (
+                        "continuity_events",
+                        "frames_by_stream",
+                        "interarrival_by_stream",
+                        "queue_peaks",
+                        "rest_bbo_results",
+                        "selected_bbo_observations_by_source",
+                        "residence",
                     )
                 },
             }
@@ -5370,26 +5708,38 @@ class _ExtendedTestnetObservation:
         allocated_quote = allocation.balance(context.quote_asset, Account.AVAILABLE)
         reserved_quote = allocation.balance(context.quote_asset, Account.RESERVED)
         held_base = sum(
-            (allocation.balance(context.base_asset, account_name) for account_name in (
-                Account.AVAILABLE, Account.INVENTORY, Account.RETAINED, Account.RESERVED,
-            )), Decimal(0),
+            (
+                allocation.balance(context.base_asset, account_name)
+                for account_name in (
+                    Account.AVAILABLE,
+                    Account.INVENTORY,
+                    Account.RETAINED,
+                    Account.RESERVED,
+                )
+            ),
+            Decimal(0),
         )
         marked = allocated_quote + reserved_quote
         if held_base and quote_ready:
+            assert latest is not None and latest.best_bid_offer is not None
             marked += held_base * Decimal(latest.best_bid_offer.bid_price)
         fees = {}
         for fill in allocation.fills:
             fees[fill.fee_asset] = format(allocation.fee_paid(fill.fee_asset), "f")
-        realized = sum((cycle.realized_quote_result for cycle in allocation.completed_cycles), Decimal(0))
+        realized = sum(
+            (cycle.realized_quote_result for cycle in allocation.completed_cycles), Decimal(0)
+        )
         placements = tuple(
-            state for state in runtime.command_states()
+            state
+            for state in runtime.command_states()
             if state.intent.command_kind.value != "CANCEL_MANAGED_ORDER"
         )
         unresolved_financial_facts = len(runtime.testnet_unresolved_financial_facts())
         duplicate_fills = len(allocation.fills) - len({fill.fill_id for fill in allocation.fills})
         pending_bindings = sum(
             runtime.testnet_order_reconciliation_required(managed_client_order_id(state.intent))
-            for state in placements if state.venue_order_id is not None
+            for state in placements
+            if state.venue_order_id is not None
         )
         if unresolved_financial_facts:
             reasons.append("unresolved_financial_facts")
@@ -5404,41 +5754,57 @@ class _ExtendedTestnetObservation:
             quote_quantity = sum((fill.quote_quantity for fill in fills), Decimal(0))
             executions[side] = {
                 "orders_with_dispatch_attempts": sum(
-                    state.intent.side == side and state.dispatch_attempts > 0 for state in placements
+                    state.intent.side == side and state.dispatch_attempts > 0
+                    for state in placements
                 ),
                 "trade_count": len(fills),
-                "partial_trade_count": sum(fill.order_state.value == "PARTIALLY_FILLED" for fill in fills),
+                "partial_trade_count": sum(
+                    fill.order_state.value == "PARTIALLY_FILLED" for fill in fills
+                ),
                 "base_quantity": format(base_quantity, "f"),
                 "quote_quantity": format(quote_quantity, "f"),
-                "average_execution_price": format(quote_quantity / base_quantity, "f") if base_quantity else None,
+                "average_execution_price": format(quote_quantity / base_quantity, "f")
+                if base_quantity
+                else None,
             }
-        bbo = latest.best_bid_offer if quote_ready else None
+        bbo = latest.best_bid_offer if quote_ready and latest is not None else None
         quote_bid = Decimal(bbo.bid_price) if bbo else None
         quote_ask = Decimal(bbo.ask_price) if bbo else None
         working = []
         order_status = {order.order_id: order.state.value for order in allocation.managed_orders}
         for state in placements:
             status = order_status.get(state.intent.managed_order_id)
-            if status not in {"ACTIVE", "PARTIALLY_FILLED", "CANCELLATION_PENDING"} or state.venue_order_id is None:
+            if (
+                status not in {"ACTIVE", "PARTIALLY_FILLED", "CANCELLATION_PENDING"}
+                or state.venue_order_id is None
+            ):
                 continue
             limit = state.intent.price
             reference = quote_bid if state.intent.side == "BUY" else quote_ask
-            working.append({
-                "venue_order_id": state.venue_order_id,
-                "status": status, "side": state.intent.side,
-                "limit_price": str(limit.decimal) if limit else None,
-                "distance_from_same_side_bbo_bps": (
-                    float((reference - limit.decimal) * 10000 / limit.decimal)
-                    if reference is not None and limit is not None else None
-                ),
-            })
+            working.append(
+                {
+                    "venue_order_id": state.venue_order_id,
+                    "status": status,
+                    "side": state.intent.side,
+                    "limit_price": str(limit.decimal) if limit else None,
+                    "distance_from_same_side_bbo_bps": (
+                        float((reference - limit.decimal) * 10000 / limit.decimal)
+                        if reference is not None and limit is not None
+                        else None
+                    ),
+                }
+            )
         details = {
             "sqlite_path": str(session.config.database_path),
             "decision_at_utc": now.value.isoformat(),
             "unknown_gates": unknown,
-            "evidence_hold_seconds": max(0.0, min(evidence_lifetime.values())) if not reasons else 1.25,
+            "evidence_hold_seconds": max(0.0, min(evidence_lifetime.values()))
+            if not reasons
+            else 1.25,
             "source_evidence_hold_seconds": evidence_lifetime,
-            "active_market_generation": generation.source_identity if generation is not None else None,
+            "active_market_generation": generation.source_identity
+            if generation is not None
+            else None,
             "active_depth_snapshot_count": session.active_depth_snapshot_count,
             "latest_active_depth_snapshot": session.latest_active_depth_snapshot,
             "unsupported_active_market_record": session.unsupported_active_market_record,
@@ -5446,25 +5812,34 @@ class _ExtendedTestnetObservation:
             "private_frames_processed": session.private_frames_processed,
             "quote_identity": _testnet_quote_identity(latest) if latest is not None else None,
             "quote_source": latest.stream_name if latest is not None else None,
-            "quote_received_at_utc": latest.received_time.value.isoformat() if latest is not None else None,
+            "quote_received_at_utc": latest.received_time.value.isoformat()
+            if latest is not None
+            else None,
             "current_bid": str(quote_bid) if quote_bid is not None else None,
             "current_ask": str(quote_ask) if quote_ask is not None else None,
             "working_orders": working,
             "closed_kline_identity": bar.source_event_key if bar is not None else None,
             "closed_kline_generation": bar.generation_identity if bar is not None else None,
-            "closed_kline_received_at_utc": bar.received_time.value.isoformat() if bar is not None else None,
+            "closed_kline_received_at_utc": bar.received_time.value.isoformat()
+            if bar is not None
+            else None,
             "account_evidence_identity": account.snapshot_identity,
-            "account_received_at_utc": account.observed_at.value.isoformat() if account.observed_at else None,
+            "account_received_at_utc": account.observed_at.value.isoformat()
+            if account.observed_at
+            else None,
             "account_age_seconds": account_age,
             "public_transport_gap": session.market_gap_open,
             "private_transport_gap": session.private_gap_open.is_set(),
-            "refresh_monotonic": {name: dict(timing) for name, timing in self.refresh_timing.items()},
+            "refresh_monotonic": {
+                name: dict(timing) for name, timing in self.refresh_timing.items()
+            },
             "previous_monitor_capture_ms": self.last_capture_ms,
             "runtime_processing_ms": self.processing_ms,
             "clock_refresh_ms": self.clock_refresh_ms,
             "clock_worker_last_ms": (
                 (worker_end - worker_begin) * 1000
-                if worker_begin is not None and worker_end is not None else None
+                if worker_begin is not None and worker_end is not None
+                else None
             ),
             "clock_worker_pending": self.clock_read is not None and not self.clock_read.done(),
             "account_and_kline_refresh_ms": self.account_and_kline_refresh_ms,
@@ -5478,9 +5853,15 @@ class _ExtendedTestnetObservation:
             "latest_closed_kline_age_seconds": close_age,
             "strategy_input_age_seconds": bar_age,
             "clock": clock_report,
-            "clock_residual_ms": float(clock_report["corrected_residual_ms"]) if clock_report.get("corrected_residual_ms") is not None else None,
-            "clock_validation_rtt_ms": float(clock_report["validation_round_trip_ms"]) if clock_report.get("validation_round_trip_ms") is not None else None,
-            "clock_validation_uncertainty_ms": float(clock_report["validation_uncertainty_ms"]) if clock_report.get("validation_uncertainty_ms") is not None else None,
+            "clock_residual_ms": float(clock_report["corrected_residual_ms"])
+            if clock_report.get("corrected_residual_ms") is not None
+            else None,
+            "clock_validation_rtt_ms": float(clock_report["validation_round_trip_ms"])
+            if clock_report.get("validation_round_trip_ms") is not None
+            else None,
+            "clock_validation_uncertainty_ms": float(clock_report["validation_uncertainty_ms"])
+            if clock_report.get("validation_uncertainty_ms") is not None
+            else None,
             "network": self.last_network_report,
             "background_read_failures": self.read_failures,
             "strategy": {
@@ -5501,7 +5882,9 @@ class _ExtendedTestnetObservation:
                 "available_quote": format(allocated_quote, "f"),
                 "reserved_quote": format(reserved_quote, "f"),
                 "base_holdings": format(held_base, "f"),
-                "base_inventory": format(allocation.balance(context.base_asset, Account.INVENTORY), "f"),
+                "base_inventory": format(
+                    allocation.balance(context.base_asset, Account.INVENTORY), "f"
+                ),
                 "execution_count": len(allocation.fills),
                 "completed_grid_cycles": len(allocation.completed_cycles),
                 "commissions": fees,
@@ -5522,7 +5905,8 @@ class _ExtendedTestnetObservation:
             issues.append("technical_readiness_below_99_percent")
         if failed or facts["unknown_gates"]:
             issues.append("current_safety_evidence_not_ready")
-        if not facts["allocation"]["accounting_invariants_pass"]:
+        allocation = facts["allocation"]
+        if not isinstance(allocation, Mapping) or not allocation["accounting_invariants_pass"]:
             issues.append("accounting_invariant_failed")
         if self.monitor.monitor_error:
             issues.append("monitor_error")
@@ -5535,18 +5919,25 @@ class _ExtendedTestnetObservation:
                 active_bytes += wal.stat().st_size
             # Budget the measured first-hour database footprint for each
             # remaining hour in addition to the existing disk safety margin.
-            required_free = 5 * active_bytes + testnet_ingress_capacity_policy().min_disk_headroom_bytes
+            required_free = (
+                5 * active_bytes + testnet_ingress_capacity_policy().min_disk_headroom_bytes
+            )
             free_bytes = shutil.disk_usage(database.parent).free
-            storage = {"active_bytes": active_bytes, "estimated_required_free_bytes": required_free,
-                       "actual_free_bytes": free_bytes}
+            storage = {
+                "active_bytes": active_bytes,
+                "estimated_required_free_bytes": required_free,
+                "actual_free_bytes": free_bytes,
+            }
             if free_bytes < required_free:
                 issues.append("insufficient_estimated_endurance_disk_headroom")
         except OSError:
             issues.append("resource_evidence_unavailable")
         report = {
-            "readiness": score, "current_failed_gates": list(failed),
+            "readiness": score,
+            "current_failed_gates": list(failed),
             "current_unknown_gates": facts["unknown_gates"],
-            "failed_checks": issues, "storage": storage,
+            "failed_checks": issues,
+            "storage": storage,
         }
         if not self.monitor.write_first_hour_checkpoint(report):
             issues.append("checkpoint_evidence_write_failed")
@@ -5555,7 +5946,7 @@ class _ExtendedTestnetObservation:
 
 def run_testnet_active_session(
     session: TestnetApplicationStartupSession,
-    adapter: object,
+    adapter: BinanceTestnetAdapter | None,
     *,
     action: str,
     operator_id: str,
@@ -5583,13 +5974,19 @@ def run_testnet_active_session(
         raise ValueError("Testnet active session supports start, restart, stop, or observe")
     observing = action == "observe"
     if observing != session.order_disabled or (
-        observing and (
-            adapter is not None or observe_seconds is None or not 1 <= observe_seconds <= 21600
-            or monitor_evidence_file is None or stop_command_applied
+        observing
+        and (
+            adapter is not None
+            or observe_seconds is None
+            or not 1 <= observe_seconds <= 21600
+            or monitor_evidence_file is None
+            or stop_command_applied
             or session.config.mode is not TestnetMode.STRATEGY
         )
     ):
-        raise ValueError("Testnet observation requires a guarded strategy session, no adapter and a bounded monitor window")
+        raise ValueError(
+            "Testnet observation requires a guarded strategy session, no adapter and a bounded monitor window"
+        )
     if checkpoint_after_first_reconciled_order and (
         action != "start" or session.config.mode is not TestnetMode.STRATEGY
     ):
@@ -5599,8 +5996,10 @@ def run_testnet_active_session(
         budget = session.runtime.testnet_budget_snapshot()
         if observing:
             if (
-                budget.active_since is not None or budget.placement_intents
-                or budget.open_managed_orders or session.runtime.command_states()
+                budget.active_since is not None
+                or budget.placement_intents
+                or budget.open_managed_orders
+                or session.runtime.command_states()
             ):
                 raise RuntimeError("Testnet observation requires an unarmed, empty run")
             observation_started = wall_clock()
@@ -5635,13 +6034,15 @@ def run_testnet_active_session(
             session.runtime.close_testnet_market_generation(
                 record.generation.source_identity,
                 closed_at=closed_at,
-                reason=record.generation.closure_reason or "testnet_public_market_generation_closed",
+                reason=record.generation.closure_reason
+                or "testnet_public_market_generation_closed",
             )
             session.market_gap_open = True
             return True
         if isinstance(record, BinanceGenerationStarted):
             if (
-                session.market_ingress.generation is not None
+                session.market_ingress is not None
+                and session.market_ingress.generation is not None
                 and record.generation.source_identity
                 == session.market_ingress.generation.source_identity
             ):
@@ -5659,12 +6060,14 @@ def run_testnet_active_session(
                     retain_incident("public_connector", detail)
                     return True
                 raise RuntimeError(
-                    "Testnet public market connector reported a fatal incident "
-                    f"({detail})"
+                    f"Testnet public market connector reported a fatal incident ({detail})"
                 )
             return False
         if isinstance(record, BinancePublicMarketEvent):
-            if record.symbol not in session.config.required_bbo_symbols and record.kind.value != "KLINE":
+            if (
+                record.symbol not in session.config.required_bbo_symbols
+                and record.kind.value != "KLINE"
+            ):
                 raise RuntimeError("Testnet public market stream emitted an unconfigured symbol")
             if record.kind.value == "KLINE" and record.symbol != session.config.symbol:
                 raise RuntimeError("Testnet strategy stream emitted a Kline for another symbol")
@@ -5674,16 +6077,16 @@ def run_testnet_active_session(
                 age = _testnet_quote_age(record, wall_clock())
                 if age < timedelta(0) or age > timedelta(seconds=_MAX_TESTNET_BBO_AGE_SECONDS):
                     return False
-            receipt = session.market_ingress.admit(record, committed_at=wall_clock())
+            receipt = _required(session.market_ingress, "market ingress").admit(
+                record, committed_at=wall_clock()
+            )
             if not getattr(receipt, "admitted", False) and not getattr(receipt, "duplicate", False):
                 raise RuntimeError("Testnet public market observation was rejected")
             _process_testnet_runtime_until_idle(session.runtime, clock=wall_clock)
             _retain_testnet_live_market_evidence(session, record)
             if record.kind.value == "BBO":
                 session.market_reconciled_symbols.add(record.symbol)
-                if session.config.required_bbo_symbols.issubset(
-                    session.market_reconciled_symbols
-                ):
+                if session.config.required_bbo_symbols.issubset(session.market_reconciled_symbols):
                     session.market_gap_open = False
             _resolve_testnet_session_fill_consequences(
                 session,
@@ -5696,8 +6099,7 @@ def run_testnet_active_session(
             "consumed_at": wall_clock().identity_payload(),
         }
         raise RuntimeError(
-            "Testnet public market pump emitted an unrecognized record "
-            f"({record_type})"
+            f"Testnet public market pump emitted an unrecognized record ({record_type})"
         )
 
     def apply_stop_and_drain() -> None:
@@ -5712,7 +6114,7 @@ def run_testnet_active_session(
             )
         _dispatch_testnet_outbox_until_idle(
             session,
-            adapter,
+            _required(adapter, "dispatch adapter"),
             clock=wall_clock,
             cancel_only=True,
         )
@@ -5725,14 +6127,14 @@ def run_testnet_active_session(
     try:
         if action != "stop":
             active_since = observation_started if observing else budget.active_since
-            active_seconds = observe_seconds if observing else budget.effective_limits.active_duration_seconds
+            active_seconds = (
+                observe_seconds if observing else budget.effective_limits.active_duration_seconds
+            )
             assert active_since is not None and active_seconds is not None
             require_endurance_checkpoint = not observing and active_seconds == 21600
             if require_endurance_checkpoint and monitor_evidence_file is None:
                 raise RuntimeError("six-hour Testnet strategy requires active monitor evidence")
-            active_deadline = active_since.value + timedelta(
-                seconds=active_seconds
-            )
+            active_deadline = active_since.value + timedelta(seconds=active_seconds)
             initial_remaining = max(0.0, (active_deadline - wall_clock().value).total_seconds())
             monotonic_deadline = monotonic() + initial_remaining
 
@@ -5750,13 +6152,16 @@ def run_testnet_active_session(
                 observer = _ExtendedTestnetObservation(
                     session,
                     TestnetActiveRunMonitor(
-                        monitor_evidence_file, active_seconds, monotonic,
+                        monitor_evidence_file,
+                        active_seconds,
+                        monotonic,
                         elapsed_before_monitor=(
                             0.0 if observing else max(0.0, active_seconds - initial_remaining)
                         ),
                         initial_failed_reasons=(
                             ("awaiting_initial_monitored_dispatch",)
-                            if require_endurance_checkpoint and action == "start" else ()
+                            if require_endurance_checkpoint and action == "start"
+                            else ()
                         ),
                         hourly_summaries=observing,
                         start_on_first_sample=observing,
@@ -5764,7 +6169,9 @@ def run_testnet_active_session(
                             "session_identity": getattr(session.seed, "run_id", None),
                             "active_since_utc": active_since.value.isoformat(),
                             "order_disabled": observing,
-                            "declared_source_revision": source_revision if re.fullmatch(r"[a-f0-9]{40}", source_revision) else None,
+                            "declared_source_revision": source_revision
+                            if re.fullmatch(r"[a-f0-9]{40}", source_revision)
+                            else None,
                             "application_source_sha256": _TESTNET_APPLICATION_SOURCE_SHA256,
                             "configuration": _public_configuration_report(session.config),
                             "clock_policy": TESTNET_CLOCK_POLICY.report(),
@@ -5781,7 +6188,8 @@ def run_testnet_active_session(
                 try:
                     public_record = (
                         session.market_pump.poll(timeout_seconds=0)
-                        if session.market_pump is not None and public_pump_available else None
+                        if session.market_pump is not None and public_pump_available
+                        else None
                     )
                 except TestnetMarketPumpUnavailable as failure:
                     if not observing:
@@ -5793,7 +6201,13 @@ def run_testnet_active_session(
                 if public_record is not None:
                     did_work = consume_public_record(public_record) or did_work
                 try:
-                    private_frame = session.private_frame_pump.poll(timeout_seconds=0) if private_pump_available else None
+                    private_frame = (
+                        _required(session.private_frame_pump, "private frame pump").poll(
+                            timeout_seconds=0
+                        )
+                        if private_pump_available
+                        else None
+                    )
                 except TestnetPrivatePumpUnavailable as failure:
                     if not observing:
                         raise
@@ -5803,11 +6217,14 @@ def run_testnet_active_session(
                     private_frame = None
                 if private_frame is not None:
                     session.private_frames_processed += 1
-                    did_work = _admit_testnet_private_frame(
-                        session,
-                        private_frame,
-                        clock=wall_clock,
-                    ) or did_work
+                    did_work = (
+                        _admit_testnet_private_frame(
+                            session,
+                            private_frame,
+                            clock=wall_clock,
+                        )
+                        or did_work
+                    )
                 _process_testnet_runtime_until_idle(session.runtime, clock=wall_clock)
                 clock_refresh_started = monotonic()
                 if observer is not None:
@@ -5823,7 +6240,8 @@ def run_testnet_active_session(
                     observer.advance()
                     observer.account_and_kline_refresh_ms = (monotonic() - refresh_started) * 1000
                     checkpoint_due = (
-                        (require_endurance_checkpoint or observing) and first_hour_checkpoint is None
+                        (require_endurance_checkpoint or observing)
+                        and first_hour_checkpoint is None
                         and observer.monitor.elapsed_seconds >= 3600
                     )
                     sampled = observer.capture(force=checkpoint_due)
@@ -5838,17 +6256,30 @@ def run_testnet_active_session(
                         if require_endurance_checkpoint and first_hour_checkpoint["failed_checks"]:
                             stop_reason = "first_hour_qualification_failed"
                             break
-                    if require_endurance_checkpoint and sampled and observer.critical_reason is not None:
+                    if (
+                        require_endurance_checkpoint
+                        and sampled
+                        and observer.critical_reason is not None
+                    ):
                         stop_reason = observer.critical_reason
                         break
                 if remaining_window() <= 0:
                     break
-                if not observing and (observer is None or (
-                    timedelta(0) <= wall_clock().value - session.rest_overlap_evidence.account_state.received_time.value
-                    <= timedelta(seconds=5)
-                )):
+                if not observing and (
+                    observer is None
+                    or (
+                        timedelta(0)
+                        <= wall_clock().value
+                        - _required(
+                            session.rest_overlap_evidence, "account overlap"
+                        ).account_state.received_time.value
+                        <= timedelta(seconds=5)
+                    )
+                ):
                     dispatch_started = monotonic()
-                    _dispatch_testnet_outbox_until_idle(session, adapter, clock=wall_clock)
+                    _dispatch_testnet_outbox_until_idle(
+                        session, _required(adapter, "dispatch adapter"), clock=wall_clock
+                    )
                     if observer is not None:
                         observer.previous_dispatch_ms = (monotonic() - dispatch_started) * 1000
                 if stop_requested():
@@ -5868,7 +6299,11 @@ def run_testnet_active_session(
                 stop_reason = "active_window_expired"
         if observer is not None:
             observer.capture(final=True)
-            if observing and first_hour_checkpoint is None and observer.monitor.elapsed_seconds >= 3600:
+            if (
+                observing
+                and first_hour_checkpoint is None
+                and observer.monitor.elapsed_seconds >= 3600
+            ):
                 first_hour_checkpoint = observer.first_hour_checkpoint()
         apply_stop_and_drain()
     except KeyboardInterrupt:
@@ -5889,6 +6324,8 @@ def run_testnet_active_session(
 
     if observing:
         assert observer is not None
+        assert observe_seconds is not None
+        assert session.seed is not None and session.seed.active_epoch is not None
         budget = session.runtime.testnet_budget_snapshot()
         return {
             "schema_version": "testnet-order-disabled-endurance/v1",
@@ -5907,7 +6344,9 @@ def run_testnet_active_session(
             "durable_command_count": len(session.runtime.command_states()),
             "run_id": session.seed.run_id,
             "configuration_id": session.seed.active_epoch.configuration.configuration_id,
-            "clock": session.clock_discipline.report() if session.clock_discipline is not None else None,
+            "clock": session.clock_discipline.report()
+            if session.clock_discipline is not None
+            else None,
             "first_hour_checkpoint": first_hour_checkpoint,
         }
 
@@ -5924,7 +6363,7 @@ def run_testnet_active_session(
     if first_overlap_complete:
         _dispatch_testnet_outbox_until_idle(
             session,
-            adapter,
+            _required(adapter, "dispatch adapter"),
             clock=wall_clock,
             cancel_only=True,
         )
@@ -5996,9 +6435,7 @@ def run_testnet_active_session(
                 "rest_overlap_complete": True,
                 "open_managed_orders": budget.open_managed_orders,
                 "unresolved_order_bindings": len(unresolved),
-                "unresolved_commands": len(
-                    getattr(recovery_status, "unresolved_command_ids", ())
-                ),
+                "unresolved_commands": len(getattr(recovery_status, "unresolved_command_ids", ())),
                 "unmanaged_balance_assets_examined": len(unmanaged),
                 "unmanaged_balance_deltas": len(unmanaged_changes),
                 "account_reconciliation": {
@@ -6072,12 +6509,16 @@ def _testnet_restart_checkpoint(
     if (
         not status.account_reconciliation.ready
         or status.unresolved_command_ids
-        or any(state.lifecycle.value in {"DISPATCH_READY", "DISPATCHING"}
-               for state in runtime.command_states())
+        or any(
+            state.lifecycle.value in {"DISPATCH_READY", "DISPATCHING"}
+            for state in runtime.command_states()
+        )
     ):
         return None
     report = testnet_application_evidence_report(
-        session.config, runtime, lifecycle_action="controlled-restart-checkpoint",
+        session.config,
+        runtime,
+        lifecycle_action="controlled-restart-checkpoint",
     )
     report["checkpoint"] = {
         "venue_order_ids": sorted(order_ids),
@@ -6105,7 +6546,9 @@ def _testnet_unadmitted_stop_report(
         or not runtime.projection().dispatch_interlock_active
         or budget.stop_reason is None
     ):
-        raise RuntimeError("Testnet run lacks plan authorization and has unresolved execution state")
+        raise RuntimeError(
+            "Testnet run lacks plan authorization and has unresolved execution state"
+        )
     status = runtime.testnet_recovery_status(at=clock())
     account = status.account_reconciliation
     return {
@@ -6131,10 +6574,10 @@ def _testnet_unadmitted_stop_report(
 
 def _observed_testnet_clock_evidence(
     *,
-    discovery: object,
+    discovery: TestnetVenueDiscoveryEvidence | _ClockObservation,
     request_started_at: DomainTime,
     clock_discipline: ClockCalibration | None = None,
-    validated_check: object | None = None,
+    validated_check: TestnetClockCheck | None = None,
 ):
     from gridlab.canonical._identity import content_identity
     from gridlab.canonical.safety import ClockEvidence, EvidenceCondition
@@ -6150,7 +6593,8 @@ def _observed_testnet_clock_evidence(
     ):
         raise ValueError("Testnet startup requires a successful observed server-time response")
     venue_time = DomainTime(
-        datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=server_time_ms(response.body))
+        datetime(1970, 1, 1, tzinfo=timezone.utc)
+        + timedelta(milliseconds=server_time_ms(response.body))
     )
     round_trip = response.received_at.value - request_started_at.value
     if round_trip < timedelta(0):
@@ -6195,26 +6639,34 @@ def _observed_testnet_clock_evidence(
 
 
 def _read_testnet_clock_evidence(
-    discipline: ClockCalibration, rest_api: object, clock: Callable[[], DomainTime],
+    discipline: ClockCalibration,
+    rest_api: BinanceSpotTestnetRestApi,
+    clock: Callable[[], DomainTime],
 ):
     if discipline.refresh_due:
+        from gridlab.runtime.testnet_private_api import TestnetRestEvidence
+
         sent, response, check = discipline.renew()
+        if not isinstance(response, TestnetRestEvidence):
+            raise TypeError("Testnet clock renewal requires REST evidence")
         return _observed_testnet_clock_evidence(
-            discovery=SimpleNamespace(server_time_response=response),
-            request_started_at=sent, validated_check=check,
+            discovery=_ClockObservation(server_time_response=response),
+            request_started_at=sent,
+            validated_check=check,
         )
     sent = clock()
     return _observed_testnet_clock_evidence(
-        discovery=SimpleNamespace(server_time_response=rest_api.server_time()),
-        request_started_at=sent, clock_discipline=discipline,
+        discovery=_ClockObservation(server_time_response=rest_api.server_time()),
+        request_started_at=sent,
+        clock_discipline=discipline,
     )
 
 
 def build_confirmed_testnet_adapter(
     config: TestnetApplicationConfig,
-    runtime: object,
-    credential: object,
-    plan_preview: object,
+    runtime: SQLiteModeIsolatedRuntime,
+    credential: BinanceTestnetCredential,
+    plan_preview: TestnetPlanPreview,
     *,
     confirmed_preview_digest: str,
     operator_id: str,
@@ -6223,7 +6675,7 @@ def build_confirmed_testnet_adapter(
     cancel_only: bool = False,
     continued_plan: bool = False,
     clock: PlacementClock | None = None,
-) -> object:
+) -> BinanceTestnetAdapter:
     """Build the fixed-endpoint adapter after start or same-plan continuation."""
     from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
     from gridlab.runtime.testnet import (
@@ -6244,10 +6696,7 @@ def build_confirmed_testnet_adapter(
         raise ValueError("explicit plan digest does not match the current Testnet preview")
     if not cancel_only and (
         plan_preview.previewed_at.value > confirmed_at.value
-        or (
-            not continued_plan
-            and confirmed_at.value >= plan_preview.expires_at.value
-        )
+        or (not continued_plan and confirmed_at.value >= plan_preview.expires_at.value)
     ):
         raise ValueError("Testnet plan preview is stale or not yet available for confirmation")
     snapshot = SQLiteModeIsolatedRuntime.load_testnet_seed_snapshot(
@@ -6261,10 +6710,13 @@ def build_confirmed_testnet_adapter(
         or plan_preview.generation_id != generation.generation_id
         or plan_preview.venue_rules_id != snapshot.seed.venue_rules.evidence_id
     ):
-        raise ValueError("Testnet plan preview differs from the persisted run, venue, or account generation")
+        raise ValueError(
+            "Testnet plan preview differs from the persisted run, venue, or account generation"
+        )
     authorization = getattr(runtime, "testnet_plan_authorization", None)
     if (
-        type(authorization) is not TestnetPlanAuthorization
+        authorization is None
+        or type(authorization) is not TestnetPlanAuthorization
         or authorization.preview_digest != confirmed_preview_digest
         or (not cancel_only and authorization.operator_id != operator_id)
         or authorization.epoch_id != plan_preview.epoch_id
@@ -6278,7 +6730,9 @@ def build_confirmed_testnet_adapter(
             )
         )
     ):
-        raise ValueError("runtime has no fresh persisted authorization for the confirmed Testnet plan")
+        raise ValueError(
+            "runtime has no fresh persisted authorization for the confirmed Testnet plan"
+        )
     return BinanceTestnetAdapter(
         transport=UrllibTestnetRestTransport(base_url="https://testnet.binance.vision"),
         credential=credential,
@@ -6289,6 +6743,8 @@ def build_confirmed_testnet_adapter(
         aggressive_allowed=aggressive_allowed,
         clock=clock,
     )
+
+
 def _testnet_startup_market_events(
     *,
     closed_kline_events: Sequence[BinancePublicMarketEvent],
@@ -6309,19 +6765,22 @@ def start_new_testnet_application(
     *,
     clock: Callable[[], DomainTime] | None = None,
     monotonic: Callable[[], float] | None = None,
-    rest_api_factory: Callable[[object], object] | None = None,
-    public_record_pump_factory: Callable[[TestnetApplicationConfig], object] | None = None,
-    private_stream_client_factory: Callable[[object], object] | None = None,
-    runtime_factory: Callable[..., object] | None = None,
+    rest_api_factory: Callable[[BinanceTestnetCredential], BinanceSpotTestnetRestApi] | None = None,
+    public_record_pump_factory: Callable[[TestnetApplicationConfig], _TestnetMarketRecordPump]
+    | None = None,
+    private_stream_client_factory: Callable[
+        [BinanceTestnetCredential], BinanceSpotTestnetUserDataStreamClient
+    ]
+    | None = None,
+    runtime_factory: Callable[..., SQLiteModeIsolatedRuntime] | None = None,
     readiness_trace: TestnetReadinessTrace | None = None,
     order_disabled: bool = False,
-) -> object:
+) -> TestnetApplicationStartupSession:
     """Collect read-only readiness evidence and initialize a new isolated run.
 
     The first-run caller is `plan-preview`; this path does not confirm START or
     submit orders. It refuses to derive a new seed on an existing database.
     """
-    from gridlab.canonical._identity import content_identity
     from gridlab.canonical.events import EventSource
     from gridlab.runtime.binance_public import (
         BinanceGenerationClosed,
@@ -6341,28 +6800,38 @@ def start_new_testnet_application(
         raise TypeError("new Testnet startup requires application config")
     database_path = config.database_path.expanduser()
     if database_path.exists():
-        raise FileExistsError("Testnet runtime database already exists; new-run startup will not overwrite it")
+        raise FileExistsError(
+            "Testnet runtime database already exists; new-run startup will not overwrite it"
+        )
     if config.initial_quote_allocation_usdt is None:
         raise ValueError(
             "set GRIDLAB_TESTNET_INITIAL_QUOTE_ALLOCATION_USDT explicitly before first Testnet start"
         )
     local_clock = clock or _utc_now
-    monotonic_clock = readiness_trace.monotonic if readiness_trace is not None else (monotonic or time.monotonic)
-    deadline = readiness_trace.startup_deadline if readiness_trace is not None else (
-        monotonic_clock() + config.readiness_deadline_seconds
+    monotonic_clock = (
+        readiness_trace.monotonic if readiness_trace is not None else (monotonic or time.monotonic)
+    )
+    deadline = (
+        readiness_trace.startup_deadline
+        if readiness_trace is not None
+        else (monotonic_clock() + config.readiness_deadline_seconds)
     )
     with _testnet_stage(readiness_trace, "credential_provider", "local"):
         credential = config.credential_provider.load().for_adapter()
     if getattr(credential, "environment", None) != "testnet":
         raise RuntimeError("credential provider did not return Binance Spot Testnet credentials")
     with _testnet_stage(readiness_trace, "clock_calibration", "rest"):
+        rest_options: _RestOptions = {}
+        if order_disabled:
+            rest_options["transport_factory"] = OrderDisabledTestnetRestTransport
+        if readiness_trace is not None:
+            rest_options["readiness_trace"] = readiness_trace
         rest_api, clock_discipline, wall_clock = _create_testnet_rest_api(
             credential,
             local_clock=local_clock,
             monotonic=monotonic_clock,
             rest_api_factory=rest_api_factory,
-            **({"transport_factory": OrderDisabledTestnetRestTransport} if order_disabled else {}),
-            **({"readiness_trace": readiness_trace} if readiness_trace is not None else {}),
+            **rest_options,
         )
 
     with _testnet_stage(readiness_trace, "venue_discovery", "rest"):
@@ -6393,7 +6862,9 @@ def start_new_testnet_application(
         private_stream_client_factory(credential)
         if private_stream_client_factory is not None
         else BinanceSpotTestnetUserDataStreamClient(
-            OrderDisabledTestnetUserStreamTransport() if order_disabled else WebsocketsTestnetUserStreamTransport(),
+            OrderDisabledTestnetUserStreamTransport()
+            if order_disabled
+            else WebsocketsTestnetUserStreamTransport(),
             credential,
             clock=wall_clock,
             timestamp_clock=wall_clock,
@@ -6414,7 +6885,7 @@ def start_new_testnet_application(
             clock_request_started_at = wall_clock()
             clock_response = rest_api.server_time()
             clock_evidence = _observed_testnet_clock_evidence(
-                discovery=SimpleNamespace(server_time_response=clock_response),
+                discovery=_ClockObservation(server_time_response=clock_response),
                 request_started_at=clock_request_started_at,
                 clock_discipline=clock_discipline,
             )
@@ -6441,7 +6912,9 @@ def start_new_testnet_application(
                 public_record_pump_factory(config)
                 if public_record_pump_factory is not None
                 else _TestnetMarketRecordPump(
-                    config, wall_clock=wall_clock, readiness_trace=readiness_trace,
+                    config,
+                    wall_clock=wall_clock,
+                    readiness_trace=readiness_trace,
                     rest_api=rest_api,
                 )
             )
@@ -6450,28 +6923,27 @@ def start_new_testnet_application(
                     timeout_seconds=max(0.0, deadline - monotonic_clock())
                 )
             if not isinstance(first_record, BinanceGenerationStarted):
-                raise RuntimeError("Testnet market connector did not begin with a generation record")
+                raise RuntimeError(
+                    "Testnet market connector did not begin with a generation record"
+                )
             generation = first_record.generation
             if generation.source_name != _TESTNET_MARKET_SOURCE:
                 raise RuntimeError("Testnet startup rejected a non-Testnet market generation")
             with _testnet_stage(readiness_trace, "initial_kline_window", "rest"):
-                bootstrap = TestnetKlineBootstrap(
-                    config=config,
-                    **(
-                        {"readiness_trace": readiness_trace, "receipt_clock": wall_clock}
-                        if readiness_trace is not None else {}
-                    ),
-                )
+                bootstrap_options: _BootstrapOptions = {}
+                if readiness_trace is not None:
+                    bootstrap_options = {
+                        "readiness_trace": readiness_trace,
+                        "receipt_clock": wall_clock,
+                    }
+                bootstrap = TestnetKlineBootstrap(config=config, **bootstrap_options)
                 kline_server_time_ms = server_time_ms(rest_api.server_time().body)
                 klines = bootstrap.fetch_initial_window(
                     generation_identity=generation.source_identity,
                     received_at=wall_clock(),
                     venue_server_time_ms=kline_server_time_ms,
                 )
-            while (
-                best_bid_event is None
-                or len(fee_reserve_events) != len(config.fee_reserves)
-            ):
+            while best_bid_event is None or len(fee_reserve_events) != len(config.fee_reserves):
                 with _testnet_stage(readiness_trace, "initial_market_marks", "market_wait"):
                     record = market_pump.next(
                         timeout_seconds=max(0.0, deadline - monotonic_clock())
@@ -6556,8 +7028,7 @@ def start_new_testnet_application(
                     closed_kline_events=klines,
                     current_best_bid_event=best_bid_event,
                     fee_reserve_best_bid_events=tuple(
-                        fee_reserve_events[symbol]
-                        for symbol in sorted(fee_reserve_events)
+                        fee_reserve_events[symbol] for symbol in sorted(fee_reserve_events)
                     ),
                     fee_reserve_venue_rules=fee_reserve_rules,
                     venue_rules=discovery.venue_rules,
@@ -6573,6 +7044,7 @@ def start_new_testnet_application(
             ingress.adopt_initial_generation(generation)
             # Retain the strategy's bounded Kline history for immediate fills,
             # whose decisions use closed bars in the durable active generation.
+            assert built.seed.active_epoch is not None and best_bid_event is not None
             startup_market_events = _testnet_startup_market_events(
                 closed_kline_events=_testnet_warmup_for_runtime_ingress(
                     klines,
@@ -6610,8 +7082,7 @@ def start_new_testnet_application(
             private_stream_last_received_at=private_subscribed_at,
             current_best_bid_event=best_bid_event,
             fee_reserve_best_bid_events=tuple(
-                fee_reserve_events[symbol]
-                for symbol in sorted(fee_reserve_events)
+                fee_reserve_events[symbol] for symbol in sorted(fee_reserve_events)
             ),
             clock_discipline=clock_discipline,
             diagnostic_quote_evidence=built.seed.diagnostic_quote_evidence,
@@ -6624,7 +7095,10 @@ def start_new_testnet_application(
         # state at the decision boundary (no policy is relaxed).
         with _testnet_stage(readiness_trace, "final_readiness", "reconciliation"):
             _establish_testnet_final_readiness(
-                session, clock=wall_clock, monotonic=monotonic_clock, deadline=deadline,
+                session,
+                clock=wall_clock,
+                monotonic=monotonic_clock,
+                deadline=deadline,
             )
         return session
     except Exception as startup_error:
@@ -6640,8 +7114,8 @@ def start_new_testnet_application(
 def _refresh_testnet_startup_bbo_before_decision(
     *,
     config: TestnetApplicationConfig,
-    market_pump: object,
-    generation: object,
+    market_pump: _TestnetMarketRecordPump,
+    generation: MarketDataGeneration,
     best_bid_event: BinancePublicMarketEvent,
     fee_reserve_events: dict[str, BinancePublicMarketEvent],
     wall_clock: Callable[[], DomainTime],
@@ -6705,12 +7179,12 @@ def _refresh_testnet_startup_bbo_before_decision(
 def reopen_testnet_application(
     config: TestnetApplicationConfig,
     *,
-    credential: object,
-    rest_api: object,
-    runtime_api: object | None = None,
+    credential: BinanceTestnetCredential,
+    rest_api: BinanceSpotTestnetRestApi,
+    runtime_api: type[SQLiteModeIsolatedRuntime] | None = None,
     clock: Callable[[], DomainTime] | None = None,
-    evidence_sink: Callable[[object], None] | None = None,
-) -> object:
+    evidence_sink: Callable[[TestnetRestOverlapEvidence], None] | None = None,
+) -> SQLiteModeIsolatedRuntime:
     """Read fresh authenticated overlap before reopening the persisted Testnet DB."""
     from collections.abc import Mapping as MappingType
     import hashlib
@@ -6746,8 +7220,8 @@ def reopen_testnet_application(
     )
     latest_marker = runtime_class.load_latest_testnet_account_marker(path)
     targets = runtime_class.load_testnet_recovery_targets(path)
-    recovery_observations: list[object] = []
-    queried_order_updates: dict[str, object] = {}
+    recovery_observations: list[TestnetOrderUpdate | TestnetExecution | TestnetAccountState] = []
+    queried_order_updates: dict[str, TestnetOrderUpdate] = {}
     for target in targets:
         order_evidence = api.query_order(
             symbol=symbol,
@@ -6770,7 +7244,9 @@ def reopen_testnet_application(
                 and order_update.venue_order_id != target.venue_order_id
             )
         ):
-            raise RuntimeError("authenticated Testnet order query does not match its durable binding")
+            raise RuntimeError(
+                "authenticated Testnet order query does not match its durable binding"
+            )
         queried_order_updates[order_update.venue_order_id] = order_update
         recovery_observations.append(order_update)
         try:
@@ -6822,7 +7298,9 @@ def reopen_testnet_application(
         try:
             venue_order_id = int(missing_order_id)
         except ValueError as exc:
-            raise RuntimeError("prior Testnet open-order marker cannot be reconciled by native ID") from exc
+            raise RuntimeError(
+                "prior Testnet open-order marker cannot be reconciled by native ID"
+            ) from exc
         order_evidence = api.query_order(symbol=symbol, order_id=venue_order_id)
         if not isinstance(order_evidence.body, MappingType):
             raise RuntimeError("Testnet terminal-order query returned no typed order object")
@@ -6838,7 +7316,9 @@ def reopen_testnet_application(
             or update.symbol != symbol
             or update.order_status not in {"FILLED", "CANCELED", "EXPIRED"}
         ):
-            raise RuntimeError("a disappeared Testnet open order lacks authenticated terminal status")
+            raise RuntimeError(
+                "a disappeared Testnet open order lacks authenticated terminal status"
+            )
         recovery_observations.append(update)
 
     account_evidence = rest_overlap.account_evidence
@@ -6853,17 +7333,19 @@ def reopen_testnet_application(
         rest_overlap.executions,
         origin_update_time_ms=context.origin_account_marker.update_time_ms,
         bound_venue_order_ids={
-            str(target.venue_order_id)
-            for target in targets
-            if target.venue_order_id is not None
+            str(target.venue_order_id) for target in targets if target.venue_order_id is not None
         },
     )
     recovery_observations.extend(managed_trade_executions)
     recovery_observations.append(rest_overlap.account_state)
     recovery_observations.sort(
         key=lambda item: (
-            getattr(item, "exchange_update_time", getattr(item, "exchange_transaction_time", None)).value
-            if getattr(item, "exchange_update_time", getattr(item, "exchange_transaction_time", None))
+            observed.value
+            if (
+                observed := getattr(
+                    item, "exchange_update_time", getattr(item, "exchange_transaction_time", None)
+                )
+            )
             is not None
             else account_evidence.received_at.value,
             type(item).__name__,
@@ -6899,7 +7381,7 @@ def recover_testnet_terminal_identity(
     native_order_id: int,
     operator_id: str,
     clock: Callable[[], DomainTime] | None = None,
-    rest_api_factory: Callable[[object], object] | None = None,
+    rest_api_factory: Callable[[BinanceTestnetCredential], BinanceSpotTestnetRestApi] | None = None,
 ) -> dict[str, object]:
     """Run the narrowly scoped, read-only exchange repair for an older journal."""
     from hashlib import sha256
@@ -6932,7 +7414,9 @@ def recover_testnet_terminal_identity(
     ):
         raise ValueError("terminal Testnet recovery requires the persisted credential generation")
     api, _, _ = _create_testnet_rest_api(
-        credential, local_clock=clock or _utc_now, monotonic=time.monotonic,
+        credential,
+        local_clock=clock or _utc_now,
+        monotonic=time.monotonic,
         rest_api_factory=rest_api_factory,
     )
     client_evidence = api.query_order(symbol=symbol, orig_client_order_id=client_order_id)
@@ -6943,8 +7427,11 @@ def recover_testnet_terminal_identity(
         if not isinstance(body, Mapping):
             raise ValueError("terminal Testnet order query returned no order object")
         update = decode_testnet_order_response(
-            body, account_scope_id=scope.account_scope_id, generation_id=scope.generation_id,
-            received_at=evidence.received_at, source_payload=evidence.raw_payload,
+            body,
+            account_scope_id=scope.account_scope_id,
+            generation_id=scope.generation_id,
+            received_at=evidence.received_at,
+            source_payload=evidence.raw_payload,
         )
         if (
             update.client_order_id != client_order_id
@@ -6954,7 +7441,9 @@ def recover_testnet_terminal_identity(
             or update.cumulative_base_quantity.decimal != 0
             or update.cumulative_quote_quantity.decimal != 0
         ):
-            raise ValueError("terminal Testnet order query did not verify both identities and zero-fill cancellation")
+            raise ValueError(
+                "terminal Testnet order query did not verify both identities and zero-fill cancellation"
+            )
         order_updates.append(update)
     first, second = client_evidence.body, native_evidence.body
     side, price = first.get("side"), first.get("price")
@@ -6968,33 +7457,53 @@ def recover_testnet_terminal_identity(
         raise ValueError("terminal Testnet order queries disagree on order terms")
     trades = api.my_trades(symbol=symbol, order_id=native_order_id, limit=1000)
     if trades.body != []:
-        raise ValueError("terminal Testnet identity recovery requires an empty order-scoped trade history")
+        raise ValueError(
+            "terminal Testnet identity recovery requires an empty order-scoped trade history"
+        )
     open_orders = api.open_orders(symbol=symbol)
     if not isinstance(open_orders.body, list):
-        raise ValueError("terminal Testnet identity recovery requires a complete open order observation")
+        raise ValueError(
+            "terminal Testnet identity recovery requires a complete open order observation"
+        )
     open_updates = tuple(
         decode_testnet_order_response(
-            row, account_scope_id=scope.account_scope_id, generation_id=scope.generation_id,
-            received_at=open_orders.received_at, source_payload=open_orders.raw_payload,
+            row,
+            account_scope_id=scope.account_scope_id,
+            generation_id=scope.generation_id,
+            received_at=open_orders.received_at,
+            source_payload=open_orders.raw_payload,
         )
         for row in open_orders.body
     )
-    if any(item.client_order_id == client_order_id or item.venue_order_id == str(native_order_id)
-           for item in open_updates):
-        raise ValueError("terminal Testnet identity recovery target is still present in open orders")
+    if any(
+        item.client_order_id == client_order_id or item.venue_order_id == str(native_order_id)
+        for item in open_updates
+    ):
+        raise ValueError(
+            "terminal Testnet identity recovery target is still present in open orders"
+        )
     account = api.account()
     if not isinstance(account.body, Mapping):
         raise ValueError("terminal Testnet identity recovery requires a complete account snapshot")
     account_state = decode_testnet_account_state(
-        account.body, account_scope_id=scope.account_scope_id, generation_id=scope.generation_id,
-        received_at=account.received_at, source_channel="binance-testnet-rest-account",
+        account.body,
+        account_scope_id=scope.account_scope_id,
+        generation_id=scope.generation_id,
+        received_at=account.received_at,
+        source_channel="binance-testnet-rest-account",
         source_payload=account.raw_payload,
     )
     marker = testnet_account_marker_from_rest_snapshot(account.body, open_updates)
     recovery = runtime.recover_testnet_terminal_identity(
-        credential=credential, order_by_client=order_updates[0], order_by_native=order_updates[1],
-        side=side, price=Decimal(price), empty_trades_sha256=sha256(trades.raw_payload.encode()).hexdigest(),
-        account_state=account_state, account_marker=marker, operator_id=operator_id,
+        credential=credential,
+        order_by_client=order_updates[0],
+        order_by_native=order_updates[1],
+        side=side,
+        price=Decimal(price),
+        empty_trades_sha256=sha256(trades.raw_payload.encode()).hexdigest(),
+        account_state=account_state,
+        account_marker=marker,
+        operator_id=operator_id,
     )
     return {
         "status": "RECONCILED",
@@ -7007,7 +7516,7 @@ def recover_testnet_terminal_identity(
     }
 
 
-def _open_existing_testnet_runtime(config: TestnetApplicationConfig) -> object:
+def _open_existing_testnet_runtime(config: TestnetApplicationConfig) -> SQLiteModeIsolatedRuntime:
     """Resolve local credentials and fixed Testnet REST endpoints on request."""
     from gridlab.runtime.testnet_private_api import BinanceSpotTestnetRestApi
     from gridlab.runtime.testnet_transport import UrllibTestnetRestTransport
@@ -7024,7 +7533,7 @@ def _open_existing_testnet_runtime(config: TestnetApplicationConfig) -> object:
     )
 
 
-def _venue_rules_materially_match(left: object, right: object) -> bool:
+def _venue_rules_materially_match(left: VenueRuleEvidence, right: VenueRuleEvidence) -> bool:
     fields = (
         "environment",
         "foreign_open_orders",
@@ -7047,15 +7556,15 @@ def _venue_rules_materially_match(left: object, right: object) -> bool:
 
 def _discover_testnet_fee_reserve_rules(
     config: TestnetApplicationConfig,
-    rest_api: object,
-) -> dict[str, object]:
+    rest_api: BinanceSpotTestnetRestApi,
+) -> dict[str, VenueRuleEvidence]:
     """Require each explicitly configured ASSETUSDT valuation market to be tradable."""
     if not config.fee_reserves:
         return {}
     from gridlab.canonical.events import EventSource
     from gridlab.runtime.testnet_rules import discover_testnet_venue_rules
 
-    rules_by_symbol: dict[str, object] = {}
+    rules_by_symbol: dict[str, VenueRuleEvidence] = {}
     for symbol in sorted(config.required_bbo_symbols - {config.symbol}):
         discovery = discover_testnet_venue_rules(
             rest_api,
@@ -7068,7 +7577,9 @@ def _discover_testnet_fee_reserve_rules(
             or rules.symbol_status != "TRADING"
             or not rules.spot_trading_allowed
         ):
-            raise RuntimeError("configured fee-reserve valuation symbol is not tradable on Spot Testnet")
+            raise RuntimeError(
+                "configured fee-reserve valuation symbol is not tradable on Spot Testnet"
+            )
         rules_by_symbol[symbol] = rules
     return rules_by_symbol
 
@@ -7078,9 +7589,13 @@ def _open_existing_testnet_application_session(
     *,
     clock: Callable[[], DomainTime] | None = None,
     monotonic: Callable[[], float] | None = None,
-    rest_api_factory: Callable[[object], object] | None = None,
-    public_record_pump_factory: Callable[[TestnetApplicationConfig], object] | None = None,
-    private_stream_client_factory: Callable[[object], object] | None = None,
+    rest_api_factory: Callable[[BinanceTestnetCredential], BinanceSpotTestnetRestApi] | None = None,
+    public_record_pump_factory: Callable[[TestnetApplicationConfig], _TestnetMarketRecordPump]
+    | None = None,
+    private_stream_client_factory: Callable[
+        [BinanceTestnetCredential], BinanceSpotTestnetUserDataStreamClient
+    ]
+    | None = None,
     cancel_only: bool = False,
     monitor_trace: TestnetReadinessTrace | None = None,
 ) -> TestnetApplicationStartupSession:
@@ -7112,7 +7627,7 @@ def _open_existing_testnet_application_session(
         rest_api_factory=rest_api_factory,
         readiness_trace=monitor_trace,
     )
-    reopen_evidence: list[object] = []
+    reopen_evidence: list[TestnetRestOverlapEvidence] = []
     runtime = reopen_testnet_application(
         config,
         credential=credential,
@@ -7123,7 +7638,9 @@ def _open_existing_testnet_application_session(
     if len(reopen_evidence) != 1:
         raise RuntimeError("Testnet restart did not retain its authenticated REST overlap evidence")
     rest_overlap_evidence = reopen_evidence[0]
-    snapshot = SQLiteModeIsolatedRuntime.load_testnet_seed_snapshot(config.database_path.expanduser())
+    snapshot = SQLiteModeIsolatedRuntime.load_testnet_seed_snapshot(
+        config.database_path.expanduser()
+    )
     saved_rules = snapshot.seed.venue_rules
     if cancel_only:
         saved_mode = (
@@ -7230,16 +7747,21 @@ def _open_existing_testnet_application_session(
 
     previous_generation = runtime.active_testnet_market_generation
     if previous_generation is None:
-        raise RuntimeError("Testnet strategy restart has no active persisted market generation to reconcile")
+        raise RuntimeError(
+            "Testnet strategy restart has no active persisted market generation to reconcile"
+        )
     market_pump = (
         public_record_pump_factory(config)
         if public_record_pump_factory is not None
         else _TestnetMarketRecordPump(
-            config, wall_clock=wall_clock, rest_api=rest_api, readiness_trace=monitor_trace,
+            config,
+            wall_clock=wall_clock,
+            rest_api=rest_api,
+            readiness_trace=monitor_trace,
         )
     )
     private_connection = None
-    session: TestnetApplicationStartupSession | None = None
+    session = None
     try:
         started = market_pump.next(timeout_seconds=max(0.0, deadline - monotonic_clock()))
         if not isinstance(started, BinanceGenerationStarted):
@@ -7289,10 +7811,7 @@ def _open_existing_testnet_application_session(
                 raise RuntimeError("Testnet restart Kline was not durably processed")
         best_bid_event = None
         fee_reserve_events: dict[str, BinancePublicMarketEvent] = {}
-        while (
-            best_bid_event is None
-            or len(fee_reserve_events) != len(config.fee_reserves)
-        ):
+        while best_bid_event is None or len(fee_reserve_events) != len(config.fee_reserves):
             record = market_pump.next(timeout_seconds=max(0.0, deadline - monotonic_clock()))
             if isinstance(record, BinanceGenerationStarted):
                 raise RuntimeError("Testnet market generation changed before restart readiness")
@@ -7303,7 +7822,9 @@ def _open_existing_testnet_application_session(
                     record.incident,
                     application_phase="restart_market_readiness",
                 )
-                raise RuntimeError("Testnet market connector reported a fatal restart incident " + detail)
+                raise RuntimeError(
+                    "Testnet market connector reported a fatal restart incident " + detail
+                )
             if (
                 isinstance(record, BinancePublicMarketEvent)
                 and record.kind.value == "BBO"
@@ -7355,8 +7876,7 @@ def _open_existing_testnet_application_session(
             private_stream_last_received_at=private_subscribed_at,
             current_best_bid_event=best_bid_event,
             fee_reserve_best_bid_events=tuple(
-                fee_reserve_events[symbol]
-                for symbol in sorted(fee_reserve_events)
+                fee_reserve_events[symbol] for symbol in sorted(fee_reserve_events)
             ),
             clock_discipline=clock_discipline,
         )
@@ -7370,9 +7890,13 @@ def _open_existing_testnet_application_session(
             monotonic=monotonic_clock,
             deadline=deadline,
         )
+
         def refresh_at_admission() -> None:
             _refresh_testnet_admission_readiness(
-                session, clock=wall_clock, monotonic=monotonic_clock, deadline=deadline,
+                session,
+                clock=wall_clock,
+                monotonic=monotonic_clock,
+                deadline=deadline,
             )
 
         session.refresh_strategy_readiness = refresh_at_admission
@@ -7393,7 +7917,7 @@ def _open_existing_testnet_application_session(
         raise
 
 
-def _open_local_testnet_runtime(config: TestnetApplicationConfig) -> object:
+def _open_local_testnet_runtime(config: TestnetApplicationConfig) -> SQLiteModeIsolatedRuntime:
     """Open the persisted local journal for status without credential or network access."""
     from gridlab.runtime.isolated import SQLiteModeIsolatedRuntime
 
@@ -7407,9 +7931,9 @@ def _open_local_testnet_runtime(config: TestnetApplicationConfig) -> object:
     )
 
 
-def _start_testnet_read_task(work: Callable[[], object]) -> Future:
+def _start_testnet_read_task(work: Callable[[], _T]) -> Future[_T]:
     """Keep synchronous reads off the market consumer and avoid unbounded joins."""
-    future = Future()
+    future: Future[_T] = Future()
 
     def run() -> None:
         try:
@@ -7450,19 +7974,27 @@ def _run_testnet_readiness_diagnostic(
         TestnetUserDataStreamConfig,
     )
 
+    strategy_observations: list[dict[str, object]] = []
+    cleanup_failures: dict[str, str] = {}
     report: dict[str, object] = {
         "schema_version": "testnet-runtime-readiness-diagnostic/v1",
-        "action": "readiness-diagnostic", "environment": "testnet",
-        "symbol": config.symbol, "mode": config.mode.value,
-        "order_actions": "none", "credentials_included": False,
+        "action": "readiness-diagnostic",
+        "environment": "testnet",
+        "symbol": config.symbol,
+        "mode": config.mode.value,
+        "order_actions": "none",
+        "credentials_included": False,
         "clock_policy": TESTNET_CLOCK_POLICY.report(),
         "execution_boundary": {
-            "orders_submitted": 0, "orders_cancelled": 0, "orders_amended": 0,
-            "trading_commands": 0, "trading_journal_created": False,
+            "orders_submitted": 0,
+            "orders_cancelled": 0,
+            "orders_amended": 0,
+            "trading_commands": 0,
+            "trading_journal_created": False,
             "production_endpoint_accessed": False,
         },
         "strategy_eligibility": {"status": "NOT_EVALUATED"},
-        "strategy_observations": [],
+        "strategy_observations": strategy_observations,
     }
     pump = private = None
     closed = threading.Event()
@@ -7472,34 +8004,48 @@ def _run_testnet_readiness_diagnostic(
     pending_clock: Future | None = None
     try:
         if config.mode is not TestnetMode.STRATEGY or config.initial_quote_allocation_usdt is None:
-            raise ValueError("readiness diagnostic requires strategy mode and explicit quote allocation")
+            raise ValueError(
+                "readiness diagnostic requires strategy mode and explicit quote allocation"
+            )
         with trace.stage("credential_provider", kind="local"):
             credential = config.credential_provider.load().for_adapter()
             if credential.environment != "testnet":
                 raise ValueError("readiness diagnostic requires a Testnet credential")
         with trace.stage("clock_calibration", kind="rest"):
             rest, discipline, wall = _create_testnet_rest_api(
-                credential, local_clock=clock or _utc_now, monotonic=trace.monotonic,
-                rest_api_factory=None, readiness_trace=trace,
+                credential,
+                local_clock=clock or _utc_now,
+                monotonic=trace.monotonic,
+                rest_api_factory=None,
+                readiness_trace=trace,
             )
+        assert discipline is not None
         with trace.stage("venue_discovery", kind="rest"):
             sent_at = wall()
             discovery = discover_testnet_venue_rules(
-                rest, symbol=config.symbol,
+                rest,
+                symbol=config.symbol,
                 source=EventSource("binance-testnet", "rest-exchangeInfo"),
             )
             fee_rules = _discover_testnet_fee_reserve_rules(config, rest)
             clock_evidence = _observed_testnet_clock_evidence(
-                discovery=discovery, request_started_at=sent_at, clock_discipline=discipline,
+                discovery=discovery,
+                request_started_at=sent_at,
+                clock_discipline=discipline,
             )
             if discovery.venue_rules.environment != "testnet":
                 raise TestnetOriginIntegrityError("unexpected venue environment")
             exchange_response = getattr(discovery, "exchange_info_response", None)
-            rate_limits = exchange_response.body.get("rateLimits", []) if exchange_response is not None else []
+            rate_limits = (
+                exchange_response.body.get("rateLimits", [])
+                if exchange_response is not None
+                else []
+            )
             report["request_weight_limits"] = [
                 {name: entry[name] for name in ("interval", "intervalNum", "limit")}
                 for entry in rate_limits
-                if isinstance(entry, Mapping) and entry.get("rateLimitType") == "REQUEST_WEIGHT"
+                if isinstance(entry, Mapping)
+                and entry.get("rateLimitType") == "REQUEST_WEIGHT"
                 and all(name in entry for name in ("interval", "intervalNum", "limit"))
             ]
         trace.last_evidence = {"clock": discipline.report()}
@@ -7511,12 +8057,16 @@ def _run_testnet_readiness_diagnostic(
         initial_executions = overlap.executions
         cursor = max((item.trade_id for item in overlap.executions), default=None)
         report["initial_trade_pages"] = len(overlap.my_trades_pages)
-        report["trade_pages"] = len(overlap.my_trades_pages)
+        trade_pages = len(overlap.my_trades_pages)
+        report["trade_pages"] = trade_pages
         with trace.stage("private_stream_subscription", kind="websocket"):
             remaining = trace.remaining()
             private = BinanceSpotTestnetUserDataStreamClient(
-                WebsocketsTestnetUserStreamTransport(), credential,
-                clock=wall, timestamp_clock=wall, monotonic=trace.monotonic,
+                WebsocketsTestnetUserStreamTransport(),
+                credential,
+                clock=wall,
+                timestamp_clock=wall,
+                monotonic=trace.monotonic,
                 config=TestnetUserDataStreamConfig(
                     connection_timeout_seconds=min(10.0, remaining / 2),
                     subscription_timeout_seconds=min(10.0, remaining / 2),
@@ -7535,11 +8085,16 @@ def _run_testnet_readiness_diagnostic(
                 if not closed.is_set():
                     private_error.put(type(error).__name__)
 
-        private_thread = threading.Thread(target=watch_private, daemon=True, name="gridlab-readiness-private")
+        private_thread = threading.Thread(
+            target=watch_private, daemon=True, name="gridlab-readiness-private"
+        )
         private_thread.start()
         with trace.stage("public_stream_start", kind="local"):
             pump = _TestnetMarketRecordPump(
-                config, wall_clock=wall, readiness_trace=trace, rest_api=rest,
+                config,
+                wall_clock=wall,
+                readiness_trace=trace,
+                rest_api=rest,
             )
 
         def revalidate_clock():
@@ -7561,7 +8116,9 @@ def _run_testnet_readiness_diagnostic(
                 with trace.stage("closed_kline_observation", kind="rest"):
                     server = rest.server_time()
                     bars = TestnetKlineBootstrap(
-                        config=config, readiness_trace=trace, receipt_clock=wall,
+                        config=config,
+                        readiness_trace=trace,
+                        receipt_clock=wall,
                     ).fetch_initial_window(
                         generation_identity=generation.source_identity,
                         received_at=wall(),
@@ -7578,8 +8135,8 @@ def _run_testnet_readiness_diagnostic(
             return generation.source_identity, bars, updated
 
         generation = None
-        klines = ()
-        bbo = {}
+        klines: tuple[BinancePublicMarketEvent, ...] = ()
+        bbo: dict[str, BinancePublicMarketEvent] = {}
         classified = None
         next_refresh = trace.monotonic()
         next_clock_check = next_refresh
@@ -7589,7 +8146,9 @@ def _run_testnet_readiness_diagnostic(
         while trace.remaining() > 0:
             if not private_error.empty():
                 report["private_stream_failure"] = private_error.get()
-                raise TestnetOriginIntegrityError("private subscription interrupted during observation")
+                raise TestnetOriginIntegrityError(
+                    "private subscription interrupted during observation"
+                )
             try:
                 record = pump.poll(timeout_seconds=min(0.1, trace.remaining()))
             except TimeoutError:
@@ -7602,24 +8161,33 @@ def _run_testnet_readiness_diagnostic(
                 generation = None
                 bbo.clear()
                 last_market_failure = "public_generation_closed"
-                trace.observe_market({
-                    "event": "market_continuity",
-                    "reason": record.generation.closure_reason or last_market_failure,
-                })
+                trace.observe_market(
+                    {
+                        "event": "market_continuity",
+                        "reason": record.generation.closure_reason or last_market_failure,
+                    }
+                )
             elif isinstance(record, BinanceConnectorIncident) and record.fatal:
                 generation = None
                 bbo.clear()
-                last_market_failure = str(getattr(record.incident, "kind", "public_market_incident"))
+                last_market_failure = str(
+                    getattr(record.incident, "kind", "public_market_incident")
+                )
                 trace.observe_market({"event": "market_continuity", "reason": last_market_failure})
             elif (
-                isinstance(record, BinancePublicMarketEvent) and generation is not None
+                isinstance(record, BinancePublicMarketEvent)
+                and generation is not None
                 and record.generation_identity == generation.source_identity
             ):
-                if record.best_bid_offer is not None and record.symbol in config.required_bbo_symbols:
+                if (
+                    record.best_bid_offer is not None
+                    and record.symbol in config.required_bbo_symbols
+                ):
                     bbo[record.symbol] = record
                     trace.observe_market({"event": "bbo_selected", "source": record.stream_name})
                 if (
-                    record.closed_kline is not None and klines
+                    record.closed_kline is not None
+                    and klines
                     and klines[-1].generation_identity == generation.source_identity
                     and record.source_sequence > klines[-1].source_sequence
                 ):
@@ -7632,12 +8200,21 @@ def _run_testnet_readiness_diagnostic(
             if pending is not None and pending.done():
                 try:
                     generation_id, observed_bars, overlap = pending.result()
-                    report["trade_pages"] += len(overlap.my_trades_pages)
+                    trade_pages += len(overlap.my_trades_pages)
+                    report["trade_pages"] = trade_pages
                     if generation is not None and generation_id == generation.source_identity:
-                        if not klines or observed_bars[-1].source_sequence >= klines[-1].source_sequence:
+                        if (
+                            not klines
+                            or observed_bars[-1].source_sequence >= klines[-1].source_sequence
+                        ):
                             klines = observed_bars
                     read_failure = None
-                except (TestnetTransportError, TestnetApiError, TestnetClockUnavailable, TimeoutError) as error:
+                except (
+                    TestnetTransportError,
+                    TestnetApiError,
+                    TestnetClockUnavailable,
+                    TimeoutError,
+                ) as error:
                     read_failure = type(error).__name__
                 pending = None
                 next_refresh = elapsed + 1.0
@@ -7645,16 +8222,27 @@ def _run_testnet_readiness_diagnostic(
                 try:
                     clock_evidence = pending_clock.result()
                     clock_read_failure = None
-                except (TestnetTransportError, TestnetApiError, TestnetClockUnavailable, TimeoutError) as error:
+                except (
+                    TestnetTransportError,
+                    TestnetApiError,
+                    TestnetClockUnavailable,
+                    TimeoutError,
+                ) as error:
                     clock_read_failure = f"clock_read:{type(error).__name__}"
                 pending_clock = None
             now = wall()
             clock_report = discipline.report()
             account_age = (now.value - overlap.account_state.received_time.value).total_seconds()
-            kline_age = (now.value - klines[-1].received_time.value).total_seconds() if klines else None
+            kline_age = (
+                (now.value - klines[-1].received_time.value).total_seconds() if klines else None
+            )
             close_age = (
-                (now.value - klines[-1].canonical_event.event_time.value).total_seconds()
-                if klines else None
+                (
+                    now.value
+                    - _required(klines[-1].canonical_event, "closed kline").event_time.value
+                ).total_seconds()
+                if klines
+                else None
             )
             reasons = []
             if generation is None:
@@ -7670,9 +8258,15 @@ def _run_testnet_readiness_diagnostic(
             ):
                 reasons.append("current_bbo_unavailable")
             bars_current = bool(
-                generation and klines and klines[-1].generation_identity == generation.source_identity
+                generation
+                and klines
+                and klines[-1].generation_identity == generation.source_identity
+                and kline_age is not None
                 and 0 <= kline_age <= _MAX_TESTNET_STRATEGY_INPUT_AGE_SECONDS
-                and 0 <= close_age <= testnet_ingress_capacity_policy().max_freshness.total_seconds()
+                and close_age is not None
+                and 0
+                <= close_age
+                <= testnet_ingress_capacity_policy().max_freshness.total_seconds()
             )
             if not bars_current:
                 reasons.append("closed_kline_evidence_stale")
@@ -7684,19 +8278,25 @@ def _run_testnet_readiness_diagnostic(
                 reasons.append(read_failure)
             if not reasons and trace.synchronized_at is None:
                 trace.begin_observation(observe_seconds)
-            trace.sample(tuple(reasons), {
-                "account_age_seconds": account_age,
-                "bbo_age_seconds": ages,
-                "bbo_sources": {symbol: event.stream_name for symbol, event in bbo.items()},
-                "strategy_input_age_seconds": kline_age,
-                "latest_bar_close_age_seconds": close_age,
-                "private_subscription_age_seconds": (now.value - subscribed_at.value).total_seconds(),
-                "kline_source": klines[-1].stream_name if klines else None,
-                "overlap_refresh_pending": pending is not None,
-                "clock_refresh_pending": pending_clock is not None,
-                "clock": clock_report,
-            })
+            trace.sample(
+                tuple(reasons),
+                {
+                    "account_age_seconds": account_age,
+                    "bbo_age_seconds": ages,
+                    "bbo_sources": {symbol: event.stream_name for symbol, event in bbo.items()},
+                    "strategy_input_age_seconds": kline_age,
+                    "latest_bar_close_age_seconds": close_age,
+                    "private_subscription_age_seconds": (
+                        now.value - subscribed_at.value
+                    ).total_seconds(),
+                    "kline_source": klines[-1].stream_name if klines else None,
+                    "overlap_refresh_pending": pending is not None,
+                    "clock_refresh_pending": pending_clock is not None,
+                    "clock": clock_report,
+                },
+            )
             if not reasons and classified != klines[-1].source_event_key:
+                assert generation is not None
                 classified = klines[-1].source_event_key
                 try:
                     with trace.stage("strategy_eligibility", kind="validation"):
@@ -7721,49 +8321,66 @@ def _run_testnet_readiness_diagnostic(
                             ),
                             decision_time=now,
                         )
-                    report["strategy_eligibility"] = {"status": "ELIGIBLE"}
+                    eligibility: dict[str, object] = {"status": "ELIGIBLE"}
                 except TestnetCanonicalPlanRejected as error:
-                    report["strategy_eligibility"] = {
+                    eligibility = {
                         "status": "INELIGIBLE",
                         "gates": [
                             {"name": gate.name, "reason": gate.reason}
-                            for gate in error.activation.gates if gate.outcome.value != "PASSED"
+                            for gate in error.activation.gates
+                            if gate.outcome.value != "PASSED"
                         ],
                     }
                 except TestnetStartRefusal as error:
-                    report["strategy_eligibility"] = {
-                        "status": "REFUSED", "reason_code": error.reason_code,
+                    eligibility = {
+                        "status": "REFUSED",
+                        "reason_code": error.reason_code,
                         **{
                             name: error.details[name]
-                            for name in ("posture", "placement_allowed", "safety_reason_codes", "evidence")
+                            for name in (
+                                "posture",
+                                "placement_allowed",
+                                "safety_reason_codes",
+                                "evidence",
+                            )
                             if name in error.details
                         },
                     }
                 except (ValueError, RuntimeError) as error:
                     if isinstance(error, TestnetReadinessDeadline):
                         raise
-                    report["strategy_eligibility"] = {
-                        "status": "REFUSED", "category": type(error).__name__,
+                    eligibility = {
+                        "status": "REFUSED",
+                        "category": type(error).__name__,
                     }
-                if len(report["strategy_observations"]) < 64:
-                    report["strategy_observations"].append({
-                        "elapsed_ms": round((elapsed - trace.started) * 1000, 3),
-                        **report["strategy_eligibility"],
-                    })
-            if generation is not None and pending_clock is None and (
-                elapsed >= next_clock_check
-                or (
-                    clock_read_failure is None
-                    and (discipline.validation_retry_due or discipline.refresh_due)
+                report["strategy_eligibility"] = eligibility
+                if len(strategy_observations) < 64:
+                    strategy_observations.append(
+                        {
+                            "elapsed_ms": round((elapsed - trace.started) * 1000, 3),
+                            **eligibility,
+                        }
+                    )
+            if (
+                generation is not None
+                and pending_clock is None
+                and (
+                    elapsed >= next_clock_check
+                    or (
+                        clock_read_failure is None
+                        and (discipline.validation_retry_due or discipline.refresh_due)
+                    )
                 )
             ):
                 next_clock_check = elapsed + 12.0
                 pending_clock = _start_testnet_read_task(revalidate_clock)
             if pending is None and generation is not None and elapsed >= next_refresh:
                 pending = _start_testnet_read_task(
-                    lambda active=generation, previous=klines,
-                    refresh_bars=not bars_current or kline_age >= 9.0: refresh(
-                        active, previous, need_klines=refresh_bars,
+                    partial(
+                        refresh,
+                        generation,
+                        klines,
+                        need_klines=not bars_current or _required(kline_age, "kline age") >= 9.0,
                     )
                 )
         report["status"] = "OBSERVED" if trace.synchronized_at is not None else "STARTUP_DEADLINE"
@@ -7774,7 +8391,8 @@ def _run_testnet_readiness_diagnostic(
         report["failure"] = {
             **refusal_site(error),
             "reason": (
-                str(error) if isinstance(error, (TestnetReadinessDeadline, TestnetOriginIntegrityError))
+                str(error)
+                if isinstance(error, (TestnetReadinessDeadline, TestnetOriginIntegrityError))
                 else type(error).__name__
             ),
         }
@@ -7790,7 +8408,8 @@ def _run_testnet_readiness_diagnostic(
                 try:
                     item.close()
                 except Exception as error:
-                    report.setdefault("cleanup_failures", {})[label] = type(error).__name__
+                    cleanup_failures[label] = type(error).__name__
+                    report["cleanup_failures"] = cleanup_failures
         if private_thread is not None:
             private_thread.join(timeout=1.0)
     report["timing"] = trace.report()
@@ -7809,21 +8428,29 @@ def _run_order_disabled_endurance(
     from gridlab.accounting.allocation import Account
 
     session = start_new_testnet_application(
-        config, clock=clock, readiness_trace=trace, order_disabled=True,
+        config,
+        clock=clock,
+        readiness_trace=trace,
+        order_disabled=True,
     )
     try:
         # A short read-only overlap is collected after the fixed observation window.
         trace.begin_observation(observe_seconds + 30)
         session.active_trace = trace
         report = run_testnet_active_session(
-            session, None, action="observe", operator_id="read-only",
-            monitor_evidence_file=monitor_path, observe_seconds=observe_seconds,
+            session,
+            None,
+            action="observe",
+            operator_id="read-only",
+            monitor_evidence_file=monitor_path,
+            observe_seconds=observe_seconds,
         )
     finally:
         session.close()
     try:
         _refresh_testnet_active_account_overlap(
-            session, clock=_session_testnet_clock(session, clock),
+            session,
+            clock=_session_testnet_clock(session, clock),
         )
     except Exception as error:
         report["terminal_account_overlap"] = {"complete": False, "error_type": type(error).__name__}
@@ -7843,11 +8470,12 @@ def _run_order_disabled_endurance(
 def main(
     argv: Sequence[str] | None = None,
     *,
-    runtime_factory: Callable[[TestnetApplicationConfig], object] | None = None,
-    fresh_run_factory: Callable[[TestnetApplicationConfig], object] | None = None,
+    runtime_factory: Callable[[TestnetApplicationConfig], SQLiteModeIsolatedRuntime] | None = None,
+    fresh_run_factory: Callable[[TestnetApplicationConfig], TestnetApplicationStartupSession]
+    | None = None,
     clock: Callable[[], DomainTime] | None = None,
     environ: Mapping[str, str] | None = None,
-    adapter_factory: Callable[..., object] | None = None,
+    adapter_factory: Callable[..., BinanceTestnetAdapter] | None = None,
     session_runner: Callable[..., dict[str, object]] | None = None,
 ) -> int:
     """Run the bounded Testnet local operator entry point.
@@ -7859,18 +8487,35 @@ def main(
 
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
-    subparsers.add_parser("config", help="print redacted effective Testnet settings")
-    diagnostic = subparsers.add_parser("readiness-diagnostic", help="observe Testnet without order authority")
-    diagnostic.add_argument("--observe-seconds", type=int, default=75, choices=range(1, 301), metavar="1..300")
+    configuration = subparsers.add_parser(
+        "config", help="print redacted effective Testnet settings"
+    )
+    configuration.add_argument(
+        "--manifest-file",
+        type=Path,
+        help="validate and show the effective multi-grid Testnet configuration offline",
+    )
+    diagnostic = subparsers.add_parser(
+        "readiness-diagnostic", help="observe Testnet without order authority"
+    )
+    diagnostic.add_argument(
+        "--observe-seconds", type=int, default=75, choices=range(1, 301), metavar="1..300"
+    )
     diagnostic.add_argument("--evidence-file", type=Path, required=True)
     observation = subparsers.add_parser(
-        "endurance-observation", help="observe the real strategy runtime without order authority",
+        "endurance-observation",
+        help="observe the real strategy runtime without order authority",
     )
     observation.add_argument("--evidence-file", type=Path, required=True)
     observation.add_argument("--monitor-evidence-file", type=Path, required=True)
     observation.add_argument("--observe-seconds", type=int, choices=(3600, 21600), default=3600)
     for name in (
-        "status", "plan-preview", "start", "stop", "restart", "smoke-second",
+        "status",
+        "plan-preview",
+        "start",
+        "stop",
+        "restart",
+        "smoke-second",
         "recover-terminal-identity",
     ):
         command = subparsers.add_parser(name)
@@ -7891,12 +8536,14 @@ def main(
         if name == "start" or name == "restart":
             command.add_argument("--confirm-start", action="store_true")
             command.add_argument(
-                "--monitor-evidence-file", type=Path,
+                "--monitor-evidence-file",
+                type=Path,
                 help="write periodic and terminal redacted evidence for continuous strategy operation",
             )
         if name == "start":
             command.add_argument(
-                "--checkpoint-after-first-reconciled-order", action="store_true",
+                "--checkpoint-after-first-reconciled-order",
+                action="store_true",
                 help="exit after a reconciled placement for explicit continuation of this same run",
             )
         elif name == "stop":
@@ -7913,6 +8560,16 @@ def main(
         )
         command.add_argument("--evidence-file", type=Path)
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.action == "config" and args.manifest_file is not None:
+        from gridlab.runtime.testnet_profiles import load_testnet_account_manifest
+
+        try:
+            manifest = load_testnet_account_manifest(args.manifest_file.expanduser())
+        except (OSError, ValueError) as error:
+            configuration.error(str(error))
+        print(json.dumps({**manifest.to_payload(), "order_authority": False}, indent=2))
+        return 0
+
     config = TestnetApplicationConfig.from_environment(environ)
     monitor_path = getattr(args, "monitor_evidence_file", None)
     if (
@@ -7931,7 +8588,8 @@ def main(
         ):
             raise FileExistsError("Testnet active monitoring evidence already exists")
         monitor_trace = TestnetReadinessTrace(
-            monotonic=time.monotonic, startup_seconds=config.readiness_deadline_seconds,
+            monotonic=time.monotonic,
+            startup_seconds=config.readiness_deadline_seconds,
         )
     if getattr(args, "checkpoint_after_first_reconciled_order", False) and (
         config.mode is not TestnetMode.STRATEGY
@@ -7955,8 +8613,11 @@ def main(
         assert monitor_path is not None and monitor_trace is not None
         try:
             payload = _run_order_disabled_endurance(
-                config, monitor_path=monitor_path, observe_seconds=args.observe_seconds,
-                trace=monitor_trace, clock=clock,
+                config,
+                monitor_path=monitor_path,
+                observe_seconds=args.observe_seconds,
+                trace=monitor_trace,
+                clock=clock,
             )
         except Exception as error:
             payload = {
@@ -7996,7 +8657,7 @@ def main(
             if preview is None:
                 raise RuntimeError("no persisted Testnet plan preview is available")
             payload = _testnet_plan_preview_report(config, preview)
-            opened = None
+            opened: SQLiteModeIsolatedRuntime | TestnetApplicationStartupSession | None = None
             session = None
         elif runtime_factory is not None:
             opened = runtime_factory(config)
@@ -8020,12 +8681,17 @@ def main(
                 TestnetReadinessTrace(
                     monotonic=time.monotonic, startup_seconds=config.readiness_deadline_seconds
                 )
-                if fresh_run_factory is None else None
+                if fresh_run_factory is None
+                else None
             )
             try:
                 opened = (fresh_run_factory or start_new_testnet_application)(
                     config,
-                    **({"clock": clock, "readiness_trace": startup_trace} if startup_trace is not None else {}),
+                    **(
+                        {"clock": clock, "readiness_trace": startup_trace}
+                        if startup_trace is not None
+                        else {}
+                    ),
                 )
             except TestnetMarketStartupIncident as incident_error:
                 payload = _startup_incident_report(config, incident_error)
@@ -8077,8 +8743,11 @@ def main(
                     raise
                 payload = {
                     "schema_version": "testnet-startup-timing-refusal/v1",
-                    "action": "plan-preview", "status": "REFUSED", "order_actions": "none",
-                    "reason_code": type(error).__name__, "failure": refusal_site(error),
+                    "action": "plan-preview",
+                    "status": "REFUSED",
+                    "order_actions": "none",
+                    "reason_code": type(error).__name__,
+                    "failure": refusal_site(error),
                     "timing": startup_trace.report(),
                 }
                 destination = args.evidence_file or config.database_path.with_suffix(
@@ -8089,7 +8758,9 @@ def main(
                 return 4
         if not (database_exists and runtime_factory is None and not refresh_preview):
             session = opened if isinstance(opened, TestnetApplicationStartupSession) else None
-            runtime = session.runtime if session is not None else opened
+            runtime = (
+                opened.runtime if isinstance(opened, TestnetApplicationStartupSession) else opened
+            )
             operator_clock = _session_testnet_clock(session, clock)
             try:
                 diagnostic_readiness = None
@@ -8102,9 +8773,7 @@ def main(
                     )
                 previewed_at = operator_clock()
                 preview = (
-                    None
-                    if refresh_preview
-                    else getattr(runtime, "testnet_plan_preview", None)
+                    None if refresh_preview else getattr(runtime, "testnet_plan_preview", None)
                 )
                 if preview is None and (
                     not database_exists or runtime_factory is not None or refresh_preview
@@ -8121,10 +8790,8 @@ def main(
                         if diagnostic_readiness is not None:
                             preview_kwargs["diagnostic_readiness"] = diagnostic_readiness
                         elif session is not None and runtime_factory is None:
-                            preview_kwargs["safety_evaluation"] = (
-                                session.current_safety_evaluation(
-                                    control_path_observed_at=previewed_at
-                                )
+                            preview_kwargs["safety_evaluation"] = session.current_safety_evaluation(
+                                control_path_observed_at=previewed_at
                             )
                         preview = preview_writer(**preview_kwargs)
                 if preview is None:
@@ -8137,6 +8804,7 @@ def main(
                     ),
                 )
                 if config.fill_observation_candidate is not None:
+                    assert runtime is not None
                     payload["selected_buy_cycle_economics"] = _economic_json_value(
                         runtime.testnet_reviewed_initial_buy_cycles()
                     )
@@ -8202,11 +8870,15 @@ def main(
                 opened = _open_local_testnet_runtime(config)
             elif args.action in {"start", "stop", "restart", "smoke-second"}:
                 try:
+                    session_options: _SessionOptions = {}
+                    if args.action == "stop":
+                        session_options["cancel_only"] = True
+                    if monitor_trace is not None:
+                        session_options["monitor_trace"] = monitor_trace
                     opened = _open_existing_testnet_application_session(
                         config,
                         clock=clock,
-                        **({"cancel_only": True} if args.action == "stop" else {}),
-                        **({"monitor_trace": monitor_trace} if monitor_trace is not None else {}),
+                        **session_options,
                     )
                 except (TestnetStartRefusal, TestnetMarketStartupIncident) as reopen_refusal:
                     if args.action not in {"start", "restart"}:
@@ -8232,37 +8904,33 @@ def main(
                     return refusal_code
             else:
                 opened = _open_existing_testnet_runtime(config)
-            session = (
-                opened if isinstance(opened, TestnetApplicationStartupSession) else None
+            session = opened if isinstance(opened, TestnetApplicationStartupSession) else None
+            runtime = (
+                opened.runtime if isinstance(opened, TestnetApplicationStartupSession) else opened
             )
-            runtime = session.runtime if session is not None else opened
             operator_clock = _session_testnet_clock(session, clock)
             dispatch_started = False
             try:
                 safety_evaluation_factory = None
                 strategy_eligibility_check = None
                 diagnostic_readiness_factory = None
-                if (
-                    session is not None
-                    and args.action in {"start", "restart"}
-                ):
+                if session is not None and args.action in {"start", "restart"}:
                     if getattr(runtime, "is_testnet_diagnostic_order", False) is True:
-                        diagnostic_readiness_factory = (
-                            lambda observed_at: session.current_diagnostic_readiness(
+
+                        def diagnostic_readiness_factory(observed_at: DomainTime):
+                            return session.current_diagnostic_readiness(
                                 control_path_observed_at=observed_at
                             )
-                        )
                     elif runtime_factory is None:
-                        safety_evaluation_factory = (
-                            lambda observed_at: session.current_safety_evaluation(
+
+                        def safety_evaluation_factory(observed_at: DomainTime):
+                            return session.current_safety_evaluation(
                                 control_path_observed_at=observed_at
                             )
-                        )
-                        strategy_eligibility_check = (
-                            lambda checked_at: session.require_strategy_still_eligible(
-                                at=checked_at
-                            )
-                        )
+
+                        def strategy_eligibility_check(checked_at: DomainTime) -> None:
+                            session.require_strategy_still_eligible(at=checked_at)
+
                 payload = TestnetApplicationControl(
                     config=config,
                     clock=operator_clock,
@@ -8285,18 +8953,20 @@ def main(
                     and getattr(runtime, "testnet_plan_authorization", None) is None
                 ):
                     payload = _testnet_unadmitted_stop_report(
-                        session, clock=operator_clock, payload=payload,
+                        session,
+                        clock=operator_clock,
+                        payload=payload,
                     )
                 elif session is not None:
                     preview = getattr(runtime, "testnet_plan_preview", None)
                     authorization = getattr(runtime, "testnet_plan_authorization", None)
                     if preview is None or authorization is None:
-                        raise RuntimeError("Testnet run has no saved plan authorization for its session")
+                        raise RuntimeError(
+                            "Testnet run has no saved plan authorization for its session"
+                        )
                     cancel_only = args.action == "stop"
                     confirmed_digest = (
-                        preview.preview_digest
-                        if cancel_only
-                        else args.confirm_plan_digest
+                        preview.preview_digest if cancel_only else args.confirm_plan_digest
                     )
                     if adapter_factory is None:
                         adapter = build_confirmed_testnet_adapter(
@@ -8325,6 +8995,11 @@ def main(
                         )
                     runner = session_runner or run_testnet_active_session
                     dispatch_started = True
+                    runner_options: _RunnerOptions = {}
+                    if getattr(args, "checkpoint_after_first_reconciled_order", False):
+                        runner_options["checkpoint_after_first_reconciled_order"] = True
+                    if monitor_path is not None:
+                        runner_options["monitor_evidence_file"] = monitor_path
                     payload = runner(
                         session,
                         adapter,
@@ -8332,10 +9007,7 @@ def main(
                         operator_id=args.operator_id,
                         clock=operator_clock,
                         stop_command_applied=args.action == "stop",
-                        **({"checkpoint_after_first_reconciled_order": True}
-                           if getattr(args, "checkpoint_after_first_reconciled_order", False)
-                           else {}),
-                        **({"monitor_evidence_file": monitor_path} if monitor_path is not None else {}),
+                        **runner_options,
                     )
             except Exception as start_error:
                 stop_latched = False
@@ -8353,17 +9025,17 @@ def main(
                         stop_latched = True
                     except Exception:
                         pass
-                refusal = _start_refusal_from(
+                start_refusal = _start_refusal_from(
                     start_error,
                     action=args.action,
                     dispatch_started=dispatch_started,
                 )
-                if refusal is None:
+                if start_refusal is None:
                     raise
                 _retain_testnet_refusal_clock(
-                    refusal, session.clock_discipline if session is not None else None
+                    start_refusal, session.clock_discipline if session is not None else None
                 )
-                refusal_payload = refusal.report()
+                refusal_payload = start_refusal.report()
                 refusal_payload["action"] = args.action
                 refusal_payload["stop_latched_after_refusal"] = stop_latched
                 refusal_payload["next_step"] = (
@@ -8385,9 +9057,9 @@ def main(
                     session.close()
     rendered = json.dumps(payload, sort_keys=True, indent=2)
     if getattr(args, "evidence_file", None) is not None:
-        destination: Path = args.evidence_file.expanduser()
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(rendered + "\n", encoding="utf-8")
+        final_destination: Path = args.evidence_file.expanduser()
+        final_destination.parent.mkdir(parents=True, exist_ok=True)
+        final_destination.write_text(rendered + "\n", encoding="utf-8")
     print(rendered)
     return 0
 
@@ -8406,14 +9078,26 @@ def _public_configuration_report(config: TestnetApplicationConfig) -> dict[str, 
         "testnet_kline_queue_age_seconds": config.market_data_config().testnet_kline_queue_age_seconds,
         "readiness_deadline_seconds": limits.readiness_deadline_seconds,
         "active_duration_seconds": limits.active_duration_seconds,
-        "active_session_profile": "extended_strategy" if limits.extended_strategy_duration else limits.purpose,
-        "strategy_profile": TESTNET_FILL_OBSERVATION_PROFILE if config.fill_observation_candidate else "baseline",
+        "active_session_profile": "extended_strategy"
+        if limits.extended_strategy_duration
+        else limits.purpose,
+        "strategy_profile": TESTNET_FILL_OBSERVATION_PROFILE
+        if config.fill_observation_candidate
+        else "baseline",
         "fill_observation_candidate": config.fill_observation_candidate,
         "strategy_rung_count": config.strategy_rung_count,
-        "strategy_geometry": dict(zip(
-            ("normal_half_width", "high_volatility_half_width", "maximum_half_width", "maximum_upward_shift"),
-            config.strategy_geometry, strict=True,
-        )),
+        "strategy_geometry": dict(
+            zip(
+                (
+                    "normal_half_width",
+                    "high_volatility_half_width",
+                    "maximum_half_width",
+                    "maximum_upward_shift",
+                ),
+                config.strategy_geometry,
+                strict=True,
+            )
+        ),
         "max_open_managed_orders": limits.max_open_managed_orders,
         "max_new_placement_intents": limits.max_new_placement_intents,
         "max_order_quote_notional_usdt": str(limits.max_order_quote_notional.decimal),
@@ -8475,8 +9159,7 @@ def _economic_json_value(value: object) -> object:
         return value.value
     if is_dataclass(value) and not isinstance(value, type):
         return {
-            item.name: _economic_json_value(getattr(value, item.name))
-            for item in fields(value)
+            item.name: _economic_json_value(getattr(value, item.name)) for item in fields(value)
         }
     if isinstance(value, MappingType):
         return {str(key): _economic_json_value(item) for key, item in value.items()}
@@ -8507,12 +9190,8 @@ def _testnet_economic_rejection_report(
         "preview_digest": None,
         "plan_authorization": None,
         "epoch_id": getattr(getattr(activation, "epoch", None), "epoch_id", None),
-        "activation_lifecycle": getattr(
-            getattr(activation, "lifecycle", None), "value", None
-        ),
-        "ladder_placement_allowed": bool(
-            getattr(activation, "ladder_placement_allowed", False)
-        ),
+        "activation_lifecycle": getattr(getattr(activation, "lifecycle", None), "value", None),
+        "ladder_placement_allowed": bool(getattr(activation, "ladder_placement_allowed", False)),
         "failed_gates": [
             {
                 "name": gate.name,
@@ -8522,9 +9201,7 @@ def _testnet_economic_rejection_report(
             for gate in getattr(activation, "gates", ())
             if getattr(getattr(gate, "outcome", None), "value", None) != "PASSED"
         ],
-        "economic_diagnostic": _economic_json_value(
-            rejection.economic_diagnostic
-        ),
+        "economic_diagnostic": _economic_json_value(rejection.economic_diagnostic),
         "reason": str(rejection),
         "credentials_included": False,
         "secrets_included": False,
@@ -8541,9 +9218,9 @@ def _write_exclusive_json(destination: Path, payload: Mapping[str, object]) -> N
 
 def _testnet_plan_preview_report(
     config: TestnetApplicationConfig,
-    preview: object,
+    preview: TestnetPlanPreview,
     *,
-    economic_diagnostic: object | None = None,
+    economic_diagnostic: InitialEpochEconomicDiagnostic | None = None,
 ) -> dict[str, object]:
     from gridlab.runtime.testnet import TestnetPlanPreview
 
@@ -8588,9 +9265,7 @@ def _testnet_plan_preview_report(
         "previewed_at": preview.previewed_at.identity_payload(),
         "expires_at": preview.expires_at.identity_payload(),
         "economic_assessment": (
-            _economic_json_value(economic_diagnostic)
-            if economic_diagnostic is not None
-            else None
+            _economic_json_value(economic_diagnostic) if economic_diagnostic is not None else None
         ),
         "confirm_command": (
             "start --confirm-start --confirm-plan-digest " + preview.preview_digest

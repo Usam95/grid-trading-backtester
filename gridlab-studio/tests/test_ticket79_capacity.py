@@ -113,14 +113,14 @@ def test_capacity_calibration_projects_conservative_eta(tmp_path: Path) -> None:
     assert calibration.eta_confidence == "high"
 
 
-def test_missed_512_trial_capacity_withholds_plan_eta(tmp_path: Path) -> None:
+def test_missed_32_trial_capacity_withholds_plan_eta(tmp_path: Path) -> None:
     report = tmp_path / "capacity.json"
     _report(report)
     payload = json.loads(report.read_text(encoding="utf-8"))
     payload["calibration"]["status"] = "PARTIALLY_QUALIFIED"
     missed = next(
         limit for limit in payload["limits"]
-        if limit["workload_id"] == "trial-512-90-day"
+        if limit["workload_id"] == "trial-32-90-day"
     )
     missed.update(
         {
@@ -137,7 +137,7 @@ def test_missed_512_trial_capacity_withholds_plan_eta(tmp_path: Path) -> None:
 
     calibration = capacity_calibration_for_plan(
         available_bars=129_600,
-        trial_count=512,
+        trial_count=32,
         path=report,
     )
 

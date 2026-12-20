@@ -58,7 +58,7 @@ test("shows actionable empty and exact-identity failure states from the real bac
     `/research-v2/#/projects/${SEEDED_PROJECT}/results/search/ticket-57-browser-search/trials/0?result=wrong-result`,
   );
   await expect(page.getByRole("heading", { name: "Result unavailable" })).toBeVisible();
-  await expect(page.getByRole("alert")).toContainText("does not match");
+  await expect(page.getByRole("alert")).toContainText("no longer identifies the current saved result");
   await expect(page).toHaveURL(/result=wrong-result/);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Result unavailable" })).toBeVisible();

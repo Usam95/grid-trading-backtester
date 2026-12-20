@@ -1,4 +1,5 @@
 """Spacing policies: how rung prices are distributed between the bounds."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -31,6 +32,7 @@ class ATRSpacing:
     The number of rungs that fit between the bounds is derived from ATR rather
     than fixed, capped at `n`. Falls back to arithmetic if ATR is unavailable.
     """
+
     __slots__ = ("atr_mult", "atr_key")
 
     def __init__(self, atr_mult: float = 0.5, atr_key: str = "atr") -> None:

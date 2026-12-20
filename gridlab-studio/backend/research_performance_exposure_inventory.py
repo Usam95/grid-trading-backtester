@@ -299,9 +299,7 @@ def enumerate_performance_exposure_inventory(
         manual_identity or "unreviewed-manual-history"
     )
     source_tokens = {
-        name: identity
-        if name == "search_jobs"
-        else _source_policy_token(identity)
+        name: identity if name == "search_jobs" else _source_policy_token(identity)
         for name, identity in source_tokens.items()
     }
     source_identities = tuple(sorted(source_tokens.items()))
@@ -402,9 +400,7 @@ def current_durable_source_identities(
     # caller through its stored coverage; the machine has no external source.
     tokens["manual_performance_selections"] = "reviewed-manifest-bound"
     tokens = {
-        name: identity
-        if name == "search_jobs"
-        else _source_policy_token(identity)
+        name: identity if name == "search_jobs" else _source_policy_token(identity)
         for name, identity in tokens.items()
     }
     return tuple(sorted(tokens.items()))
@@ -948,9 +944,7 @@ def _panel_records(jobs):
         symbol_results = _field(panel, "symbol_results")
         track = _field(request, "qualification_track")
         policy_id = _field(request, "qualification_policy_id")
-        candidate_configuration = _field(
-            binding, "candidate_configuration_identity"
-        )
+        candidate_configuration = _field(binding, "candidate_configuration_identity")
         result_id = _first(
             _field(_field(result, "identity"), "artifact_id"),
             _field(job, "result_id"),

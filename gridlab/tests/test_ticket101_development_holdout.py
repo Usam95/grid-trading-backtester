@@ -84,6 +84,15 @@ def _panel_base() -> dict[str, object]:
         "grid": {"levels": 8, "lower": 80.0, "upper": 120.0},
         "sizing": {"mode": "fixed_quote", "value": 20.0},
         "panel_space": {"grid.levels": [8]},
+        "panel_contract": {
+            "asset_metadata": {
+                "BTCEUR": {"base_asset": "BTC", "quote_asset": "EUR"},
+                "ETHEUR": {"base_asset": "ETH", "quote_asset": "EUR"},
+                "SOLEUR": {"base_asset": "SOL", "quote_asset": "EUR"},
+                "XRPEUR": {"base_asset": "XRP", "quote_asset": "EUR"},
+                "ADAEUR": {"base_asset": "ADA", "quote_asset": "EUR"},
+            },
+        },
         "data": panel_data[PANEL_SYMBOLS[0]],
         "panel_data": panel_data,
     }

@@ -352,7 +352,7 @@ def result_to_dict(
         "turnover_ratio": result.turnover_ratio,
         "max_concurrent_effective_orders": result.max_concurrent_effective_orders,
         "economic_fingerprint": result.economic_fingerprint,
-        "execution_provenance": result.execution_provenance.as_dict(),
+        "execution_provenance": result.execution_provenance.as_dict(include_timings=False),
         "execution_assumptions": engine_execution_assumptions(result.config),
     }
     if include_full_equity_observations:

@@ -1,4 +1,5 @@
 """Core domain vocabulary: enums, models, events, actions."""
+
 from gridlab.core.enums import (
     Side,
     OrderType,

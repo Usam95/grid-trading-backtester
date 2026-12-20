@@ -65,8 +65,10 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
     name: project.name,
   });
 
-  const developmentSearchStart = "2025-06-01T00:00:00.000Z";
-  const developmentSearchEnd = "2025-07-01T00:00:00.000Z";
+  // The available archive closes in February 2026. Its 10 reserved months
+  // begin in April 2025, so use the preceding verified development month.
+  const developmentSearchStart = "2025-03-01T00:00:00.000Z";
+  const developmentSearchEnd = "2025-04-01T00:00:00.000Z";
   const resolvedSelectionResponse = await request.post("/api/studio/gridlab/datasets/selection", {
     data: {
       symbol: "BTCEUR",
@@ -99,23 +101,21 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
     selection: { dataset_identity: string; range_identity: string };
   };
 
+  const developmentConfiguration = {
+    "grid.direction": "long",
+    "bootstrap.base_fraction": 0.25,
+  };
+  // Keep the opening allocation fixed and vary approved rung sizing.
+  const searchDomains = [{ path: "sizing.value", values: [10, 70] }];
   const configurationPreviewResponse = await request.post(`${projectPath}/configuration/preview`, {
-    data: {
-      values: {
-        "grid.direction": "long",
-        "bootstrap.base_fraction": 0,
-      },
-    },
+    data: { values: developmentConfiguration },
   });
   expect(configurationPreviewResponse.ok()).toBeTruthy();
   expect((await configurationPreviewResponse.json()).valid).toBe(true);
   const configurationSaveResponse = await request.post(`${projectPath}/configuration`, {
     data: {
       expected_revision: dataBinding.project.revision,
-      values: {
-        "grid.direction": "long",
-        "bootstrap.base_fraction": 0,
-      },
+      values: developmentConfiguration,
     },
   });
   expect(configurationSaveResponse.status()).toBe(201);
@@ -160,7 +160,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
     data: {
       expected_revision: initialCatalogue.project_revision,
       execution_mode: "parameter_search",
-      domains: [{ path: "grid.levels", values: [8, 10] }],
+      domains: searchDomains,
       trial_budget: 2,
       seed: 4104,
     },
@@ -177,7 +177,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
     data: {
       expected_revision: initialCatalogue.project_revision,
       execution_mode: "parameter_search",
-      domains: [{ path: "grid.levels", values: [8, 10] }],
+      domains: searchDomains,
       trial_budget: 2,
       seed: 4104,
       reviewed_plan_identity: searchPlan.family_identity,
@@ -316,6 +316,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
         gates: unknown[];
         failure_reasons: string[];
       }>;
+      diagnostic_whole_development_replay?: Record<string, unknown>;
     };
   };
   let selectedProducerDurationMs = 0;
@@ -393,7 +394,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
   await expect(page.getByRole("heading", { name: "Selected result" })).toBeVisible();
   await expect(page.getByText(resultId, { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "Robustness", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Ticket 17 calendar readiness" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Candidate calendar readiness" })).toBeVisible();
   await expect(page.getByText(evidence.calendar_readiness!.calendar_identity, { exact: true }).first()).toBeVisible();
   expect(page.url()).toContain(`projects/${projectId}/results/search/${searchJobId}`);
 
@@ -407,7 +408,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
         response.url().includes("/robustness-job")
         && response.request().method() === "POST",
       );
-      await page.getByRole("button", { name: /durable Ticket 17 evidence/i }).click();
+      await page.getByRole("button", { name: "Submit robustness job" }).click();
       const submissionResponse = await responsePromise;
       expect(submissionResponse.status()).toBe(202);
       const submitted = await submissionResponse.json() as typeof evidence;
@@ -415,7 +416,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
       expect(submitted.project_id).toBe(projectId);
       expect(submitted.candidate_ordinal).toBe(selected.ordinal);
       expect(submitted.robustness.job_id).toBeTruthy();
-      await expect(page.getByRole("progressbar", { name: "Ticket 17 job progress" })).toBeVisible();
+      await expect(page.getByRole("progressbar", { name: "Robustness job progress" })).toBeVisible();
       await page.reload();
       await expect(page.getByText(resultId, { exact: true }).first()).toBeVisible();
       const reattached = await request.get(evidencePath, {
@@ -557,7 +558,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
     const refusal = await submissionResponse.json() as { detail: string };
     expect(refusal.detail).toBe(evidence.binding_reason);
     await expect(page.getByText(evidence.binding_reason, { exact: false })).toBeVisible();
-    await expect(page.getByRole("button", { name: /durable Ticket 17 evidence/i })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Submit robustness job" })).toHaveCount(0);
     await page.reload();
     await expect(page).toHaveURL(selectedUrl);
     await expect(page.getByText(resultId, { exact: true }).first()).toBeVisible();
@@ -573,7 +574,8 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
   expect(peerInitialResponse.ok()).toBeTruthy();
   const peerInitial = await peerInitialResponse.json() as typeof evidence;
   expect(peerInitial.binding_status).toBe("bound");
-  if (resumeProjectId) {
+  const peerAlreadyCompleted = peerInitial.robustness.status === "completed";
+  if (resumeProjectId && peerAlreadyCompleted) {
     expect(peerInitial.robustness.status).toBe("completed");
     expect(peerInitial.robustness.computed).toBe(true);
   } else {
@@ -587,7 +589,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
   expect(peerSubmissionResponse.status()).toBe(202);
   const peerSubmitted = await peerSubmissionResponse.json() as typeof evidence;
   expect(peerSubmitted.robustness.job_id).toBeTruthy();
-  if (resumeProjectId) expect(peerSubmitted.robustness.cache_hit).toBe(true);
+  if (resumeProjectId && peerAlreadyCompleted) expect(peerSubmitted.robustness.cache_hit).toBe(true);
   await expect.poll(async () => {
     const current = await request.get(peerEvidencePath, {
       params: { result_id: peerResultId },
@@ -641,7 +643,30 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
   const peerStressSettings = peerStress?.settings ?? [];
   expect(selectedStressSettings.length).toBeGreaterThan(0);
   expect(peerStressSettings.length).toBe(selectedStressSettings.length);
+  // Fold-local selection can choose the same strategy for both candidates.
+  // The frozen replay isolates the submitted configuration on common data.
+  const selectedFrozen = evidence.robustness.diagnostic_whole_development_replay;
+  const peerFrozen = peerCompleted.robustness.diagnostic_whole_development_replay;
+  expect(selectedFrozen).toMatchObject({
+    status: "COMPUTED",
+    scope: "complete_development_range_in_sample",
+    eligible_for_candidate_gates: false,
+    holdout_exposed: false,
+  });
+  expect(peerFrozen).toMatchObject({
+    status: "COMPUTED",
+    scope: "complete_development_range_in_sample",
+    eligible_for_candidate_gates: false,
+    holdout_exposed: false,
+    source_dataset_identity: selectedFrozen?.source_dataset_identity,
+    start: selectedFrozen?.start,
+    end_exclusive: selectedFrozen?.end_exclusive,
+  });
   const materiallyDifferent = [
+    [selectedFrozen?.flow_adjusted_return, peerFrozen?.flow_adjusted_return],
+    [selectedFrozen?.realized_pnl, peerFrozen?.realized_pnl],
+    [selectedFrozen?.completed_cycles, peerFrozen?.completed_cycles],
+    [selectedFrozen?.max_drawdown, peerFrozen?.max_drawdown],
     [selectedMetrics?.flow_adjusted_return, peerMetrics?.flow_adjusted_return],
     [selectedMetrics?.expanding_return, peerMetrics?.expanding_return],
     [selectedMetrics?.max_drawdown, peerMetrics?.max_drawdown],
@@ -692,7 +717,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
     "#evidence-artifact-record-walk_forward_BTCEUR_rolling_primary",
   );
   await expect(selectedWalkForwardRecord.getByText(walkForwardAudit!.artifact_identity!, { exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Ticket 17 binding and identities" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Robustness binding and identities" })).toBeVisible();
   await expect(page.getByText(evidence.binding_status, { exact: true })).toBeVisible();
   await page.getByRole("navigation", { name: "Result sections" })
     .getByRole("link", { name: "Compare" }).click();

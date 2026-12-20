@@ -31,7 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -49,7 +49,8 @@ from gridlab.runtime.contracts import (
     TestnetExecution,
     TestnetOrderUpdate,
 )
-from gridlab.runtime.isolated import (
+from gridlab.runtime.testnet_identity import TestnetAccountMarker, TestnetGeneration
+from gridlab.runtime.contracts import (
     AdapterDispatchResult,
     CommandAcknowledgement,
     CommandDispatchObservation,
@@ -170,40 +171,6 @@ class BinanceTestnetCredential:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class TestnetAccountMarker:
-    """A full REST account snapshot paired with its contemporaneous open orders.
-
-    ``known_order_ids`` means the venue orders present in that ``/openOrders``
-    observation. It is not a durable registry of orders that later become
-    terminal.
-    """
-
-    __test__ = False
-
-    schema_version: str
-    account_type: str
-    update_time_ms: int
-    known_order_ids: tuple[str, ...]
-    balances_digest: str
-
-    def __post_init__(self) -> None:
-        if self.schema_version != "testnet-account-marker/v1":
-            raise ValueError("unsupported testnet account marker schema")
-        if not isinstance(self.account_type, str) or not self.account_type:
-            raise ValueError("testnet account marker requires an account type")
-        if type(self.update_time_ms) is not int or self.update_time_ms < 0:
-            raise ValueError("testnet account marker update time must be non-negative")
-        known_order_ids = tuple(self.known_order_ids)
-        if any(not isinstance(order_id, str) or not order_id for order_id in known_order_ids):
-            raise ValueError("testnet account marker order IDs must be non-empty strings")
-        object.__setattr__(self, "known_order_ids", tuple(sorted(set(known_order_ids))))
-
-    @property
-    def marker_id(self) -> str:
-        return content_identity("testnet-account-marker/v1", self)
-
-
 def testnet_account_marker_from_rest_snapshot(
     account_payload: Mapping[str, object],
     open_orders: Iterable[TestnetOrderUpdate],
@@ -256,65 +223,7 @@ def testnet_account_marker_from_rest_snapshot(
     )
 
 
-testnet_account_marker_from_rest_snapshot.__test__ = False
-
-
-@dataclass(frozen=True, slots=True)
-class TestnetGeneration:
-    """The uninterrupted evidence scope of one Testnet credential + account.
-
-    A Testnet reset (Binance periodically wipes virtual accounts) begins a new
-    generation. Prior generations are archived, never rewritten, and evidence
-    from different generations must not be spliced together.
-    """
-
-    __test__ = False
-
-    schema_version: str
-    generation_id: str
-    credential_fingerprint: str
-    key_vault_version: str
-    origin_marker_id: str
-    established_at: DomainTime
-    predecessor_generation_id: str | None
-    reset_detected: bool
-    closure_reason: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.schema_version != "testnet-credential-generation/v1":
-            raise ValueError("unsupported testnet generation schema")
-        if not self.generation_id.startswith("sha256:"):
-            raise ValueError("testnet generation requires a deterministic identity")
-        if not self.credential_fingerprint.startswith("sha256:"):
-            raise ValueError("testnet generation requires a credential fingerprint")
-        if not self.origin_marker_id.startswith("sha256:"):
-            raise ValueError("testnet generation requires an origin marker")
-
-    def closed(self, *, reason: str) -> TestnetGeneration:
-        return TestnetGeneration(
-            schema_version=self.schema_version,
-            generation_id=self.generation_id,
-            credential_fingerprint=self.credential_fingerprint,
-            key_vault_version=self.key_vault_version,
-            origin_marker_id=self.origin_marker_id,
-            established_at=self.established_at,
-            predecessor_generation_id=self.predecessor_generation_id,
-            reset_detected=self.reset_detected,
-            closure_reason=reason,
-        )
-
-    def to_payload(self) -> dict[str, object]:
-        return {
-            "schema_version": self.schema_version,
-            "generation_id": self.generation_id,
-            "credential_fingerprint": self.credential_fingerprint,
-            "key_vault_version": self.key_vault_version,
-            "origin_marker_id": self.origin_marker_id,
-            "established_at": self.established_at.identity_payload(),
-            "predecessor_generation_id": self.predecessor_generation_id,
-            "reset_detected": self.reset_detected,
-            "closure_reason": self.closure_reason,
-        }
+vars(testnet_account_marker_from_rest_snapshot)["__test__"] = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,9 +249,9 @@ class TestnetGenerationObservation:
             raise ValueError("reconciliation observation must pair its decision and reason")
         if self.reset_detected and self.reconciliation_required:
             raise ValueError("a reset observation cannot also be an unresolved divergence")
-        if not self.previous_marker_id.startswith("sha256:") or not self.observed_marker_id.startswith(
+        if not self.previous_marker_id.startswith(
             "sha256:"
-        ):
+        ) or not self.observed_marker_id.startswith("sha256:"):
             raise ValueError("generation observation requires marker identities")
 
 
@@ -422,7 +331,10 @@ class TestnetGenerationLedger:
             raise TypeError("Testnet generation restore requires a Binance Testnet credential")
         if type(generation) is not TestnetGeneration:
             raise TypeError("persisted Testnet generation has an invalid type")
-        if type(origin_marker) is not TestnetAccountMarker or type(latest_marker) is not TestnetAccountMarker:
+        if (
+            type(origin_marker) is not TestnetAccountMarker
+            or type(latest_marker) is not TestnetAccountMarker
+        ):
             raise TypeError("persisted Testnet generation requires origin and latest markers")
         fingerprint = credential.credential_fingerprint
         if (
@@ -435,11 +347,15 @@ class TestnetGenerationLedger:
         if generation.closure_reason is not None:
             raise TestnetAdmissionError("a closed Testnet generation cannot be restored")
         if generation.origin_marker_id != origin_marker.marker_id:
-            raise TestnetAdmissionError("persisted Testnet origin marker does not match its generation")
+            raise TestnetAdmissionError(
+                "persisted Testnet origin marker does not match its generation"
+            )
         if origin_marker.account_type != latest_marker.account_type:
             raise TestnetAdmissionError("persisted Testnet markers have different account types")
         if latest_marker.update_time_ms < origin_marker.update_time_ms:
-            raise TestnetAdmissionError("persisted latest Testnet marker predates its generation origin")
+            raise TestnetAdmissionError(
+                "persisted latest Testnet marker predates its generation origin"
+            )
         if generation.generation_id != _generation_identity(
             credential_fingerprint=generation.credential_fingerprint,
             key_vault_version=generation.key_vault_version,
@@ -454,7 +370,9 @@ class TestnetGenerationLedger:
             if type(item) is not TestnetGeneration:
                 raise TypeError("persisted archived Testnet generations have an invalid type")
             if item.generation_id in archived_ids or item.generation_id == generation.generation_id:
-                raise TestnetAdmissionError("persisted Testnet generation history contains duplicates")
+                raise TestnetAdmissionError(
+                    "persisted Testnet generation history contains duplicates"
+                )
             archived_ids.add(item.generation_id)
             if (
                 item.credential_fingerprint != fingerprint
@@ -472,8 +390,13 @@ class TestnetGenerationLedger:
         for previous, following in zip(archived_generations, archived_generations[1:]):
             if following.predecessor_generation_id != previous.generation_id:
                 raise TestnetAdmissionError("persisted Testnet generation history is discontinuous")
-        if archived_generations and generation.predecessor_generation_id != archived_generations[-1].generation_id:
-            raise TestnetAdmissionError("persisted Testnet predecessor does not match archived history")
+        if (
+            archived_generations
+            and generation.predecessor_generation_id != archived_generations[-1].generation_id
+        ):
+            raise TestnetAdmissionError(
+                "persisted Testnet predecessor does not match archived history"
+            )
 
         ledger = cls(credential)
         ledger._current = generation
@@ -697,6 +620,7 @@ class TestnetStartRefusal(ValueError):
             "credentials_included": False,
         }
 
+
 @dataclass(frozen=True, slots=True)
 class TestnetPlanOrderTerms:
     """Secret-free exact order terms shown in a Testnet plan preview."""
@@ -915,18 +839,30 @@ class TestnetPlanPreview:
         )
         if self.intent_fingerprint != expected_fingerprint:
             raise ValueError("preview intent fingerprint does not match its exact order terms")
-        context = (self.run_id, self.allocation_id, self.configuration_id, self.risk_limits_identity)
+        context = (
+            self.run_id,
+            self.allocation_id,
+            self.configuration_id,
+            self.risk_limits_identity,
+        )
         if any(value is not None for value in context):
             if any(not isinstance(value, str) or not value for value in context):
-                raise ValueError("Testnet plan context identities must be all present or all absent")
+                raise ValueError(
+                    "Testnet plan context identities must be all present or all absent"
+                )
             for value, name in zip(
                 context,
                 ("run ID", "allocation ID", "configuration ID", "risk limits identity"),
             ):
                 _require_sha256(cast(str, value), name=name)
-        if any(item.command_schema_version == "runtime-command-intent/v3" for item in self.order_intents):
+        if any(
+            item.command_schema_version == "runtime-command-intent/v3"
+            for item in self.order_intents
+        ):
             if any(value is None for value in context):
-                raise ValueError("canonical v3 previews require run, allocation, configuration, and risk identities")
+                raise ValueError(
+                    "canonical v3 previews require run, allocation, configuration, and risk identities"
+                )
 
     @property
     def preview_digest(self) -> str:
@@ -1023,8 +959,12 @@ class TestnetPlanPreview:
             venue_rules_id=cast(str, payload["venue_rules_id"]),
             rung_count=cast(int, payload["rung_count"]),
             gross_base=_exact_decimal_from_payload(payload["gross_base"], field_name="gross_base"),
-            gross_quote=_exact_decimal_from_payload(payload["gross_quote"], field_name="gross_quote"),
-            previewed_at=_domain_time_from_payload(payload["previewed_at"], field_name="previewed_at"),
+            gross_quote=_exact_decimal_from_payload(
+                payload["gross_quote"], field_name="gross_quote"
+            ),
+            previewed_at=_domain_time_from_payload(
+                payload["previewed_at"], field_name="previewed_at"
+            ),
             expires_at=_domain_time_from_payload(payload["expires_at"], field_name="expires_at"),
             order_intents=order_intents,
             intent_fingerprint=intent_fingerprint,
@@ -1266,20 +1206,28 @@ class TestnetPlanAuthorization:
             raise ValueError("authorization requires an operator identity")
         if self.expires_at.value <= self.confirmed_at.value:
             raise ValueError("authorization must expire after confirmation")
-        object.__setattr__(self, "allowed_intent_fingerprints", tuple(self.allowed_intent_fingerprints))
+        object.__setattr__(
+            self, "allowed_intent_fingerprints", tuple(self.allowed_intent_fingerprints)
+        )
         if self.schema_version == "testnet-plan-authorization/v1":
-            if self.intent_fingerprint is not None or self.allowed_intent_fingerprints or any(
-                value is not None
-                for value in (
-                    self.run_id,
-                    self.allocation_id,
-                    self.configuration_id,
-                    self.risk_limits_identity,
+            if (
+                self.intent_fingerprint is not None
+                or self.allowed_intent_fingerprints
+                or any(
+                    value is not None
+                    for value in (
+                        self.run_id,
+                        self.allocation_id,
+                        self.configuration_id,
+                        self.risk_limits_identity,
+                    )
                 )
             ):
                 raise ValueError("legacy v1 authorization cannot carry version 2 intent membership")
             if self._authorization_identity() != self.authorization_id:
-                raise ValueError("authorization ID does not match its immutable scope and membership")
+                raise ValueError(
+                    "authorization ID does not match its immutable scope and membership"
+                )
             return
         if self.intent_fingerprint is None:
             raise ValueError("version 2 authorization requires an intent fingerprint")
@@ -1293,10 +1241,17 @@ class TestnetPlanAuthorization:
         )
         if self.intent_fingerprint != expected_fingerprint:
             raise ValueError("authorization membership does not match its intent fingerprint")
-        context = (self.run_id, self.allocation_id, self.configuration_id, self.risk_limits_identity)
+        context = (
+            self.run_id,
+            self.allocation_id,
+            self.configuration_id,
+            self.risk_limits_identity,
+        )
         if any(value is not None for value in context):
             if any(not isinstance(value, str) or not value for value in context):
-                raise ValueError("authorization context identities must be all present or all absent")
+                raise ValueError(
+                    "authorization context identities must be all present or all absent"
+                )
             for value, name in zip(
                 context,
                 ("run ID", "allocation ID", "configuration ID", "risk limits identity"),
@@ -1422,7 +1377,10 @@ class TestnetPlanAuthorization:
             or (run_id is not None and run_id != self.run_id)
             or (allocation_id is not None and allocation_id != self.allocation_id)
             or (configuration_id is not None and configuration_id != self.configuration_id)
-            or (risk_limits_identity is not None and risk_limits_identity != self.risk_limits_identity)
+            or (
+                risk_limits_identity is not None
+                and risk_limits_identity != self.risk_limits_identity
+            )
         ):
             return False
         try:
@@ -1521,7 +1479,9 @@ class TestnetPlanAuthorization:
             epoch_id=cast(str, payload["epoch_id"]),
             generation_id=cast(str, payload["generation_id"]),
             operator_id=cast(str, payload["operator_id"]),
-            confirmed_at=_domain_time_from_payload(payload["confirmed_at"], field_name="confirmed_at"),
+            confirmed_at=_domain_time_from_payload(
+                payload["confirmed_at"], field_name="confirmed_at"
+            ),
             expires_at=_domain_time_from_payload(payload["expires_at"], field_name="expires_at"),
             intent_fingerprint=intent_fingerprint,
             allowed_intent_fingerprints=allowed,
@@ -1530,6 +1490,32 @@ class TestnetPlanAuthorization:
             configuration_id=cast(str | None, payload.get("configuration_id")),
             risk_limits_identity=cast(str | None, payload.get("risk_limits_identity")),
         )
+
+
+class _ConsequenceBindings(TypedDict):
+    schema_version: str
+    original_authorization_id: str
+    original_preview_digest: str
+    generation_id: str
+    run_id: str
+    allocation_id: str
+    configuration_id: str
+    risk_limits_identity: str
+    source_execution_identity: str
+    source_trade_id: int
+    source_execution_side: str
+    source_account_scope_id: str
+    source_managed_order_id: str
+    source_symbol: str
+    symbol: str
+    cause_id: str
+    rung_id: str
+    paired_rung_id: str
+    role: str
+    intent_command_id: str
+    intent_fingerprint: str
+    issued_at: DomainTime
+    expires_at: DomainTime
 
 
 @dataclass(frozen=True, slots=True)
@@ -1602,10 +1588,14 @@ class TestnetPlanConsequenceAuthorization:
             raise ValueError("consequence proof role must be a paired SELL or replacement BUY")
         if self.source_symbol != self.symbol:
             raise ValueError("source fill symbol must match the paired order symbol")
-        if not isinstance(self.issued_at, DomainTime) or not isinstance(self.expires_at, DomainTime):
+        if not isinstance(self.issued_at, DomainTime) or not isinstance(
+            self.expires_at, DomainTime
+        ):
             raise TypeError("consequence proof times must be DomainTime values")
         if self.issued_at.value > self.expires_at.value:
-            raise ValueError("consequence proof cannot be issued after its original authorization expires")
+            raise ValueError(
+                "consequence proof cannot be issued after its original authorization expires"
+            )
         if self._proof_identity() != self.proof_id:
             raise ValueError("consequence proof ID does not match its immutable bindings")
 
@@ -1661,15 +1651,14 @@ class TestnetPlanConsequenceAuthorization:
         """
 
         if authorization.schema_version != "testnet-plan-authorization/v2":
-            raise TestnetAuthorizationError("follow-on orders require a version 2 plan authorization")
-        if any(
-            value is None
-            for value in (
-                authorization.run_id,
-                authorization.allocation_id,
-                authorization.configuration_id,
-                authorization.risk_limits_identity,
+            raise TestnetAuthorizationError(
+                "follow-on orders require a version 2 plan authorization"
             )
+        if (
+            authorization.run_id is None
+            or authorization.allocation_id is None
+            or authorization.configuration_id is None
+            or authorization.risk_limits_identity is None
         ):
             raise TestnetAuthorizationError("follow-on orders require full plan context identities")
         exact = intent.exact_order_intent
@@ -1685,7 +1674,9 @@ class TestnetPlanConsequenceAuthorization:
             or intent.active_epoch_id != authorization.epoch_id
             or intent.strategy_intent_id != exact.strategy_intent_id
         ):
-            raise TestnetAuthorizationError("follow-on intent is not a canonical paired consequence")
+            raise TestnetAuthorizationError(
+                "follow-on intent is not a canonical paired consequence"
+            )
         if (
             type(source_execution) is not TestnetExecution
             or source_execution.environment != "testnet"
@@ -1695,15 +1686,17 @@ class TestnetPlanConsequenceAuthorization:
         ):
             raise TestnetAuthorizationError("source fill is outside the authorized Testnet scope")
         if (
-            (exact.role == "paired_sell" and (intent.side != "SELL" or source_execution.side != "BUY"))
-            or (
-                exact.role == "replacement_buy"
-                and (intent.side != "BUY" or source_execution.side != "SELL")
-            )
+            exact.role == "paired_sell"
+            and (intent.side != "SELL" or source_execution.side != "BUY")
+        ) or (
+            exact.role == "replacement_buy"
+            and (intent.side != "BUY" or source_execution.side != "SELL")
         ):
             raise TestnetAuthorizationError("follow-on side does not match its source fill role")
         if source_execution.received_time.value > issued_at.value:
-            raise TestnetAuthorizationError("consequence proof predates its authenticated source fill")
+            raise TestnetAuthorizationError(
+                "consequence proof predates its authenticated source fill"
+            )
         if not authorization.covers(
             epoch_id=intent.active_epoch_id,
             generation_id=authorization.generation_id,
@@ -1726,15 +1719,15 @@ class TestnetPlanConsequenceAuthorization:
             raise TestnetAdmissionError(f"follow-on intent violates venue rules: {exc}") from exc
         if terms.intent_fingerprint in authorization.allowed_intent_fingerprints:
             raise TestnetAuthorizationError("initial-plan intents do not need a consequence proof")
-        values: dict[str, object] = {
+        values: _ConsequenceBindings = {
             "schema_version": "testnet-plan-consequence-authorization/v1",
             "original_authorization_id": authorization.authorization_id,
             "original_preview_digest": authorization.preview_digest,
             "generation_id": authorization.generation_id,
-            "run_id": cast(str, authorization.run_id),
-            "allocation_id": cast(str, authorization.allocation_id),
-            "configuration_id": cast(str, authorization.configuration_id),
-            "risk_limits_identity": cast(str, authorization.risk_limits_identity),
+            "run_id": authorization.run_id,
+            "allocation_id": authorization.allocation_id,
+            "configuration_id": authorization.configuration_id,
+            "risk_limits_identity": authorization.risk_limits_identity,
             "source_execution_identity": source_execution.execution_identity,
             "source_trade_id": source_execution.trade_id,
             "source_execution_side": source_execution.side,
@@ -1797,7 +1790,10 @@ class TestnetPlanConsequenceAuthorization:
             or (run_id is not None and run_id != self.run_id)
             or (allocation_id is not None and allocation_id != self.allocation_id)
             or (configuration_id is not None and configuration_id != self.configuration_id)
-            or (risk_limits_identity is not None and risk_limits_identity != self.risk_limits_identity)
+            or (
+                risk_limits_identity is not None
+                and risk_limits_identity != self.risk_limits_identity
+            )
         ):
             return False
         exact = intent.exact_order_intent
@@ -1872,9 +1868,7 @@ class TestnetPlanConsequenceAuthorization:
         }
 
     @classmethod
-    def from_payload(
-        cls, payload: Mapping[str, object]
-    ) -> TestnetPlanConsequenceAuthorization:
+    def from_payload(cls, payload: Mapping[str, object]) -> TestnetPlanConsequenceAuthorization:
         expected = {
             "schema_version",
             "proof_id",
@@ -2329,10 +2323,14 @@ def decode_testnet_account_state(
     for raw_balance in raw_balances:
         if not isinstance(raw_balance, Mapping):
             raise ValueError("Testnet account balance row must be an object")
-        asset_field, free_field, locked_field = ("a", "f", "l") if is_stream_event else (
-            "asset",
-            "free",
-            "locked",
+        asset_field, free_field, locked_field = (
+            ("a", "f", "l")
+            if is_stream_event
+            else (
+                "asset",
+                "free",
+                "locked",
+            )
         )
         asset = _required_text(raw_balance, asset_field)
         if asset in seen_assets:
@@ -2348,7 +2346,7 @@ def decode_testnet_account_state(
     update_field = "u" if is_stream_event else "updateTime"
     exchange_update_time = _domain_time_from_field(event_payload, update_field)
     payload_hash = _source_payload_sha256(payload, source_payload)
-    source_identity_payload = {
+    source_identity_payload: dict[str, str | DomainTime] = {
         "environment": "testnet",
         "account_scope_id": account_scope_id,
         "generation_id": generation_id,
@@ -2571,10 +2569,16 @@ _AMBIGUOUS_CODES = {
 
 
 def _acknowledged_venue_order_id(
-    body: Mapping[str, object], *, client_id_field: str, expected_client_id: str
+    body: Mapping[str, object],
+    *,
+    client_id_field: str,
+    expected_client_id: str,
+    expected_symbol: str,
 ) -> str | None:
     """Keep the native venue identity separate from either client ID."""
-    if body.get(client_id_field) != expected_client_id:
+    if body.get(client_id_field) != expected_client_id or (
+        "symbol" in body and body.get("symbol") != expected_symbol
+    ):
         return None
     try:
         order_id = _required_identifier(body, "orderId")
@@ -2584,21 +2588,24 @@ def _acknowledged_venue_order_id(
 
 
 def _classify_order_response(
-    response: TestnetHttpResponse, *, client_order_id: str
+    response: TestnetHttpResponse, *, client_order_id: str, symbol: str
 ) -> _Classification:
     body = response.json_body if isinstance(response.json_body, Mapping) else None
     if response.status_code == 200 and body is not None and "status" in body:
         status = str(body.get("status"))
-        if status in _REJECTED_ORDER_STATUSES:
-            return _Classification(
-                _Outcome.REJECTED, VenueOrderState.REJECTED, None, "venue_rejected"
-            )
         venue_order_id = _acknowledged_venue_order_id(
-            body, client_id_field="clientOrderId", expected_client_id=client_order_id
+            body,
+            client_id_field="clientOrderId",
+            expected_client_id=client_order_id,
+            expected_symbol=symbol,
         )
         if venue_order_id is None:
             return _Classification(
                 _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "unverified_order_identity"
+            )
+        if status in _REJECTED_ORDER_STATUSES:
+            return _Classification(
+                _Outcome.REJECTED, VenueOrderState.REJECTED, None, "venue_rejected"
             )
         if status in _FILLED_ORDER_STATUSES:
             return _Classification(
@@ -2623,14 +2630,17 @@ def _classify_order_response(
 
 
 def _classify_cancel_response(
-    response: TestnetHttpResponse, *, client_order_id: str
+    response: TestnetHttpResponse, *, client_order_id: str, symbol: str
 ) -> _Classification:
     body = response.json_body if isinstance(response.json_body, Mapping) else None
     if response.status_code == 200 and body is not None and "status" in body:
         status = str(body.get("status"))
         if status in _CANCELLED_ORDER_STATUSES:
             venue_order_id = _acknowledged_venue_order_id(
-                body, client_id_field="origClientOrderId", expected_client_id=client_order_id
+                body,
+                client_id_field="origClientOrderId",
+                expected_client_id=client_order_id,
+                expected_symbol=symbol,
             )
             if venue_order_id is None:
                 return _Classification(
@@ -2709,7 +2719,9 @@ class BinanceTestnetAdapter:
         if rules.environment != "testnet":
             raise TestnetAdmissionError("testnet adapter requires testnet venue rules")
         transport_base_url = getattr(transport, "base_url", None)
-        parsed_transport = urlsplit(transport_base_url) if isinstance(transport_base_url, str) else None
+        parsed_transport = (
+            urlsplit(transport_base_url) if isinstance(transport_base_url, str) else None
+        )
         credential_host = (urlsplit(credential.rest_base_url).hostname or "").lower()
         transport_host = (
             (parsed_transport.hostname or "").lower() if parsed_transport is not None else ""
@@ -2760,7 +2772,9 @@ class BinanceTestnetAdapter:
                     "DELETE", "/api/v3/order", query=query, api_key=self._credential.api_key
                 )
                 classification = _classify_cancel_response(
-                    response, client_order_id=client_order_id
+                    response,
+                    client_order_id=client_order_id,
+                    symbol=self._symbol,
                 )
             else:
                 query = self._signed(
@@ -2776,7 +2790,11 @@ class BinanceTestnetAdapter:
                 response = self._transport.request(
                     "POST", "/api/v3/order", query=query, api_key=self._credential.api_key
                 )
-                classification = _classify_order_response(response, client_order_id=client_order_id)
+                classification = _classify_order_response(
+                    response,
+                    client_order_id=client_order_id,
+                    symbol=self._symbol,
+                )
         except TestnetSigningError as exc:
             # A plan that violates the discovered venue rules must never be sent.
             raise TestnetAdmissionError(f"command violates venue rules: {exc}") from exc
@@ -2856,9 +2874,7 @@ class BinanceTestnetAdapter:
             params,
             secret=self._credential.api_secret,
             timestamp_ms=binance_timestamp_ms(
-                self._clock.now()
-                if self._clock is not None
-                else dispatched_at
+                self._clock.now() if self._clock is not None else dispatched_at
             ),
             recv_window_ms=self._recv_window_ms,
         )

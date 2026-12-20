@@ -173,8 +173,15 @@ class PaperCapitalSafetyPolicy:
             "proposed_maximum_inventory",
             "maximum_planned_inventory",
         )
-        if any(not isinstance(payload[name], dict) for name in exact_fields):
-            raise ValueError("Paper capital policy exact values must be typed payloads")
+        exact: dict[str, dict[str, object]] = {}
+        for name in exact_fields:
+            value = payload[name]
+            if not isinstance(value, dict):
+                raise ValueError("Paper capital policy exact values must be typed payloads")
+            exact[name] = value
+        order_limit = payload["local_simulator_max_order_count"]
+        if type(order_limit) is not int:
+            raise ValueError("local simulator order limit must be within the supported range 1..20")
         result = cls(
             run_id=str(payload["run_id"]),
             allocation_id=str(payload["allocation_id"]),
@@ -182,21 +189,17 @@ class PaperCapitalSafetyPolicy:
             base_asset=str(payload["base_asset"]),
             quote_asset=str(payload["quote_asset"]),
             source_commitment_identity=str(payload["source_commitment_identity"]),
-            source_commitment_value=ExactDecimal.from_payload(payload["source_commitment_value"]),
-            capital_envelope=ExactDecimal.from_payload(payload["capital_envelope"]),
-            fee_reserve=ExactDecimal.from_payload(payload["fee_reserve"]),
-            projected_obligation_fees=ExactDecimal.from_payload(
-                payload["projected_obligation_fees"]
-            ),
-            projected_terminal_fees=ExactDecimal.from_payload(payload["projected_terminal_fees"]),
+            source_commitment_value=ExactDecimal.from_payload(exact["source_commitment_value"]),
+            capital_envelope=ExactDecimal.from_payload(exact["capital_envelope"]),
+            fee_reserve=ExactDecimal.from_payload(exact["fee_reserve"]),
+            projected_obligation_fees=ExactDecimal.from_payload(exact["projected_obligation_fees"]),
+            projected_terminal_fees=ExactDecimal.from_payload(exact["projected_terminal_fees"]),
             proposed_maximum_inventory=ExactDecimal.from_payload(
-                payload["proposed_maximum_inventory"]
+                exact["proposed_maximum_inventory"]
             ),
-            maximum_planned_inventory=ExactDecimal.from_payload(
-                payload["maximum_planned_inventory"]
-            ),
+            maximum_planned_inventory=ExactDecimal.from_payload(exact["maximum_planned_inventory"]),
             simulator_policy_identity=str(payload["simulator_policy_identity"]),
-            local_simulator_max_order_count=payload["local_simulator_max_order_count"],
+            local_simulator_max_order_count=order_limit,
         )
         if payload["identity"] != result.identity:
             raise ValueError("Paper capital policy identity differs from payload")

@@ -1,4 +1,4 @@
-"""Independent Spot Testnet REST quote evidence for a bridged public generation."""
+"""Independent Spot Testnet REST quote evidence for a public depth generation."""
 
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -11,6 +11,7 @@ from gridlab.canonical._identity import content_identity
 from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
 from gridlab.runtime.binance_public import (
     BinanceConnectorIncident,
+    BinanceDepthSnapshotRecord,
     BinanceGenerationClosed,
     BinanceGenerationStarted,
     BinanceHttpResponse,
@@ -18,14 +19,15 @@ from gridlab.runtime.binance_public import (
     BinancePublicMarketEvent,
     parse_binance_depth_snapshot,
 )
-from gridlab.runtime.market_data import BestBidOffer, MarketEventKind
+from gridlab.runtime.market_data import BestBidOffer, DepthDecision, MarketEventKind
 from gridlab.runtime.testnet_private_api import TestnetApiError
 from gridlab.runtime.testnet_transport import TestnetTransportError
 
 TESTNET_REST_DEPTH_BBO_SCHEMA = "binance-testnet-rest-depth-bbo/v1"
 TESTNET_REST_DEPTH_BBO_STREAM = "depth-rest-bbo"
 TESTNET_DEPTH_BBO_MAX_ROUND_TRIP = timedelta(seconds=2)
-_REFRESH_AFTER = timedelta(seconds=3)
+_REFRESH_AFTER = timedelta(seconds=1.2)
+_FAILED_READ_INTERVAL_SECONDS = 3.0
 _MIN_GLOBAL_READ_INTERVAL_SECONDS = 1.0
 
 
@@ -39,7 +41,11 @@ def testnet_rest_depth_quote(
 ) -> BinancePublicMarketEvent:
     if not re.fullmatch(r"[A-Z0-9]{1,20}", symbol) or not generation_identity:
         raise ValueError("Testnet REST depth quote requires symbol and generation provenance")
-    if not timedelta(0) <= response_received_at.value - request_started_at.value < TESTNET_DEPTH_BBO_MAX_ROUND_TRIP:
+    if (
+        not timedelta(0)
+        <= response_received_at.value - request_started_at.value
+        < TESTNET_DEPTH_BBO_MAX_ROUND_TRIP
+    ):
         raise ValueError("Testnet REST depth quote has an invalid or expired request window")
     snapshot = parse_binance_depth_snapshot(
         BinanceHttpResponse(200, {}, source_payload.encode("utf-8")),
@@ -51,10 +57,14 @@ def testnet_rest_depth_quote(
     sides = []
     for levels in (snapshot.bids, snapshot.asks):
         indexed = {Decimal(price): (price, quantity) for price, quantity in levels}
-        if not indexed or len(indexed) != len(levels) or any(
-            Decimal(quantity) <= 0 for _, quantity in levels
+        if (
+            not indexed
+            or len(indexed) != len(levels)
+            or any(Decimal(quantity) <= 0 for _, quantity in levels)
         ):
-            raise ValueError("Testnet REST depth quote requires distinct positive levels on both sides")
+            raise ValueError(
+                "Testnet REST depth quote requires distinct positive levels on both sides"
+            )
         sides.append(indexed)
     bids, asks = sides
     best_bid, best_ask = max(bids), min(asks)
@@ -136,6 +146,7 @@ class _PendingQuote:
     previous: BinancePublicMarketEvent | None
     response: Future
     early_retry: bool
+    started: float
 
 
 class TestnetBBORefresh:
@@ -178,11 +189,27 @@ class TestnetBBORefresh:
         elif isinstance(record, BinanceConnectorIncident) and record.fatal:
             if record.generation_identity == self._generation:
                 self._reset(None)
+        elif isinstance(record, BinanceDepthSnapshotRecord):
+            snapshot = record.snapshot
+            if (
+                record.generation_identity == self._generation
+                and record.bridge_status is DepthDecision.ACCEPT
+                and snapshot.symbol in self._symbols
+            ):
+                # Quiet books may have an accepted bootstrap snapshot but no
+                # streamed diff. Use its sequence as the floor for fresh REST.
+                self._depth_sequence[snapshot.symbol] = max(
+                    snapshot.last_update_id,
+                    self._depth_sequence.get(snapshot.symbol, 0),
+                )
         elif isinstance(record, BinancePublicMarketEvent):
             if record.generation_identity != self._generation:
                 return False
             if record.kind is MarketEventKind.DEPTH_DIFF:
-                self._depth_sequence[record.symbol] = record.source_sequence
+                self._depth_sequence[record.symbol] = max(
+                    record.source_sequence,
+                    self._depth_sequence.get(record.symbol, 0),
+                )
             elif record.kind is MarketEventKind.BBO:
                 return self._select(record)
         return True
@@ -206,7 +233,9 @@ class TestnetBBORefresh:
                 if _quote_values(quote) != _quote_values(prior_quote):
                     self._record_outcome("conflicting_quote")
                     self._reset(None)
-                    raise ValueError("Testnet public sources conflict for the same order-book update")
+                    raise ValueError(
+                        "Testnet public sources conflict for the same order-book update"
+                    )
             if (
                 previous.source_sequence > record.source_sequence
                 or previous.received_time.value > record.received_time.value
@@ -237,11 +266,22 @@ class TestnetBBORefresh:
             else:
                 refusal = self._response_refusal(pending, quote)
                 if refusal is None:
+                    self._next_request_by_symbol.pop(pending.symbol, None)
                     self._record_outcome("accepted")
                     if pending.early_retry and self._observe is not None:
                         self._observe({"event": "rest_bbo_early_retry", "outcome": "accepted"})
                     return quote
                 self._record_outcome("superseded_or_expired", detail=refusal)
+                if refusal in {
+                    "older_than_observed_depth",
+                    "newer_quote_selected",
+                    "older_than_selected_mark",
+                }:
+                    # A successful response behind a moving book is not a
+                    # transport failure. Keep the global and venue cooldowns.
+                    self._next_request_by_symbol[pending.symbol] = (
+                        pending.started + _REFRESH_AFTER.total_seconds()
+                    )
                 if (
                     refusal == "older_than_observed_depth"
                     and pending.previous is not None
@@ -260,7 +300,9 @@ class TestnetBBORefresh:
                 retry_after = 120 if status_code == 418 else 60
             self._throttled_until = self._monotonic() + retry_after
 
-    def _response_refusal(self, pending: _PendingQuote, record: BinancePublicMarketEvent) -> str | None:
+    def _response_refusal(
+        self, pending: _PendingQuote, record: BinancePublicMarketEvent
+    ) -> str | None:
         quote = record.best_bid_offer
         assert quote is not None
         now = self._clock().value
@@ -293,24 +335,30 @@ class TestnetBBORefresh:
             current = self._quotes.get(symbol)
             return (
                 current.best_bid_offer.event_time.value.timestamp()
-                if current is not None else float("-inf")
+                if current is not None
+                else float("-inf")
             )
 
         for symbol in sorted(self._symbols, key=lambda symbol: (due(symbol), symbol)):
             previous = self._quotes.get(symbol)
             if started < self._next_request_by_symbol.get(symbol, 0.0):
                 continue
-            if previous is not None and now - previous.best_bid_offer.event_time.value < _REFRESH_AFTER:
+            if (
+                previous is not None
+                and now - previous.best_bid_offer.event_time.value < _REFRESH_AFTER
+            ):
                 continue
             self._next_request_at = started + _MIN_GLOBAL_READ_INTERVAL_SECONDS
-            self._next_request_by_symbol[symbol] = started + _REFRESH_AFTER.total_seconds()
+            self._next_request_by_symbol[symbol] = started + _FAILED_READ_INTERVAL_SECONDS
             deadline = started + TESTNET_DEPTH_BBO_MAX_ROUND_TRIP.total_seconds()
             future = self._submit(lambda: self._read(symbol, generation, deadline))
             early_retry = symbol in self._early_retry_symbols
             self._early_retry_symbols.discard(symbol)
             if early_retry and self._observe is not None:
                 self._observe({"event": "rest_bbo_early_retry", "outcome": "attempted"})
-            self._pending = _PendingQuote(symbol, generation, previous, future, early_retry)
+            self._pending = _PendingQuote(
+                symbol, generation, previous, future, early_retry, started
+            )
             return
 
     def _read(self, symbol: str, generation: str, deadline: float) -> BinancePublicMarketEvent:

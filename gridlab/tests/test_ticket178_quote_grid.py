@@ -70,6 +70,25 @@ def test_partial_execution_and_duplicate_rejection():
     assert sell.qty == bid.qty and sell.price == g.levels[bid.rung + 1]
 
 
+def test_quote_grid_rejects_unreconciled_events_without_mutating_the_book():
+    grid = warm("C")
+    bid = next(iter(grid.orders.values()))
+    orders = dict(grid.orders)
+    with pytest.raises(ValueError, match="invalid or duplicate fill"):
+        grid.fill(bid.key, bid.qty * 2, bid.price, D(0))
+    with pytest.raises(ValueError, match="limit violated"):
+        grid.fill(bid.key, bid.qty, bid.price + D(1), D(0))
+    with pytest.raises(ValueError, match="reconcile balances"):
+        grid.fill(bid.key, bid.qty, bid.price, grid.quote)
+    with pytest.raises(ValueError, match="unexpected cancellation"):
+        grid.cancelled(bid.key)
+    with pytest.raises(ValueError, match="missing closed minute"):
+        grid.close(61, D(80000), D(80000), D(80000))
+    assert grid.orders == orders
+    assert grid.minute == 59 and grid.quote == D(250) and grid.base == D(0)
+    assert not grid.partial and not grid.cancelling and not grid.lot_cost
+
+
 def test_budget_bootstrap_and_dust():
     from gridlab.canonical.quote_grid import GridBudget
 
@@ -142,3 +161,13 @@ def test_testnet_preview_uses_admitted_market_and_limits():
     source.market_gap_open = True
     with pytest.raises(ValueError):
         TestnetApplicationStartupSession.start_quote_grid_preview(source, "C")
+    source.market_gap_open = False
+    from dataclasses import fields
+    values = {field.name: getattr(source.config, field.name) for field in fields(source.config)}
+    for name in (
+        "max_managed_capital_usdt", "max_open_managed_orders",
+        "max_order_notional_usdt", "grid_quote_principal_usdt",
+    ):
+        source.config = NS(**{**values, name: None})
+        with pytest.raises(ValueError, match="quote grid needs"):
+            TestnetApplicationStartupSession.start_quote_grid_preview(source, "C")

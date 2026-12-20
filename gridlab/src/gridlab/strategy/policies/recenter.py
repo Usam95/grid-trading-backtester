@@ -1,4 +1,5 @@
 """Recenter policies: when to tear down and rebuild a drifting grid."""
+
 from __future__ import annotations
 
 from gridlab.strategy.policies.base import GridPlan
@@ -19,6 +20,7 @@ class DriftRecenter:
     working (all orders are on one side). This rebuilds the grid around the new
     price, the key mechanism that turns a static grid into a rolling/adaptive one.
     """
+
     __slots__ = ("drift_frac",)
 
     def __init__(self, drift_frac: float = 0.25) -> None:
