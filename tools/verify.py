@@ -226,10 +226,16 @@ def compose_commands(
             [
                 (executable, "tools/verify_frontend.py"),
                 _pytest_command(
-                    executable, marker="performance_budget", workers=None, coverage=False
+                    executable,
+                    marker="performance_budget",
+                    workers=None,
+                    coverage=False,
                 ),
                 _pytest_command(
-                    executable, marker="not performance_budget", workers=workers, coverage=True
+                    executable,
+                    marker="not performance_budget",
+                    workers=workers,
+                    coverage=True,
                 ),
                 (executable, "tools/check_quality_baseline.py", "--coverage"),
             ]

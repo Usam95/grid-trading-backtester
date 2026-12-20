@@ -159,7 +159,9 @@ def test_full_retains_branch_coverage_and_browser_verification() -> None:
     assert "--durations=10" in pytest_command
     assert pytest_command[pytest_command.index("-m", 3) + 1] == "not performance_budget"
     performance_command = next(
-        command for command in commands if command[2:5] == ("pytest", "-m", "performance_budget")
+        command
+        for command in commands
+        if command[2:5] == ("pytest", "-m", "performance_budget")
     )
     assert "-n" not in performance_command
     assert not any(part.startswith("--cov") for part in performance_command)
