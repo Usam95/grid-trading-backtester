@@ -939,8 +939,16 @@ def test_restart_reconciles_owned_orders_without_resuming_or_changing_deadline(t
     io = FixtureVenue(manifest, directory)
 
     class InterruptedApplication(CampaignApplication):
+        def _run_until_deadline(self, *args):
+            reason = super()._run_until_deadline(*args)
+            # The scripted clock reaches the deadline without waiting for the
+            # real display writer. Drain it before injecting owner process loss.
+            if self._display.pending is not None:
+                self._display.pending.result(timeout=5)
+            return reason
+
         def closeout(self, routes, reason):
-            assert reason == "deadline"
+            assert reason == "deadline", self.status.get("failure_sites")
             raise OSError("recorded process loss before closeout")
 
     def application(*args):
