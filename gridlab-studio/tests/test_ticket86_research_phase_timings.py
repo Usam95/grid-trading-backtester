@@ -120,7 +120,7 @@ def test_timing_recorder_overhead_is_bounded() -> None:
     data = _normalise_bars(_raw_bars(fixture_bars, seed=86))
     replay_passes = 200
 
-    def run_plain() -> float:
+    def replay() -> float:
         return sum(
             sum(candle.close for candle in data.as_list())
             for _ in range(replay_passes)
@@ -129,14 +129,11 @@ def test_timing_recorder_overhead_is_bounded() -> None:
     def run_timed() -> float:
         recorder = ResearchTimingRecorder()
         with recorder.phase("canonical_replay"):
-            result = sum(
-                sum(candle.close for candle in data.as_list())
-                for _ in range(replay_passes)
-            )
+            result = replay()
         recorder.finalize(status="COMPLETED")
         return result
 
-    run_plain()
+    replay()
     run_timed()
     plain_samples: list[float] = []
     timed_samples: list[float] = []
@@ -151,11 +148,11 @@ def test_timing_recorder_overhead_is_bounded() -> None:
     # one replay does not determine the comparison for the entire benchmark.
     for repetition in range(20):
         if repetition % 2 == 0:
-            plain_result, plain_seconds = measure(run_plain)
+            plain_result, plain_seconds = measure(replay)
             timed_result, timed_seconds = measure(run_timed)
         else:
             timed_result, timed_seconds = measure(run_timed)
-            plain_result, plain_seconds = measure(run_plain)
+            plain_result, plain_seconds = measure(replay)
         assert timed_result == plain_result
         plain_samples.append(plain_seconds)
         timed_samples.append(timed_seconds)
