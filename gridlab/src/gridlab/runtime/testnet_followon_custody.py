@@ -41,7 +41,61 @@ def _proven_rejected_sell(db, grid_id, order):
     )
 
 
-def retain_stopped_campaign(source, ledger, custody):
+def _proven_undispatched_sell(db, grid, order):
+    """Prove that a canonical BTC paired SELL never obtained dispatch authority."""
+    if (
+        grid["symbol"] != "BTCUSDT"
+        or order.state.value != "ACTIVE"
+        or order.side != "SELL"
+        or order.cumulative_base_quantity
+        or order.cumulative_net_base_quantity
+    ):
+        return False
+    matches = [row for row in grid["orders"] if row["managed_order_id"] == order.order_id]
+    if len(matches) != 1:
+        return False
+    row = matches[0]
+    if (
+        row.get("execution_state") != "INTERNAL_OBLIGATION"
+        or row.get("reservations") != []
+        or any(
+            key not in row or row[key] is not None
+            for key in ("command_id", "client_order_id", "venue_order_id", "dispatch_state")
+        )
+    ):
+        return False
+    if db.execute(
+        "SELECT 1 FROM testnet_admission_order_owners WHERE managed_order_id=?",
+        (order.order_id,),
+    ).fetchone():
+        return False
+    if db.execute(
+        "SELECT 1 FROM testnet_admission_outbox "
+        "WHERE json_extract(command_json, '$.managed_order_id')=?",
+        (order.order_id,),
+    ).fetchone():
+        return False
+    # A missing owner row cannot hide an attempted or ambiguous placement.
+    if db.execute(
+        "SELECT 1 FROM testnet_campaign_dispatch_facts f "
+        "LEFT JOIN testnet_admission_order_owners o ON o.command_id=f.command_id "
+        "LEFT JOIN testnet_admission_outbox b ON b.command_id=f.command_id "
+        "WHERE f.state NOT IN ('ACKNOWLEDGED','REJECTED') "
+        "OR o.command_id IS NULL OR b.command_id IS NULL "
+        "OR o.campaign_id!=f.campaign_id OR o.generation_id!=f.account_generation_id "
+        "OR o.grid_id!=f.grid_id OR o.symbol!=f.symbol "
+        "OR json_extract(b.command_json, '$.managed_order_id') IS NOT o.managed_order_id"
+    ).fetchone():
+        return False
+    return not (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='testnet_exit_transmissions'"
+        ).fetchone()
+        and db.execute("SELECT 1 FROM testnet_exit_transmissions LIMIT 1").fetchone()
+    )
+
+
+def retain_stopped_campaign(source, ledger, custody, *, allow_internal_btc_sell=False):
     """Verify all postings, native balances and paired lots. Grants no orders."""
     database = (source / "campaign.sqlite3").resolve()
     _require(
@@ -81,6 +135,18 @@ def retain_stopped_campaign(source, ledger, custody):
         "account movements differ",
     )
     refs = ledger["posting_references"]
+    if allow_internal_btc_sell:
+        _require(
+            not any(
+                ledger[key]
+                for key in (
+                    "conflict_execution_ids",
+                    "quarantined_command_ids",
+                    "unresolved_execution_ids",
+                )
+            ),
+            "terminal executions or commands are unresolved",
+        )
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         refused = [
             json.loads(row[0])["reason"]
@@ -99,6 +165,7 @@ def retain_stopped_campaign(source, ledger, custody):
         }
         _require(len(batches) == len(refs), "posting count differs")
         protected = []
+        internal_sells = set()
         for grid in ledger["grids"]:
             state = AllocationProjection.initial(grid["run_id"], grid["allocation_id"])
             for ref in (r for r in refs if r["allocation_id"] == grid["allocation_id"]):
@@ -124,8 +191,12 @@ def retain_stopped_campaign(source, ledger, custody):
                 "projection differs",
             )
             for order in state.managed_orders:
+                internal = allow_internal_btc_sell and _proven_undispatched_sell(db, grid, order)
+                if internal:
+                    internal_sells.add(order.order_id)
                 _require(
-                    order.state.value in {"CANCELLED", "FILLED"}
+                    internal
+                    or order.state.value in {"CANCELLED", "FILLED"}
                     or (
                         order.state.value == "ACTIVE"
                         and _proven_rejected_sell(db, grid["grid_id"], order)
@@ -142,9 +213,13 @@ def retain_stopped_campaign(source, ledger, custody):
                 _require(len(pairs) == 1, "lot lacks unique paired obligation")
                 pair = pairs[0]
                 order = state.managed_order(pair.paired_order_id)
-                terminal_or_rejected = order.state.value == "CANCELLED" or (
-                    order.state.value == "ACTIVE"
-                    and _proven_rejected_sell(db, grid["grid_id"], order)
+                terminal_or_rejected = (
+                    order.order_id in internal_sells
+                    or order.state.value == "CANCELLED"
+                    or (
+                        order.state.value == "ACTIVE"
+                        and _proven_rejected_sell(db, grid["grid_id"], order)
+                    )
                 )
                 _require(
                     terminal_or_rejected
@@ -162,6 +237,11 @@ def retain_stopped_campaign(source, ledger, custody):
                         quantity=str(qty),
                         paired_order_id=pair.paired_order_id,
                         order_authority=False,
+                        **(
+                            {"paired_sell_dispatch": "PROVEN_NOT_DISPATCHED"}
+                            if order.order_id in internal_sells
+                            else {}
+                        ),
                     )
                 )
             asset = grid["symbol"][:-4]
@@ -175,6 +255,17 @@ def retain_stopped_campaign(source, ledger, custody):
                     projection_fingerprint=fingerprint,
                     lots=lots,
                 )
+            )
+        if allow_internal_btc_sell:
+            _require(
+                len(internal_sells) == 1
+                and sum(
+                    lot.get("paired_sell_dispatch") == "PROVEN_NOT_DISPATCHED"
+                    for grid in protected
+                    for lot in grid["lots"]
+                )
+                == 1,
+                "expected exactly one protected internal BTC paired SELL",
             )
     digest = hashlib.sha256((source / "financial-terminal.json").read_bytes()).hexdigest()
     return dict(

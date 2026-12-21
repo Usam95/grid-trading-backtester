@@ -444,3 +444,52 @@ def test_rejected_sell_requires_unbound_definitive_dispatch():
     order.cumulative_base_quantity = Decimal("0.1")
     assert not _proven_rejected_sell(db, "g", order)
     db.close()
+
+
+@pytest.mark.parametrize("journal_state", ["clean", "outbox", "owner", "orphan_dispatch", "exit"])
+def test_internal_btc_sell_requires_absence_of_any_dispatch_path(journal_state):
+    import sqlite3
+    from contextlib import closing
+
+    from gridlab.runtime.testnet_followon_custody import _proven_undispatched_sell
+
+    order = SimpleNamespace(
+        side="SELL",
+        order_id="paired-sell",
+        state=SimpleNamespace(value="ACTIVE"),
+        cumulative_base_quantity=0,
+        cumulative_net_base_quantity=0,
+    )
+    row = {
+        "managed_order_id": order.order_id,
+        "execution_state": "INTERNAL_OBLIGATION",
+        "reservations": [],
+        "command_id": None,
+        "client_order_id": None,
+        "venue_order_id": None,
+        "dispatch_state": None,
+    }
+    grid = {"symbol": "BTCUSDT", "orders": [row]}
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+            CREATE TABLE testnet_admission_order_owners
+            (command_id, campaign_id, generation_id, grid_id, symbol, managed_order_id);
+            CREATE TABLE testnet_admission_outbox (command_id, command_json);
+            CREATE TABLE testnet_campaign_dispatch_facts
+            (command_id, campaign_id, account_generation_id, grid_id, symbol, state);
+        """)
+        statements = {
+            "outbox": """INSERT INTO testnet_admission_outbox
+                VALUES ('sell','{"managed_order_id":"paired-sell"}')""",
+            "owner": """INSERT INTO testnet_admission_order_owners
+                VALUES ('sell','run','generation','btc','BTCUSDT','paired-sell')""",
+            "orphan_dispatch": """INSERT INTO testnet_campaign_dispatch_facts
+                VALUES ('sell','run','generation','btc','BTCUSDT','ACKNOWLEDGED')""",
+            "exit": """CREATE TABLE testnet_exit_transmissions (source);
+                INSERT INTO testnet_exit_transmissions VALUES ('old-lot');""",
+        }
+        if journal_state != "clean":
+            db.executescript(statements[journal_state])
+        assert _proven_undispatched_sell(db, grid, order) is (journal_state == "clean")
+        row["client_order_id"] = "bound-client-order"
+        assert not _proven_undispatched_sell(db, grid, order)

@@ -661,6 +661,14 @@ def _five_grid_predecessor(authority: Path, owner: str):
         custody = _read_json(source / "retained-custody.json")
         if ledger.get("executions"):
             site = status.get("failure_site") or {}
+            completed_below_readiness = (
+                status.get("reason") == "deadline"
+                and status.get("readiness_passed") is False
+                and marker.get("readiness_passed") is False
+                and marker.get("duration_seconds") == _STAGES["stage-b-followon"][1]
+                and isinstance(status.get("terminal_report_manifest"), str)
+                and bool(status["terminal_report_manifest"])
+            )
             if not (
                 status.get("campaign_id") == ledger.get("campaign_id") == marker["campaign_id"]
                 and status.get("state") == "STOPPED"
@@ -675,6 +683,7 @@ def _five_grid_predecessor(authority: Path, owner: str):
                         and status.get("detail")
                         == "follow-on order was rejected or lacks a proven venue acknowledgment"
                     )
+                    or completed_below_readiness
                 )
                 and status.get("reconciled") is True
                 and status.get("order_authority") is False
@@ -693,6 +702,22 @@ def _five_grid_predecessor(authority: Path, owner: str):
                         and o.get("dispatch_state") == "REJECTED"
                         and o.get("venue_order_id") is None
                     )
+                    or (
+                        completed_below_readiness
+                        and g["symbol"] == "BTCUSDT"
+                        and o["state"] == "ACTIVE"
+                        and o.get("side") == "SELL"
+                        and o.get("execution_state") == "INTERNAL_OBLIGATION"
+                        and all(
+                            key in o and o[key] is None
+                            for key in (
+                                "command_id",
+                                "client_order_id",
+                                "venue_order_id",
+                                "dispatch_state",
+                            )
+                        )
+                    )
                     for g in ledger["grids"]
                     for o in g["orders"]
                 )
@@ -700,7 +725,9 @@ def _five_grid_predecessor(authority: Path, owner: str):
                 raise CampaignBlocked("five-grid filled retry lacks terminal custody")
             from gridlab.runtime.testnet_followon_custody import retain_stopped_campaign
 
-            return retain_stopped_campaign(source, ledger, custody)
+            return retain_stopped_campaign(
+                source, ledger, custody, allow_internal_btc_sell=completed_below_readiness
+            )
         if not (
             status.get("campaign_id") == ledger.get("campaign_id") == marker["campaign_id"]
             and status.get("state") == "STOPPED"
