@@ -201,6 +201,8 @@ def test_shakedown_preset_passes_canonical_capital_and_buy_principal_checks():
         capital=replace(
             capital(),
             capital_envelope=configuration.maximum_quote_capital,
+            committed_principal=paper_launch.SHAKEDOWN_QUOTE_ALLOCATION,
+            fee_reserve=configuration.fee_reserve,
             exposure_increasing_buy_principals=(configuration.fixed_quote_principal,),
         )
     )

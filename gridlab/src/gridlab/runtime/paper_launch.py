@@ -125,6 +125,7 @@ MAX_BUFFERED_MARKET_FRAMES = 1024
 MAX_BUFFERED_MARKET_BYTES = 2 * 1024 * 1024
 ADAPTATION_CANDLE_COUNT = 5
 SHAKEDOWN_CAPITAL = ExactDecimal.parse("500", kind="quote_quantity")
+SHAKEDOWN_QUOTE_ALLOCATION = ExactDecimal.parse("400", kind="quote_quantity")
 SHAKEDOWN_FEE_RESERVE = ExactDecimal.parse("25", kind="quote_quantity")
 SHAKEDOWN_PRINCIPAL = ExactDecimal.parse(str(MVP_MAX_BUY_PRINCIPAL), kind="quote_quantity")
 SHAKEDOWN_FEE_RATE = Decimal("0.001")
@@ -248,6 +249,7 @@ def engineering_paper_shakedown_configuration(
         {
             "evidence_authority": "NON_QUALIFYING",
             "capital_envelope": SHAKEDOWN_CAPITAL,
+            "opening_grid_allocation": SHAKEDOWN_QUOTE_ALLOCATION,
             "fee_reserve": SHAKEDOWN_FEE_RESERVE,
             "fixed_quote_principal": SHAKEDOWN_PRINCIPAL,
             "maximum_runtime_seconds": MAX_SHAKEDOWN_SECONDS,
@@ -533,7 +535,7 @@ def launch_local_engineering_paper(
                 "base_asset": PAPER_BASE_ASSET,
                 "quote_asset": PAPER_QUOTE_ASSET,
                 "initial_base_holdings": SHAKEDOWN_INITIAL_BASE,
-                "initial_quote_holdings": SHAKEDOWN_CAPITAL,
+                "initial_quote_holdings": SHAKEDOWN_QUOTE_ALLOCATION,
                 "authority": "explicit-local-engineering-paper-virtual-allocation",
             },
         )
@@ -561,9 +563,9 @@ def launch_local_engineering_paper(
             allocation_id=allocation_id,
             allocation_source_identity=allocation_source_identity,
             base_allocation_commitment=SHAKEDOWN_INITIAL_BASE,
-            quote_allocation_commitment=SHAKEDOWN_CAPITAL,
+            quote_allocation_commitment=SHAKEDOWN_QUOTE_ALLOCATION,
             initial_base_holdings=SHAKEDOWN_INITIAL_BASE,
-            initial_quote_holdings=SHAKEDOWN_CAPITAL,
+            initial_quote_holdings=SHAKEDOWN_QUOTE_ALLOCATION,
         )
         assert epoch.plan.maximum_planned_inventory is not None
         capital_policy = PaperCapitalSafetyPolicy(
@@ -573,7 +575,7 @@ def launch_local_engineering_paper(
             base_asset=PAPER_BASE_ASSET,
             quote_asset=PAPER_QUOTE_ASSET,
             source_commitment_identity=allocation_source_identity,
-            source_commitment_value=SHAKEDOWN_CAPITAL,
+            source_commitment_value=SHAKEDOWN_QUOTE_ALLOCATION,
             capital_envelope=SHAKEDOWN_CAPITAL,
             fee_reserve=SHAKEDOWN_FEE_RESERVE,
             projected_obligation_fees=ExactDecimal.parse("1", kind="quote_quantity"),
@@ -632,7 +634,7 @@ def launch_local_engineering_paper(
         allocation = runtime.allocation_projection()
         if (
             allocation.balance(PAPER_BASE_ASSET) != Decimal("0")
-            or allocation.balance(PAPER_QUOTE_ASSET) != SHAKEDOWN_CAPITAL.decimal
+            or allocation.balance(PAPER_QUOTE_ASSET) != SHAKEDOWN_QUOTE_ALLOCATION.decimal
         ):
             raise RuntimeError("persisted simulated balances differ from the explicit preset")
 
@@ -1298,10 +1300,10 @@ def _runtime_seed(
     )
     loss = LossFacts(
         schema_version="loss-facts/v1",
-        initial_equity=SHAKEDOWN_CAPITAL,
-        risk_day_baseline=SHAKEDOWN_CAPITAL,
-        run_high_water_mark=SHAKEDOWN_CAPITAL,
-        conservative_liquidation_equity=SHAKEDOWN_CAPITAL,
+        initial_equity=SHAKEDOWN_QUOTE_ALLOCATION,
+        risk_day_baseline=SHAKEDOWN_QUOTE_ALLOCATION,
+        run_high_water_mark=SHAKEDOWN_QUOTE_ALLOCATION,
+        conservative_liquidation_equity=SHAKEDOWN_QUOTE_ALLOCATION,
         prior_daily_loss_latched=False,
         prior_run_drawdown_latched=False,
         guardrail_recovery_approved=False,
@@ -1848,7 +1850,7 @@ def _startup_failure_report(
         "virtual_allocation_preset": {
             "maximum_quote_capital": str(SHAKEDOWN_CAPITAL.decimal),
             "initial_base_holdings": str(SHAKEDOWN_INITIAL_BASE.decimal),
-            "initial_quote_holdings": str(SHAKEDOWN_CAPITAL.decimal),
+            "initial_quote_holdings": str(SHAKEDOWN_QUOTE_ALLOCATION.decimal),
             "effects_committed": False,
         },
         "market": {
