@@ -6,6 +6,10 @@
 
 **Status:** ready-for-agent
 
+## Azure pilot boundary
+
+Full release qualification and general forward-migration support remain mandatory for formal 33 and 35. The isolated engineering pilot uses the scoped package checks in 110 and combined verification in 183. Limit that route to fresh isolated state or a verified compatible pilot restore. Block an incompatible upgrade and require a reviewed migration before proceeding. Pilot evidence grants no formal release acceptance.
+
 - [ ] One clean local qualification command runs all applicable formatting, lint, typing, architecture, unit/property/state/replay/contract/fault, coverage, dependency, licence, secret, and vulnerability gates.
 - [ ] Critical paths meet their accepted branch threshold and production code its overall threshold without using percentages to excuse missing semantic cases.
 - [ ] The manifest binds source, authoritative version, dependency locks, toolchain, schemas, migrations, configuration contracts, tests/results, SBOM/inventory, scans, and final archive hash.

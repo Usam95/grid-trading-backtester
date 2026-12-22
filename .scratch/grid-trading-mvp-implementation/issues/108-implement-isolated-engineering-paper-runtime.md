@@ -8,6 +8,10 @@ weakened by this ticket.
 
 **Status:** claimed
 
+## Concurrent Azure collection scope
+
+Complete the existing single-symbol, 30-minute real-feed acceptance with verified frozen recovery and unchanged three-second freshness gates. Preserve the journal and capture any active, paused and excluded intervals. This unblocks 181. Multi-symbol operation belongs to 181 and collection belongs to 180.
+
 ## Objective
 
 Implement an additive, local-only `ENGINEERING_PAPER` profile that consumes

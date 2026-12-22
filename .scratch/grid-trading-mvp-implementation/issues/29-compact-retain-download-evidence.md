@@ -6,6 +6,10 @@
 
 **Status:** ready-for-agent
 
+## Concurrent Azure collection scope
+
+Define bounded retention for logs, metrics and raw market data. Ticket 182 requires verified offload of all replay-required segments before local expiry. Test interrupted upload, missing acknowledgements, exhaustion warnings and protected holds. Reconstructable depth and trade continuity must survive compaction.
+
 - [x] Compaction preserves every required type, value, count, identity, sequence, ordering, and manifest dependency and performs reader/checksum verification before raw replacement deletion.
 - [x] Journal/authoritative, promotion, one-year diagnostic, metrics, collected-log, local-buffer, and temporary evidence receive their exact retention classes and clocks.
 - [x] Content-identity references, open runs/incidents/reconciliations, activation/promotion authority, migrations/restores, and authenticated holds prevent premature expiry.

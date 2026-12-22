@@ -2,6 +2,10 @@
 
 **Type:** runtime / Binance Spot Testnet / execution accounting / reconciliation
 **Status:** claimed
+
+## Concurrent Azure collection scope
+
+Preserve authenticated execution, generation, custody, STOP and predecessor evidence for 183. The six-hour Testnet result is a baseline for campaign behavior. Its disabled trade streams leave market recording to 180. Verify that recorder backpressure and Paper failures cannot authorize, duplicate or renew Testnet submissions.
 **Blocked by:** None
 **Related background:** [Ticket 27 — Testnet adapter](27-qualify-binance-testnet-adapter.md) (resolved); [Ticket 108 — isolated ENGINEERING_PAPER runtime](108-implement-isolated-engineering-paper-runtime.md) (claimed, unresolved; this ticket does not accept or close it).
 

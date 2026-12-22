@@ -6,6 +6,10 @@
 
 **Status:** ready-for-agent
 
+## Azure pilot boundary
+
+This migration and legacy-removal work remains a prerequisite for formal 32. The bounded CLI pilot uses the existing runtime and requires no frontend removal or legacy parity decision. Ticket 183 verifies exactly what is shipped. Record any newly discovered dependency on a legacy implementation before proceeding.
+
 - [ ] A dependency/usage inventory proves no canonical consumer still relies on the targeted old semantic or frontend path.
 - [ ] Canonical shared scenarios and retained characterization cases pass before and after removal with approved differences explicitly recorded.
 - [ ] No duplicate sizing, fill, accounting, lifecycle, reconciliation, risk, or candidate-selection rule remains outside its owning contract.
