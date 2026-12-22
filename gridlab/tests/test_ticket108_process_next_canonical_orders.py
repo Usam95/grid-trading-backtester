@@ -1015,9 +1015,9 @@ def test_batch_reuses_simulator_state_without_losing_market_observations(
             execution_policy=booted.execution_policy,
         ).load()
     assert snapshot is not None
-    assert {f"BTCEUR:{aggregate_id}" for aggregate_id in range(24, 28)} <= set(
-        snapshot.engineering_seen_aggregate_ids
-    )
+    assert tuple(entry.item.market_event.aggregate_id for entry in entries) == (24, 25, 26, 27)
+    assert snapshot.engineering_seen_aggregate_ids == ()
+    assert snapshot.engineering_sequences_by_generation == ((booted.generation.source_identity, 27),)
     assert not snapshot.state.fills
 
 
@@ -1067,7 +1067,7 @@ def test_batch_discards_simulator_mutated_before_savepoint_rollback(tmp_path, mo
         ).load()
     assert snapshot is not None
     assert "BTCEUR:24" not in snapshot.engineering_seen_aggregate_ids
-    assert "BTCEUR:25" in snapshot.engineering_seen_aggregate_ids
+    assert snapshot.engineering_sequences_by_generation == ((booted.generation.source_identity, 25),)
     assert not snapshot.state.fills
 
 
@@ -1685,6 +1685,19 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
     assert tuple(booted.runtime.pending_ingress()) == ()
     assert booted.runtime.allocation_projection().fills == ()
     assert booted.runtime.allocation_projection().fingerprint == previous_allocation.fingerprint
+    from gridlab.runtime.paper import PaperSimulationEngine
+    from gridlab.runtime.paper_snapshot_codec import decode_snapshot
+
+    with booted.runtime._connect() as connection:
+        snapshot = decode_snapshot(connection.execute(
+            "SELECT payload FROM engineering_paper_snapshots"
+        ).fetchone()[0])
+    assert snapshot.engineering_seen_aggregate_ids == ()
+    assert snapshot.engineering_sequences_by_generation == ((booted.generation.source_identity, 47),)
+    restored = PaperSimulationEngine.restore(snapshot)
+    assert restored.process_market_event(records[0]) == ()
+    assert restored.snapshot() == snapshot
+    assert booted.ingress.admit(records[0], committed_at=at).duplicate
 
 
 def test_batch_mutated_cached_projection_is_reconstructed_from_storage(tmp_path, monkeypatch):
