@@ -515,7 +515,7 @@ def test_deadline_finish_emits_final_checkpoint_with_unknown_unobserved_tail(tmp
     assert terminal["not_observed_seconds"] == 0
 
 
-@pytest.mark.parametrize("blocked,failures", [(9, 0), (12, 1)])
+@pytest.mark.parametrize("blocked,failures", [(9, 0), (12, 0), (40, 1)])
 def test_background_windows_contention_remains_bounded(tmp_path, monkeypatch, blocked, failures):
     import time
 
@@ -545,8 +545,8 @@ def test_background_windows_contention_remains_bounded(tmp_path, monkeypatch, bl
     monitor._atomic_write(path, {"samples": 2})
     result = monitor.snapshot()
     assert result["write_failures"] == failures
-    assert result["replace_retries"] == min(blocked, 11)
-    assert clock.monotonic - 100 < 0.9
+    assert result["replace_retries"] == min(blocked, 32 if failures == 0 else attempts - 1)
+    assert clock.monotonic - 100 < 3.0
     assert json.loads(path.read_text()) == {"samples": 2 - failures}
     assert not list(tmp_path.glob("*.tmp"))
     if failures:

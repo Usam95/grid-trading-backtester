@@ -65,6 +65,31 @@ def test_successor_rejects_unqualified_evidence(tmp_path, monkeypatch):
         app._five_grid_predecessor(marker, "owner")
 
 
+def test_unfilled_deadline_successor_requires_complete_unchanged_custody(tmp_path):
+    custody = {"order_authority": False, "inherited": {"outside_new_grids": True},
+               "balances": {"BTC": "0.001", "USDT": "100"}}
+    marker = {"stage": "stage-b-followon", "active": False, "qualified": False,
+              "campaign_id": "prior", "evidence_directory": str(tmp_path),
+              "readiness_passed": False, "duration_seconds": 21600,
+              "retained_custody": custody}
+    status = {"campaign_id": "prior", "state": "STOPPED", "reason": "deadline",
+              "readiness_passed": False, "terminal_report_manifest": "manifest",
+              "reconciled": True, "order_authority": False, "retained_custody": custody}
+    ledger = {"campaign_id": "prior", "source_coverage_complete": True,
+              "account_stop_state": {"status": "STOPPED"}, "executions": [],
+              "observed_account_balances": custody["balances"],
+              "grids": [{"orders": [{"state": "CANCELLED"}]}]}
+    for name, value in (("authority.json", marker), ("status.json", status),
+                        ("financial-terminal.json", ledger), ("retained-custody.json", custody),
+                        ("opening.json", {"account_owner": "owner"})):
+        (tmp_path / name).write_text(json.dumps(value), encoding="utf-8")
+    assert app._five_grid_predecessor(tmp_path / "authority.json", "owner") == custody
+    ledger["observed_account_balances"]["BTC"] = "0"
+    (tmp_path / "financial-terminal.json").write_text(json.dumps(ledger), encoding="utf-8")
+    with pytest.raises(CampaignBlocked):
+        app._five_grid_predecessor(tmp_path / "authority.json", "owner")
+
+
 def test_stopped_predecessor_carries_custody_and_trade_cursors_without_order_authority(
     tmp_path, monkeypatch
 ):

@@ -743,6 +743,14 @@ def _five_grid_predecessor(authority: Path, owner: str):
                     status.get("reason") == "CampaignBlocked"
                     and status.get("detail") == "shared authenticated evidence is stale at dispatch"
                 )
+                or (
+                    status.get("reason") == "deadline"
+                    and status.get("readiness_passed") is False
+                    and marker.get("readiness_passed") is False
+                    and marker.get("duration_seconds") == _STAGES["stage-b-followon"][1]
+                    and isinstance(status.get("terminal_report_manifest"), str)
+                    and bool(status["terminal_report_manifest"])
+                )
             )
             and status.get("reconciled") is True
             and status.get("order_authority") is False
@@ -966,6 +974,23 @@ class _ActiveReads:
                         transport=list(events),
                         owner_elapsed_ms=round((self.monotonic() - started) * 1000, 3),
                     )
+        self.prefetched = results
+
+    def prepare_five(self, cursors):
+        """Prefetch bounded pairs for a five-symbol overlap, retaining owner checks."""
+        if len(cursors) != 5 or self.attempts:
+            raise CampaignBlocked("five-symbol overlap requires a fresh read batch")
+        symbols = sorted(cursors)
+        results = {}
+        for offset in (0, 2):
+            batch = {symbol: cursors[symbol] for symbol in symbols[offset : offset + 2]}
+            reads = _ActiveReads(self.rest, self.service, self.monotonic)
+            try:
+                reads.prepare_pair(batch)
+            finally:
+                self.attempts.extend(reads.attempts)
+                self.samples.extend(reads.samples)
+            results.update(reads.prefetched)
         self.prefetched = results
 
     def drained(self, timeout: float) -> bool:
@@ -2980,6 +3005,8 @@ class CampaignApplication:
                             and len(self.opening_cursors) == 2
                         ):
                             reads.prepare_pair(self.opening_cursors)
+                        elif len(self.opening_cursors) == 5:
+                            reads.prepare_five(self.opening_cursors)
                         self._settlement_hold_sampled = False
                         overlap_result = self.reconcile(
                             on_symbol_complete=service_read, reads=reads

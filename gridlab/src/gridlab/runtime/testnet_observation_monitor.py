@@ -675,7 +675,7 @@ class TestnetObservationMonitor:
             self._closing_status = True
             self._pending_status = None
             self._status_wakeup.notify()
-        self._writer.join(timeout=1)
+        self._writer.join(timeout=4)
         if self._writer.is_alive():
             self._last_error = "status_writer_timeout"
             self._write_failures += 1
@@ -744,10 +744,10 @@ class TestnetObservationMonitor:
                 operation = "sync"
                 os.fsync(handle.fileno())
             operation = "replace"
-            # Keep the extra Windows sharing retries inside the one-second
-            # background drain budget. Checkpoint writes keep their old bound.
-            retry_until = time.monotonic() + 0.9
-            for attempt, retry_delay in enumerate((0.01, 0.02, 0.04, 0.08) + (0.1,) * 8):
+            # Background publication can wait for a transient Windows reader
+            # without delaying the runtime owner. Terminal drain remains bounded.
+            retry_until = time.monotonic() + 3.0
+            for attempt, retry_delay in enumerate((0.01, 0.02, 0.04, 0.08) + (0.1,) * 29):
                 try:
                     os.replace(temporary, destination)
                 except PermissionError as exc:
@@ -758,7 +758,7 @@ class TestnetObservationMonitor:
                     )
                     if attempt >= 7 and (
                         not windows_status
-                        or attempt == 11
+                        or attempt == 32
                         or time.monotonic() + retry_delay > retry_until
                     ):
                         raise

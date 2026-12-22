@@ -176,6 +176,61 @@ def test_paired_read_failure_discards_the_other_success():
     assert [row["operation"] for row in reads.attempts] == ["open_orders"] * 2
 
 
+def test_five_symbol_prefetch_is_bounded_to_pairs():
+    import time
+    from threading import Barrier, Lock
+    from types import SimpleNamespace
+    from gridlab.runtime.testnet_campaign_application import _ActiveReads
+    from test_ticket168_testnet_shared_admission import NOW
+
+    calls = []
+    lock = Lock()
+    barrier = Barrier(2, timeout=3)
+
+    class Rest:
+        def open_orders(self, **kwargs):
+            with lock:
+                calls.append(("open", kwargs["symbol"]))
+            barrier.wait()
+            return SimpleNamespace(received_at=NOW, body=kwargs)
+
+        def my_trades(self, **kwargs):
+            with lock:
+                calls.append(("trades", kwargs["symbol"]))
+            barrier.wait()
+            return SimpleNamespace(received_at=NOW, body=kwargs)
+
+    cursors = {symbol: None for symbol in ("ADA", "BTC", "ETH", "SOL", "XRP")}
+    reads = _ActiveReads(Rest(), lambda: None, time.monotonic)
+    reads.prepare_five(cursors)
+    assert len(calls) == 8
+    assert len(reads.prefetched) == 8
+    assert all(symbol != "XRP" for _, symbol in calls)
+    assert reads.drained(0)
+
+
+def test_five_symbol_prefetch_discards_first_pair_if_second_pair_fails():
+    import time
+    from types import SimpleNamespace
+    from gridlab.runtime.testnet_campaign_application import _ActiveReads
+    from test_ticket168_testnet_shared_admission import NOW
+
+    class Rest:
+        def open_orders(self, **kwargs):
+            if kwargs["symbol"] == "SOL":
+                raise TimeoutError("fixture")
+            return SimpleNamespace(received_at=NOW)
+
+        def my_trades(self, **kwargs):
+            return SimpleNamespace(received_at=NOW)
+
+    reads = _ActiveReads(Rest(), lambda: None, time.monotonic)
+    with pytest.raises(TimeoutError):
+        reads.prepare_five({symbol: None for symbol in ("ADA", "BTC", "ETH", "SOL", "XRP")})
+    assert reads.drained(0)
+    assert not reads.prefetched
+
+
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_paired_overlap_reads_drain_and_never_reuse_across_batches(interrupt):
     import time
