@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import pytest
 
 from gridlab.canonical.events import CanonicalEvent, DomainTime
 from gridlab.runtime.paper import (
@@ -107,8 +108,21 @@ def test_transition_request_is_not_activation_until_old_obligations_reconcile(tm
     assert projection.active_epoch_id == projection.engineering_paper_active_epoch.epoch_id
 
 
-def test_admitted_adaptation_observation_persists_transition_evaluation_across_reopen(tmp_path):
+@pytest.mark.parametrize("legacy_seed_flags", [False, True])
+def test_admitted_adaptation_observation_persists_transition_evaluation_across_reopen(
+    tmp_path, monkeypatch, legacy_seed_flags
+):
     """A confirmed change cancels an accepted BUY atomically, then reopens frozen."""
+    if legacy_seed_flags:
+        import test_ticket108_process_next_canonical_orders as fixture
+
+        original_seed = fixture.runtime_seed
+        monkeypatch.setattr(
+            fixture, "runtime_seed", lambda: replace(
+                original_seed(), request_submitted=False, cancellation_submitted=False,
+                reconciliation_complete=True, activation_committed=True,
+            ),
+        )
     booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
     runtime = booted.runtime
     old_epoch_id = booted.seed.active_epoch.epoch_id

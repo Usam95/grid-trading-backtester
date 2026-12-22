@@ -7260,6 +7260,7 @@ class SQLiteModeIsolatedRuntime:
         """Evaluate the active Paper epoch against canonical run and ledger facts."""
         from gridlab.accounting.allocation import Account, ManagedOrderState
         from gridlab.canonical.epoch_transition import (
+            EpochTransitionFacts,
             ManagedOrderState as TransitionOrderState,
             OldEpochOrder,
             PaperEpochTransitionBindingV2,
@@ -7339,11 +7340,18 @@ class SQLiteModeIsolatedRuntime:
         if admission_context is None:
             raise _PaperTransitionEvidenceRefusal("paper_transition_live_admission_context_missing")
         assert self._seed.safety is not None
-        facts = replace(
-            self._seed.transition_facts(observation),
+        if self._seed.bootstrap_evidence is None:
+            raise _PaperTransitionEvidenceRefusal("paper_transition_bootstrap_evidence_missing")
+        # Seed startup reconciliation describes the existing run. Construct
+        # replacement transition facts from the current journal state before
+        # canonical validation, so startup readiness cannot advance a phase.
+        facts = EpochTransitionFacts(
+            schema_version="epoch-transition-facts/v1",
             admission_context=admission_context,
             decision_time=safety.paper_decision_time,
             active_epoch=active_epoch,
+            observation=observation,
+            bootstrap_evidence=self._seed.bootstrap_evidence,
             active_epoch_started_at=state.active_epoch_started_at,
             last_transition_completed_at=state.last_transition_completed_at,
             transitions_in_current_day=(
@@ -7735,6 +7743,7 @@ class SQLiteModeIsolatedRuntime:
                 ingress_sequence=ingress_sequence,
                 committed_at=committed_at,
                 reason=reason,
+                reason_detail=str(refusal) if isinstance(refusal, ValueError) else None,
             )
 
         transition = evaluation.transition
@@ -7770,6 +7779,7 @@ class SQLiteModeIsolatedRuntime:
                     ingress_sequence=ingress_sequence,
                     committed_at=committed_at,
                     reason=reason,
+                    reason_detail=str(refusal) if isinstance(refusal, ValueError) else None,
                     transition_evaluation=transition.to_payload(),
                 )
         if state.phase is TransitionPhase.ACTIVE:
@@ -8008,6 +8018,7 @@ class SQLiteModeIsolatedRuntime:
         ingress_sequence: int,
         committed_at: DomainTime,
         reason: str,
+        reason_detail: str | None = None,
         transition_evaluation: dict[str, Any] | None = None,
         cancellation_batch_ids: tuple[str, ...] = (),
         cancelled_order_ids: tuple[str, ...] = (),
@@ -8028,6 +8039,8 @@ class SQLiteModeIsolatedRuntime:
             "draining_paired_order_ids": list(draining_paired_order_ids),
             "command_ids": [command.command_id for command in changed_commands],
         }
+        if reason_detail is not None:
+            payload["reason_detail"] = reason_detail
         entry = replace(
             entry,
             projection=replace(
