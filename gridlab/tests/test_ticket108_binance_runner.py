@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -22,6 +23,7 @@ from gridlab.runtime.isolated import RuntimePhase
 from gridlab.runtime.market_data import MarketAggregateTrade, MarketDataGeneration, MarketIncident
 from gridlab.runtime.binance_runner import BinancePublicRuntimeRunner
 from gridlab.runtime.paper import PaperModeAdapter
+from gridlab.runtime.paper_launch import _market_policy
 
 
 NOW = DomainTime(datetime(2026, 12, 4, tzinfo=timezone.utc))
@@ -409,6 +411,63 @@ def test_runner_explicitly_dispatches_and_processes_one_local_paper_acknowledgem
     assert (
         runtime.process_calls == 3
     )  # market drain and acknowledgement drain, including empty polls
+
+
+def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(monkeypatch):
+    monkeypatch.setattr("gridlab.runtime.binance_runner.MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE", 1)
+    current_generation = generation()
+    initial = aggregate_record(current_generation)
+    now = NOW
+    ready = []
+    dispatch_times = []
+
+    class Ingress(FakeIngress):
+        def admit(self, record, *, committed_at):
+            ready.append(record)
+            return super().admit(record, committed_at=committed_at)
+
+    class Runtime(FakeRuntime):
+        def process_next_batch(self, *, max_items, clock):
+            return tuple(
+                SimpleNamespace(item=SimpleNamespace(aggregate_trade_observation=ready.pop(0)))
+                for _ in range(max_items)
+            )
+
+        def dispatch_next(self, adapter, *, dispatched_at):
+            dispatch_times.append(dispatched_at)
+            return None
+
+    class Connector:
+        def records(self, **_):
+            nonlocal now
+            yield BinanceGenerationStarted(current_generation)
+            yield initial
+            now = DomainTime(NOW.value + timedelta(seconds=3.001))
+            yield BinanceConnectorIncident(
+                generation_identity=current_generation.source_identity,
+                incident=MarketIncident("AGGREGATE_TRADE_SOURCE_QUIET", "no fresh cursor"),
+                fatal=False,
+            )
+            yield initial
+            now = DomainTime(NOW.value + timedelta(seconds=4))
+            trade = replace(initial.observation.aggregate_trade, trade_time=now, received_time=now)
+            yield replace(
+                initial,
+                observation=replace(
+                    initial.observation, aggregate_trade=trade, response_received_at=now
+                ),
+            )
+
+    runner = BinancePublicRuntimeRunner(
+        connector=Connector(), ingress=Ingress(), runtime=Runtime(), clock=lambda: now,
+        paper_adapter=PaperModeAdapter(), paper_market_policy=_market_policy(),
+    )
+    result = runner.run(
+        operator_start_confirmed=True, stop_event=threading.Event(), max_records=10, max_seconds=1,
+    )
+    assert dispatch_times == [NOW, now]
+    assert result.trade_freshness_pauses == 1
+    assert result.trade_freshness_recoveries == 1
 
 
 def test_runner_never_dispatches_outbox_when_paper_adapter_is_omitted() -> None:

@@ -751,6 +751,7 @@ def launch_local_engineering_paper(
             paper_adapter=paper_adapter,
             safety_source_collector=safety_collector,
             safety_source_refresh_interval=timedelta(seconds=30),
+            paper_market_policy=plan.market_policy,
         )
         failure_stage = "active_runtime"
         try:
@@ -888,6 +889,7 @@ def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
         rest_poll_interval_seconds=1.0,
         rest_weight_budget_per_minute=240,
         max_pending_aggregate_events=256,
+        pause_on_quiet_source=True,
     )
 
 
@@ -1199,6 +1201,13 @@ def _await_live_kline_handoff(
         except StopIteration as exc:
             raise RuntimeError("Binance connector ended before the contiguous live Kline") from exc
         if isinstance(record, BinanceConnectorIncident):
+            if (
+                not record.fatal
+                and record.incident.kind == "AGGREGATE_TRADE_SOURCE_QUIET"
+                and record.generation_identity == generation.source_identity
+            ):
+                skipped_records += 1
+                continue
             raise RuntimeError(
                 f"Binance connector incident before Paper start: {record.incident.kind}: "
                 f"{record.incident.detail} (generation={record.generation_identity})"
@@ -1708,6 +1717,12 @@ def _collect_run_evidence(
             "active_runtime_duration_met_requested": requested_duration_met,
             "certified_30_minute_duration_met": _certified_duration_met(
                 measured_runtime_seconds, certified=active_runtime_certified, minimum_seconds=1800
+            ),
+            "trade_freshness_pauses": (
+                runner_result.trade_freshness_pauses if runner_result else None
+            ),
+            "trade_freshness_recoveries": (
+                runner_result.trade_freshness_recoveries if runner_result else None
             ),
             "maximum_duration_seconds": MAX_SHAKEDOWN_SECONDS,
             "maximum_runtime_records": MAX_RUN_RECORDS,

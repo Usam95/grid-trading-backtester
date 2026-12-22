@@ -13,6 +13,7 @@ from gridlab.canonical.events import DomainTime
 from gridlab.canonical.safety import SafetyPosture
 from gridlab.runtime.binance_ingress import BinancePublicMarketDataRuntimeIngress
 from gridlab.runtime.binance_public import (
+    BinanceAggregateTradeReconciliationPolicy,
     BinanceAggregateTradeObservationRecord,
     BinanceConnectorIncident,
     BinanceDepthSnapshotRecord,
@@ -99,6 +100,8 @@ class BinanceRunnerResult:
     start_confirmed: bool = False
     generation: MarketDataGeneration | None = None
     pre_evidence_records_discarded: int = 0
+    trade_freshness_pauses: int = 0
+    trade_freshness_recoveries: int = 0
 
 
 class BinanceOperatingInterval:
@@ -174,6 +177,7 @@ class BinancePublicRuntimeRunner:
         paper_adapter: PaperModeAdapter | None = None,
         safety_source_collector: BinanceSafetySourceCollector | None = None,
         safety_source_refresh_interval: timedelta | None = None,
+        paper_market_policy: BinanceAggregateTradeReconciliationPolicy | None = None,
     ) -> None:
         self._connector = connector
         self._ingress = ingress
@@ -182,6 +186,11 @@ class BinancePublicRuntimeRunner:
         if paper_adapter is not None and not isinstance(paper_adapter, PaperModeAdapter):
             raise TypeError("Paper dispatch requires the existing PaperModeAdapter")
         self._paper_adapter = paper_adapter
+        if paper_market_policy is not None and (
+            paper_adapter is None or not paper_market_policy.pause_on_quiet_source
+        ):
+            raise ValueError("trade freshness pause requires the local Paper composition")
+        self._paper_market_policy = paper_market_policy
         if (
             paper_adapter is not None
             and paper_adapter.execution_policy_identity is not None
@@ -307,6 +316,54 @@ class BinancePublicRuntimeRunner:
         pending_market_records: list[
             BinanceAggregateTradeObservationRecord | BinanceDepthDerivedBBOObservationRecord
         ] = []
+        market_policy = self._paper_market_policy
+        last_processed_trade: DomainTime | None = None
+        trade_freshness_paused = False
+        trade_freshness_pauses = 0
+        trade_freshness_recoveries = 0
+
+        def pause_for_trade_freshness() -> None:
+            nonlocal trade_freshness_paused, trade_freshness_pauses
+            if trade_freshness_paused:
+                return
+            trade_freshness_paused = True
+            trade_freshness_pauses += 1
+            if interval.started_at is not None:
+                # The wall-time watchdog keeps running, but a paused run cannot
+                # certify the requested uninterrupted operating duration.
+                interval.invalidate()
+                interval.finish()
+
+        def trade_is_current(at: DomainTime) -> bool:
+            if market_policy is None:
+                return True
+            if last_processed_trade is None or trade_freshness_paused:
+                return False
+            age = (at.value - last_processed_trade.value).total_seconds()
+            if not -market_policy.max_exchange_future_skew_seconds <= age <= (
+                market_policy.max_last_reconciled_aggregate_age_seconds
+            ):
+                pause_for_trade_freshness()
+                return False
+            return True
+
+        def note_processed_trade(entry) -> None:
+            nonlocal last_processed_trade, trade_freshness_paused, trade_freshness_recoveries
+            if market_policy is None:
+                return
+            item = getattr(entry, "item", None)
+            record = getattr(item, "aggregate_trade_observation", None)
+            if record is None:
+                return
+            last_processed_trade = record.observation.aggregate_trade.trade_time
+            age = (self._clock().value - last_processed_trade.value).total_seconds()
+            if (
+                trade_freshness_paused
+                and -market_policy.max_exchange_future_skew_seconds <= age
+                <= market_policy.max_last_reconciled_aggregate_age_seconds
+            ):
+                trade_freshness_paused = False
+                trade_freshness_recoveries += 1
 
         def enabled(projection) -> bool:
             return (
@@ -456,7 +513,10 @@ class BinancePublicRuntimeRunner:
                 and paper_dispatches < max_records
                 and ingress_items_processed < max_records
             ):
-                acknowledgement = self._runtime.dispatch_next(adapter, dispatched_at=self._clock())
+                dispatched_at = self._clock()
+                if not trade_is_current(dispatched_at):
+                    return
+                acknowledgement = self._runtime.dispatch_next(adapter, dispatched_at=dispatched_at)
                 if acknowledgement is None:
                     return
                 paper_dispatches += 1
@@ -483,6 +543,8 @@ class BinancePublicRuntimeRunner:
                 return
             if getattr(projection, "paper_initial_risk_baseline", None) is None:
                 return
+            if not trade_is_current(self._clock()):
+                return
             callback(self._clock())
             if not enabled(self._runtime.projection()):
                 raise RuntimeError(
@@ -499,7 +561,7 @@ class BinancePublicRuntimeRunner:
             else:
                 begin_operating()
 
-        def flush_market_observations() -> None:
+        def flush_market_observations(*, allow_paper_dispatch: bool = True) -> None:
             nonlocal observations_admitted, ingress_items_processed
             if not pending_market_records:
                 return
@@ -542,6 +604,9 @@ class BinancePublicRuntimeRunner:
                         processed_entries.append(entry)
                     entries = tuple(processed_entries)
                 ingress_items_processed += len(entries)
+                if allow_paper_dispatch:
+                    for entry in entries:
+                        note_processed_trade(entry)
                 if was_operating:
                     for entry in entries:
                         projection = getattr(entry, "projection", None)
@@ -549,13 +614,14 @@ class BinancePublicRuntimeRunner:
                             observe(projection)
                             if runtime_disabled.is_set():
                                 break
-                else:
+                elif allow_paper_dispatch:
                     maybe_start_after_baseline()
             if refusal is not None:
                 raise RuntimeError(
                     "Binance market-data ingress batch was refused by runtime backpressure"
                 )
-            drain_paper_outbox()
+            if allow_paper_dispatch:
+                drain_paper_outbox()
 
         def admit_safety_evidence(
             evidence: tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1],
@@ -661,6 +727,18 @@ class BinancePublicRuntimeRunner:
                     flush_market_observations()
                     break
                 records_seen += 1
+                if (
+                    market_policy is not None
+                    and isinstance(record, BinanceConnectorIncident)
+                    and not record.fatal
+                    and record.incident.kind == "AGGREGATE_TRADE_SOURCE_QUIET"
+                    and active_generation is not None
+                    and record.generation_identity == active_generation.source_identity
+                ):
+                    pause_for_trade_freshness()
+                    flush_market_observations(allow_paper_dispatch=False)
+                    last_processed_trade = None
+                    continue
                 if not isinstance(
                     record,
                     (
@@ -813,6 +891,8 @@ class BinancePublicRuntimeRunner:
             start_confirmed=started_from_frozen,
             generation=active_generation,
             pre_evidence_records_discarded=pre_evidence_records_discarded,
+            trade_freshness_pauses=trade_freshness_pauses,
+            trade_freshness_recoveries=trade_freshness_recoveries,
         )
 
 

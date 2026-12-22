@@ -1026,12 +1026,15 @@ class BinanceAggregateTradeReconciliationPolicy:
     rest_poll_interval_seconds: float
     rest_weight_budget_per_minute: int
     max_pending_aggregate_events: int
+    pause_on_quiet_source: bool = False
     schema_version: str = field(
         default="binance-aggregate-trade-reconciliation-policy/v1",
         init=False,
     )
 
     def __post_init__(self) -> None:
+        if type(self.pause_on_quiet_source) is not bool:
+            raise TypeError("aggregate quiet-source policy must be boolean")
         for field_name in (
             "max_aggregate_event_age_seconds",
             "max_websocket_receive_age_seconds",
@@ -1101,6 +1104,7 @@ class BinanceAggregateTradeReconciliationPolicy:
                 "rest_poll_interval_seconds": self.rest_poll_interval_seconds,
                 "rest_weight_budget_per_minute": self.rest_weight_budget_per_minute,
                 "max_pending_aggregate_events": self.max_pending_aggregate_events,
+                **({"pause_on_quiet_source": True} if self.pause_on_quiet_source else {}),
             },
         )
 
@@ -3442,6 +3446,7 @@ class BinanceAggregateTradeReconciliationState(str, Enum):
     CROSS_SOURCE_MATCHED = "CROSS_SOURCE_MATCHED"
     UNVERIFIED = "UNVERIFIED"
     STALE = "STALE"
+    QUIET = "QUIET"
     CONFLICT = "CONFLICT"
     UNRECOVERABLE = "UNRECOVERABLE"
 
@@ -3527,6 +3532,7 @@ class BinanceAggregateTradeReconciler:
         self._uncommitted_rest: dict[int, BinanceAggregateTradeRestObservation] = {}
         self._pending: dict[int, _PendingAggregateTrade] = {}
         self._has_cross_source_match = False
+        self._waiting_for_fresh_bootstrap = False
 
     @property
     def next_from_id(self) -> int | None:
@@ -3727,6 +3733,16 @@ class BinanceAggregateTradeReconciler:
                 now,
                 max_age=self.policy.max_rest_latest_trade_age_seconds,
             ):
+                if (
+                    self.policy.pause_on_quiet_source
+                    and not self._bootstrap_started
+                    and not self._pending
+                    and page.requested_from_id is None
+                    and trade_age_seconds > self.policy.max_rest_latest_trade_age_seconds
+                ):
+                    self._waiting_for_fresh_bootstrap = True
+                    self._detail = "waiting for a fresh REST bootstrap page"
+                    return self._result(now=now, monotonic_now=monotonic_now)
                 self._fail(
                     BinanceAggregateTradeReconciliationState.STALE,
                     "newest REST aggregate trade is stale or future-dated; "
@@ -3762,6 +3778,7 @@ class BinanceAggregateTradeReconciler:
             ):
                 return self._result(now=now, monotonic_now=monotonic_now)
             self._bootstrap_started = True
+            self._waiting_for_fresh_bootstrap = False
             self._anchor_trade = page.observations[-1].aggregate_trade
             self._cursor = self._anchor_trade.aggregate_id
             self._state = BinanceAggregateTradeReconciliationState.OBSERVED
@@ -3829,6 +3846,8 @@ class BinanceAggregateTradeReconciler:
     ) -> BinanceAggregateTradeReconciliationSnapshot:
         self._validate_now(now, monotonic_now)
         self._expire_pending(now, monotonic_now)
+        quiet = self._waiting_for_fresh_bootstrap
+        quiet_detail = self._detail
         if not self._failed and self._last_reconciled_trade is not None:
             trade_age_seconds = (
                 now.value - self._last_reconciled_trade.trade_time.value
@@ -3838,8 +3857,7 @@ class BinanceAggregateTradeReconciler:
                 now,
                 max_age=self.policy.max_last_reconciled_aggregate_age_seconds,
             ):
-                self._fail(
-                    BinanceAggregateTradeReconciliationState.STALE,
+                detail = (
                     "last reconciled aggregate trade is stale or future-dated; "
                     f"aggregate_id={self._last_reconciled_trade.aggregate_id}; "
                     f"trade_time={self._last_reconciled_trade.trade_time.value.isoformat()}; "
@@ -3848,10 +3866,21 @@ class BinanceAggregateTradeReconciler:
                     "maximum_age_seconds="
                     f"{self.policy.max_last_reconciled_aggregate_age_seconds:.6f}; "
                     f"maximum_future_skew_seconds="
-                    f"{self.policy.max_exchange_future_skew_seconds:.6f}",
+                    f"{self.policy.max_exchange_future_skew_seconds:.6f}"
                 )
+                if (
+                    self.policy.pause_on_quiet_source
+                    and self._overlap_verified
+                    and trade_age_seconds > self.policy.max_last_reconciled_aggregate_age_seconds
+                ):
+                    quiet = True
+                    quiet_detail = detail
+                else:
+                    self._fail(BinanceAggregateTradeReconciliationState.STALE, detail)
         if self._failed:
             state = self._state
+        elif quiet:
+            state = BinanceAggregateTradeReconciliationState.QUIET
         elif self._pending or not self._overlap_verified:
             state = BinanceAggregateTradeReconciliationState.OBSERVED
         elif self._has_cross_source_match:
@@ -3860,6 +3889,7 @@ class BinanceAggregateTradeReconciler:
             state = BinanceAggregateTradeReconciliationState.OBSERVED
         ready = (
             not self._failed
+            and not quiet
             and self._overlap_verified
             and not self._pending
             and self._last_reconciled_trade is not None
@@ -3883,7 +3913,7 @@ class BinanceAggregateTradeReconciler:
                 if self._last_reconciled_trade is not None
                 else None
             ),
-            detail=self._detail,
+            detail=quiet_detail if quiet and not self._failed else self._detail,
         )
 
     def _apply_anchor_overlap(
@@ -4499,6 +4529,8 @@ class _BinanceGenerationObservationPipeline:
         self._aggregate_event_observed = False
         self._failure: BinanceConnectorIncident | None = None
         self._failure_emitted = False
+        self._quiet = False
+        self._quiet_notice: BinanceConnectorIncident | None = None
         self._finished = False
 
     @property
@@ -4536,6 +4568,9 @@ class _BinanceGenerationObservationPipeline:
                 from_id=self._reconciler.next_from_id,
             )
         records.extend(self._take_failure())
+        if self._quiet_notice is not None:
+            records.append(self._quiet_notice)
+            self._quiet_notice = None
         return tuple(records)
 
     def install_depth_snapshot(
@@ -4630,7 +4665,11 @@ class _BinanceGenerationObservationPipeline:
                 monotonic_now=self._monotonic(),
             )
             self._check_aggregate_snapshot(snapshot)
-            if self._failure is None and not snapshot.locally_ready:
+            if self._failure is None and not snapshot.locally_ready and not (
+                snapshot.state is BinanceAggregateTradeReconciliationState.QUIET
+                and not snapshot.pending_aggregate_ids
+                and not check_depth_freshness
+            ):
                 self._fail(
                     "AGGREGATE_RECONCILIATION_NOT_READY",
                     snapshot.detail or "aggregate-trade reconciliation did not become ready",
@@ -4724,6 +4763,16 @@ class _BinanceGenerationObservationPipeline:
         snapshot: BinanceAggregateTradeReconciliationSnapshot,
         event_identity: str | None = None,
     ) -> None:
+        quiet = snapshot.state is BinanceAggregateTradeReconciliationState.QUIET
+        if quiet and not self._quiet:
+            self._quiet_notice = BinanceConnectorIncident(
+                generation_identity=self.generation.source_identity,
+                incident=MarketIncident(
+                    "AGGREGATE_TRADE_SOURCE_QUIET", snapshot.detail or "no fresh reconciled trade"
+                ),
+                fatal=False,
+            )
+        self._quiet = quiet
         if snapshot.state in {
             BinanceAggregateTradeReconciliationState.UNVERIFIED,
             BinanceAggregateTradeReconciliationState.STALE,

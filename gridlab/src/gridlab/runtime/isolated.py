@@ -18237,6 +18237,16 @@ class SQLiteModeIsolatedRuntime:
             raise ValueError("Paper aggregate-trade ingress differs from its bound source identity")
         _validate_aggregate_trade_rest_observation(market.observation)
 
+        freshness_policy = self._paper_market_freshness_policy
+        if freshness_policy is not None and freshness_policy.pause_on_quiet_source:
+            trade_age = (
+                entry.committed_at.value - market.observation.aggregate_trade.trade_time.value
+            ).total_seconds()
+            if not -freshness_policy.max_exchange_future_skew_seconds <= trade_age <= (
+                freshness_policy.max_aggregate_event_age_seconds
+            ):
+                raise ValueError("engineering_paper_fill_trade_outside_freshness_policy")
+
         version = self._paper_simulator_version(connection, batch_history)
         if version is None:
             raise PaperSnapshotStoreError("Paper market event requires a durable prior snapshot")

@@ -1097,6 +1097,46 @@ def test_aggregate_trade_recovery_rejects_a_stale_committed_anchor() -> None:
     assert snapshot.next_from_id == 100
 
 
+def test_paper_quiet_trade_cursor_waits_for_fresh_inclusive_reconciliation():
+    policy = replace(
+        _aggregate_trade_policy(),
+        pause_on_quiet_source=True,
+        max_last_reconciled_aggregate_age_seconds=3,
+    )
+    reconciler = BinanceAggregateTradeReconciler(symbol="BTCUSDT", policy=policy)
+    for from_id in (None, 100):
+        reconciler.apply_rest_page(
+            _aggregate_rest_page(
+                [_aggregate_rest_row(100)],
+                requested_from_id=from_id,
+                response_received_at=_RECEIVED,
+            ),
+            now=_RECEIVED,
+            monotonic_now=1.0,
+        )
+    later = DomainTime(_RECEIVED.value + timedelta(seconds=4))
+    empty = reconciler.apply_rest_page(
+        _aggregate_rest_page([], requested_from_id=101, response_received_at=later),
+        now=later,
+        monotonic_now=5.0,
+    )
+    assert empty.snapshot.state == "QUIET"
+    assert not empty.snapshot.locally_ready
+    assert empty.snapshot.cursor == 100
+    assert empty.snapshot.next_from_id == 101
+    assert empty.newly_reconciled == ()
+
+    next_trade = _aggregate_rest_row(101, trade_time_ms=int(later.value.timestamp() * 1000))
+    fresh = reconciler.apply_rest_page(
+        _aggregate_rest_page([next_trade], requested_from_id=101, response_received_at=later),
+        now=later,
+        monotonic_now=5.1,
+    )
+    assert fresh.snapshot.locally_ready
+    assert fresh.snapshot.cursor == 101
+    assert [row.aggregate_trade.aggregate_id for row in fresh.newly_reconciled] == [101]
+
+
 def test_stale_rest_bootstrap_retains_signed_trade_age_and_clock_bounds():
     policy = _aggregate_trade_policy()
     reconciler = BinanceAggregateTradeReconciler(symbol="BTCUSDT", policy=policy)
