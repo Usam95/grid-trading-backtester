@@ -44,6 +44,7 @@ from gridlab.canonical.initial_epoch import (
 from gridlab.canonical.operator_controls import InventoryBasis
 from gridlab.canonical.plan import GridPlanEpoch, VenueRuleEvidence
 from gridlab.canonical.safety import (
+    MVP_MAX_BUY_PRINCIPAL,
     CapitalCommitmentFacts,
     ClockEvidence,
     EvidenceClass,
@@ -125,7 +126,7 @@ MAX_BUFFERED_MARKET_BYTES = 2 * 1024 * 1024
 ADAPTATION_CANDLE_COUNT = 5
 SHAKEDOWN_CAPITAL = ExactDecimal.parse("500", kind="quote_quantity")
 SHAKEDOWN_FEE_RESERVE = ExactDecimal.parse("25", kind="quote_quantity")
-SHAKEDOWN_PRINCIPAL = ExactDecimal.parse("100", kind="quote_quantity")
+SHAKEDOWN_PRINCIPAL = ExactDecimal.parse(str(MVP_MAX_BUY_PRINCIPAL), kind="quote_quantity")
 SHAKEDOWN_FEE_RATE = Decimal("0.001")
 SHAKEDOWN_INITIAL_BASE = ExactDecimal.parse("0", kind="base_quantity")
 MAX_ENGINEERING_PAPER_CLOCK_SKEW = timedelta(milliseconds=1500)
@@ -223,9 +224,11 @@ def engineering_paper_shakedown_adaptation_policy() -> AdaptationPolicy:
         transition_cooldown=timedelta(minutes=2),
         transition_expiry=timedelta(minutes=5),
         maximum_transitions_per_day=2,
-        normal_width=ExactDecimal.parse("0.025", kind="ratio"),
-        high_volatility_width=ExactDecimal.parse("0.03", kind="ratio"),
-        maximum_width=ExactDecimal.parse("0.03", kind="ratio"),
+        # The smaller BUY principal needs room for a venue quantity step
+        # and both fees at BTC-scale prices. Canonical cycle checks still apply.
+        normal_width=ExactDecimal.parse("0.065", kind="ratio"),
+        high_volatility_width=ExactDecimal.parse("0.08", kind="ratio"),
+        maximum_width=ExactDecimal.parse("0.08", kind="ratio"),
         maximum_upward_shift=ExactDecimal.parse("0.01", kind="ratio"),
     )
 

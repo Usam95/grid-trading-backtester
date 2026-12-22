@@ -433,6 +433,25 @@ def test_symbol_suspension_maintenance_and_delisting(
     assert (result.wind_down_deadline is not None) is (condition is SymbolCondition.DELISTING)
 
 
+def test_paper_uses_the_configured_capital_envelope_without_the_generic_mvp_ceiling():
+    expanded = replace(capital(), capital_envelope=exact("500"))
+    assert "capital_envelope_exceeds_mvp_ceiling" in evaluate(capital=expanded).reason_codes
+    result = evaluate_paper_safety(capital=expanded)
+    assert result.paper_placement_allowed
+    assert "capital_envelope_exceeds_mvp_ceiling" not in result.paper_reason_codes
+
+    overcommitted = evaluate_paper_safety(
+        capital=replace(expanded, committed_principal=exact("491"))
+    )
+    assert not overcommitted.paper_placement_allowed
+    assert "worst_case_commitment_exceeds_envelope" in overcommitted.paper_reason_codes
+    oversized_buy = evaluate_paper_safety(
+        capital=replace(expanded, exposure_increasing_buy_principals=(exact("20.01"),))
+    )
+    assert not oversized_buy.paper_placement_allowed
+    assert "buy_principal_exceeds_ceiling" in oversized_buy.paper_reason_codes
+
+
 def test_replay_identity_and_typed_facts_are_deterministic_and_separate() -> None:
     first = evaluate()
     second = evaluate()

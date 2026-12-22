@@ -180,14 +180,31 @@ def test_paper_shakedown_configuration_is_short_bounded_and_non_qualifying_by_us
     assert policy.maximum_observation_age == timedelta(minutes=2)
     assert configuration.symbol == "BTCUSDT"
     assert configuration.rung_count == 3
-    assert configuration.fixed_quote_principal == _exact("100", "quote_quantity")
+    assert configuration.fixed_quote_principal == _exact("20", "quote_quantity")
     assert configuration.maximum_quote_capital == _exact("500", "quote_quantity")
     assert configuration.fee_reserve == _exact("25", "quote_quantity")
-    assert policy.normal_width == _exact("0.025", "ratio")
-    assert policy.high_volatility_width == _exact("0.03", "ratio")
+    assert policy.normal_width == _exact("0.065", "ratio")
+    assert policy.high_volatility_width == _exact("0.08", "ratio")
     assert configuration.stop_price.decimal == 60
     assert configuration.lower_bound_limit.decimal == 65
     assert configuration.upper_bound_limit.decimal == 140
+
+
+def test_shakedown_preset_passes_canonical_capital_and_buy_principal_checks():
+    from test_safety_posture import capital, evaluate_paper_safety
+
+    configuration = engineering_paper_shakedown_configuration(
+        reference_price=_exact("45000", "price"),
+        execution_policy_identity="sha256:" + "b" * 64,
+    )
+    safety = evaluate_paper_safety(
+        capital=replace(
+            capital(),
+            capital_envelope=configuration.maximum_quote_capital,
+            exposure_increasing_buy_principals=(configuration.fixed_quote_principal,),
+        )
+    )
+    assert safety.paper_placement_allowed, safety.paper_reason_codes
 
 
 def test_initial_epoch_uses_canonical_plan_and_has_no_unfunded_bootstrap_sell():

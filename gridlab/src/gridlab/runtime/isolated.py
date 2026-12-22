@@ -6311,6 +6311,7 @@ class SQLiteModeIsolatedRuntime:
             "source_ingress_sequence": ingress_sequence,
             "decision_cause": exact_cause,
             "safety_identity": safety_build.bundle.safety.fingerprint,
+            "safety_hazard_codes": [hazard.code for hazard in safety_build.bundle.safety.paper_hazards],
             "transition_evaluation_identity": (
                 transition_evaluation.fingerprint
                 if result is not None and transition_evaluation is not None

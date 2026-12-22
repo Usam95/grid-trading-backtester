@@ -11,6 +11,10 @@ from gridlab.canonical.events import DomainTime
 from gridlab.canonical.values import ExactDecimal
 
 
+MVP_MAX_CAPITAL_ENVELOPE = Decimal("250")
+MVP_MAX_BUY_PRINCIPAL = Decimal("20")
+
+
 class SafetyPosture(str, Enum):
     NORMAL = "NORMAL"
     REDUCE_ONLY = "REDUCE_ONLY"
@@ -524,7 +528,7 @@ def _evaluate_safety_posture(
         raise ValueError("freshness evidence classes must be unique")
     hazards: list[SafetyHazard] = []
 
-    if capital.capital_envelope.decimal > Decimal("250"):
+    if _paper_local_execution is None and capital.capital_envelope.decimal > MVP_MAX_CAPITAL_ENVELOPE:
         _hazard(
             hazards,
             "capital_envelope_exceeds_mvp_ceiling",
@@ -554,7 +558,7 @@ def _evaluate_safety_posture(
             capital.allocation_fingerprint,
         )
     if any(
-        principal.decimal > Decimal("20")
+        principal.decimal > MVP_MAX_BUY_PRINCIPAL
         for principal in capital.exposure_increasing_buy_principals
     ):
         _hazard(
