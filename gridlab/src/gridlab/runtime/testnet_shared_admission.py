@@ -99,7 +99,11 @@ class TestnetCampaignLimits:
     schema_version: str = "testnet-campaign-limits/v1"
 
     def __post_init__(self) -> None:
-        if self.schema_version not in ("testnet-campaign-limits/v1", "testnet-five-grid-limits/v1"):
+        if self.schema_version not in (
+            "testnet-campaign-limits/v1",
+            "testnet-five-grid-limits/v1",
+            "testnet-five-grid-limits/v2",
+        ):
             raise ValueError("unsupported Testnet campaign limits policy")
 
     def to_payload(self) -> dict[str, Any]:
@@ -118,12 +122,17 @@ class TestnetCampaignLimits:
 
     @property
     def five_grid(self) -> bool:
-        return self.schema_version == "testnet-five-grid-limits/v1"
+        return self.schema_version in ("testnet-five-grid-limits/v1", "testnet-five-grid-limits/v2")
 
     def manifest_refusal(self, manifest: TestnetAccountManifest) -> str | None:
         profiles = manifest.grids
+        five_symbols = (
+            {"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT"}
+            if self.schema_version == "testnet-five-grid-limits/v2"
+            else {"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT"}
+        )
         if self.five_grid and (
-            {g.symbol for g in profiles} != {"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT"}
+            {g.symbol for g in profiles} != five_symbols
             or any(g.allocated_quote.decimal != 250 for g in profiles)
         ):
             return "campaign_five_grid_allocation_mismatch"

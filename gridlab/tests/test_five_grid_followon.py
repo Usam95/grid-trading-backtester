@@ -38,6 +38,13 @@ def test_five_grid_authorization_is_bounded():
         for grid in m.grids
     )
     app._validated_stage("stage-b-followon", replace(m, grids=alternative), 21600)
+    replacement = replace(m, grids=alternative)
+    original_limits = TestnetCampaignLimits("testnet-five-grid-limits/v1")
+    replacement_limits = TestnetCampaignLimits("testnet-five-grid-limits/v2")
+    assert original_limits.manifest_refusal(m) is None
+    assert original_limits.manifest_refusal(replacement) == "campaign_five_grid_allocation_mismatch"
+    assert replacement_limits.manifest_refusal(replacement) is None
+    assert replacement_limits.manifest_refusal(m) == "campaign_five_grid_allocation_mismatch"
     with pytest.raises(CampaignBlocked):
         app._validated_stage("stage-b-followon", m, 21599)
     with pytest.raises(CampaignBlocked):

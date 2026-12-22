@@ -3511,7 +3511,11 @@ def run_campaign(
             generation_id,
             initialized_at=io.clock(),
             campaign_limits=(
-                TestnetCampaignLimits("testnet-five-grid-limits/v1")
+                TestnetCampaignLimits(
+                    "testnet-five-grid-limits/v2"
+                    if any(grid.symbol == "BNBUSDT" for grid in manifest.grids)
+                    else "testnet-five-grid-limits/v1"
+                )
                 if stage == "stage-b-followon"
                 else TestnetCampaignLimits()
             ),
