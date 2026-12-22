@@ -71,6 +71,7 @@ from gridlab.runtime.binance_public import (
     BinanceGenerationStarted,
     BinancePublicMarketDataConfig,
     BinancePublicMarketDataConnector,
+    PersistentBinancePublicAggregateTradesRestTransport,
     BinancePublicMarketEvent,
     BinancePublicProtocolError,
     BinancePublicTransportError,
@@ -421,6 +422,7 @@ def launch_local_engineering_paper(
     safety_policy = _safety_source_policy()
     connector_config = _market_data_config(market_policy)
     safety_transport = UrllibBinanceSafetyRestTransport()
+    aggregate_transport = PersistentBinancePublicAggregateTradesRestTransport()
     clock = _utc_now
     clock_report: dict[str, object] | None = None
     stop_event = threading.Event()
@@ -684,6 +686,7 @@ def launch_local_engineering_paper(
         assert active_generation_identity is not None
         active_connector = BinancePublicMarketDataConnector(
             connector_config,
+            aggregate_trade_rest_transport=aggregate_transport,
             wall_clock=clock,
             generation_identity_factory=lambda: active_generation_identity,
         )
@@ -804,10 +807,13 @@ def launch_local_engineering_paper(
             ) from exc
     finally:
         stop_event.set()
-        if active_records_iterator is not None:
-            close = getattr(active_records_iterator, "close", None)
-            if callable(close):
-                close()
+        try:
+            if active_records_iterator is not None:
+                close = getattr(active_records_iterator, "close", None)
+                if callable(close):
+                    close()
+        finally:
+            aggregate_transport.close()
 
     if (
         runtime is None

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 from collections import OrderedDict, deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -2655,6 +2656,11 @@ class UrllibBinancePublicAggregateTradesRestTransport:
             query["fromId"] = from_id
         query["limit"] = limit
         url = f"{self._rest_api_base_url}/v3/aggTrades?{urlencode(query)}"
+        return self._get(url, timeout_seconds=timeout_seconds, max_response_bytes=max_response_bytes)
+
+    def _get(
+        self, url: str, *, timeout_seconds: float, max_response_bytes: int
+    ) -> BinanceHttpResponse:
         request = urllib.request.Request(
             url,
             method="GET",
@@ -2695,6 +2701,50 @@ class UrllibBinancePublicAggregateTradesRestTransport:
             ConnectionError,
             OSError,
         ) as exc:
+            raise BinancePublicTransportError(
+                "public Binance aggregate-trade request failed"
+            ) from exc
+
+
+class PersistentBinancePublicAggregateTradesRestTransport(
+    UrllibBinancePublicAggregateTradesRestTransport
+):
+    """Reuse the fixed public HTTPS connection across a serial Paper poller."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._connection: http.client.HTTPSConnection | None = None
+
+    def close(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+
+    def _get(
+        self, url: str, *, timeout_seconds: float, max_response_bytes: int
+    ) -> BinanceHttpResponse:
+        request = urlsplit(url)
+        if self._connection is None:
+            self._connection = http.client.HTTPSConnection(self._rest_host, timeout=timeout_seconds)
+        connection = self._connection
+        connection.timeout = timeout_seconds
+        if connection.sock is not None:
+            connection.sock.settimeout(timeout_seconds)
+        try:
+            connection.request(
+                "GET", f"{request.path}?{request.query}", headers={"Accept": "application/json"}
+            )
+            response = connection.getresponse()
+            try:
+                body = response.read(max_response_bytes + 1)
+                result = BinanceHttpResponse(response.status, dict(response.getheaders()), body)
+                if response.will_close or len(body) > max_response_bytes:
+                    self.close()
+                return result
+            finally:
+                response.close()
+        except (OSError, http.client.HTTPException) as exc:
+            self.close()
             raise BinancePublicTransportError(
                 "public Binance aggregate-trade request failed"
             ) from exc

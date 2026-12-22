@@ -541,9 +541,15 @@ def test_paper_launch_without_a_safety_baseline_persists_unqualified_evidence(
             raise BinancePublicProtocolError("fixture has no current server-time evidence")
 
     class FixtureConnector:
-        def __init__(self, _config, *, generation_identity_factory, wall_clock):
+        def __init__(
+            self, _config, *, generation_identity_factory, wall_clock, aggregate_trade_rest_transport
+        ):
             self.generation_identity = generation_identity_factory()
             assert wall_clock() == DomainTime(AT)
+            assert isinstance(
+                aggregate_trade_rest_transport,
+                paper_launch.PersistentBinancePublicAggregateTradesRestTransport,
+            )
 
         def records(self, *, stop_event, max_reconnects):
             assert not stop_event.is_set() and max_reconnects == 0
