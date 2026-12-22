@@ -95,6 +95,16 @@ def _proven_undispatched_sell(db, grid, order):
     )
 
 
+def _opening_cursors(source, ledger, custody):
+    cursors = dict(custody["cursors"])
+    opening = json.loads((source / "opening.json").read_text(encoding="utf-8"))
+    _require(opening.get("campaign_id") == ledger["campaign_id"], "opening campaign differs")
+    for symbol, cursor in opening["opening_trade_cursors"].items():
+        _require(symbol not in cursors or cursors[symbol] == cursor, "opening cursor differs")
+        cursors[symbol] = cursor
+    return cursors
+
+
 def retain_stopped_campaign(source, ledger, custody, *, allow_internal_btc_sell=False):
     """Verify all postings, native balances and paired lots. Grants no orders."""
     database = (source / "campaign.sqlite3").resolve()
@@ -108,7 +118,7 @@ def retain_stopped_campaign(source, ledger, custody, *, allow_internal_btc_sell=
     )
     expected = {k: _amount(v) for k, v in custody["balances"].items()}
     seen = set()
-    cursors = dict(custody["cursors"])
+    cursors = _opening_cursors(source, ledger, custody)
     for execution in ledger["executions"]:
         symbol = execution["symbol"]
         identity = symbol, execution["trade_id"]

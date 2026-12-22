@@ -693,6 +693,24 @@ def _five_grid_predecessor(authority: Path, owner: str):
                 and isinstance(status.get("terminal_report_manifest"), str)
                 and bool(status["terminal_report_manifest"])
             )
+            stopped_on_collapsed_bounds = (
+                status.get("reason") == "ValueError"
+                and site.get("module") == "gridlab.canonical.initial_epoch"
+                and site.get("function") == "_derive_bounds"
+                and status.get("readiness_passed") is False
+                and marker.get("readiness_passed") is False
+                and marker.get("duration_seconds") == _STAGES["stage-b-followon"][1]
+                and isinstance(status.get("terminal_report_manifest"), str)
+                and bool(status["terminal_report_manifest"])
+                and not any(
+                    ledger[key]
+                    for key in (
+                        "conflict_execution_ids",
+                        "quarantined_command_ids",
+                        "unresolved_execution_ids",
+                    )
+                )
+            )
             if not (
                 status.get("campaign_id") == ledger.get("campaign_id") == marker["campaign_id"]
                 and status.get("state") == "STOPPED"
@@ -710,6 +728,7 @@ def _five_grid_predecessor(authority: Path, owner: str):
                     or completed_below_readiness
                     or stopped_on_read_deadline
                     or stopped_on_checkpoint_mismatch
+                    or stopped_on_collapsed_bounds
                 )
                 and status.get("reconciled") is True
                 and status.get("order_authority") is False

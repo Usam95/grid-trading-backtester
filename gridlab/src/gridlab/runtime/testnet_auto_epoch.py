@@ -44,6 +44,21 @@ def _hold_five_grid_inventory(app, projection):
     )
 
 
+def _safe_successor_fits(proposal, market, projection, at, *, refusal):
+    try:
+        return successor_fits(proposal, market, projection, at, refusal=refusal)
+    except ValueError as exc:
+        if str(exc) != "immutable policy limits collapse the derived bounds":
+            raise
+        refusal.clear()
+        refusal.update(
+            at=at.identity_payload(),
+            gate="bounds",
+            gate_reason="immutable_policy_limits_collapse_derived_bounds",
+        )
+        return False
+
+
 def _activation_preflight(ctrl, evidence, now):
     """Recheck the original financial assessment before spending an account slot."""
     with ctrl.journal._transaction() as db:
@@ -378,7 +393,7 @@ class AdaptiveCampaign:
                         grid_id=grid, reason="account_transition_budget"
                     )
                     continue
-                if not successor_fits(p, market, projection, at, refusal=refusal):
+                if not _safe_successor_fits(p, market, projection, at, refusal=refusal):
                     app.status["adaptation_refusal"] = dict(
                         grid_id=grid, reason="successor_admission", **refusal
                     )
@@ -418,7 +433,7 @@ class AdaptiveCampaign:
             # A late BUY can leave a newly backed paired sell. Preserve that
             # obligation even if the remaining inventory ceiling no longer
             # admits the successor. A stale request never gains new authority.
-            if move != self.direction or not successor_fits(
+            if move != self.direction or not _safe_successor_fits(
                 p, market, projection, at, refusal=refusal
             ):
                 self.pending_facts = None

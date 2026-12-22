@@ -81,6 +81,42 @@ def test_replacement_checks_original_symbol_history(tmp_path, monkeypatch, probl
             app._verify_predecessor_cursors(*args)
 
 
+def test_handoff_preserves_old_and_new_symbol_opening_cursors(tmp_path):
+    from gridlab.runtime.testnet_followon_custody import _opening_cursors
+
+    opening = {"campaign_id": "run", "opening_trade_cursors": {"BTCUSDT": 12, "BNBUSDT": None}}
+    (tmp_path / "opening.json").write_text(json.dumps(opening), encoding="utf-8")
+    custody = {"cursors": {"BTCUSDT": 12, "ADAUSDT": 7}}
+    assert _opening_cursors(tmp_path, {"campaign_id": "run"}, custody) == {
+        "BTCUSDT": 12, "ADAUSDT": 7, "BNBUSDT": None,
+    }
+    opening["opening_trade_cursors"]["BTCUSDT"] = 13
+    (tmp_path / "opening.json").write_text(json.dumps(opening), encoding="utf-8")
+    with pytest.raises(CampaignBlocked, match="opening cursor differs"):
+        _opening_cursors(tmp_path, {"campaign_id": "run"}, custody)
+
+
+def test_collapsed_successor_bounds_hold_adaptation_without_hiding_other_errors(monkeypatch):
+    from gridlab.runtime import testnet_auto_epoch
+
+    at = SimpleNamespace(identity_payload=lambda: "time")
+
+    def collapse(*args, **kwargs):
+        raise ValueError("immutable policy limits collapse the derived bounds")
+
+    monkeypatch.setattr(testnet_auto_epoch, "successor_fits", collapse)
+    refusal = {}
+    assert not testnet_auto_epoch._safe_successor_fits(None, None, None, at, refusal=refusal)
+    assert refusal["gate_reason"] == "immutable_policy_limits_collapse_derived_bounds"
+
+    def unrelated(*args, **kwargs):
+        raise ValueError("different failure")
+
+    monkeypatch.setattr(testnet_auto_epoch, "successor_fits", unrelated)
+    with pytest.raises(ValueError, match="different failure"):
+        testnet_auto_epoch._safe_successor_fits(None, None, None, at, refusal={})
+
+
 def test_successor_rejects_missing_or_active_marker(tmp_path, monkeypatch):
     marker = tmp_path / "authority.json"
     with pytest.raises(CampaignBlocked):
