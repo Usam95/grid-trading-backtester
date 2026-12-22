@@ -589,6 +589,24 @@ class BinancePublicRuntimeRunner:
             market_batch_opened_at = None
             latest_projection = None
 
+            if market_policy is not None:
+                now = self._clock().value
+                for record in batch:
+                    if not isinstance(record, BinanceDepthDerivedBBOObservationRecord):
+                        continue
+                    observation = record.observation
+                    event_age = (now - observation.event_time.value).total_seconds()
+                    receive_age = (now - observation.received_time.value).total_seconds()
+                    if (
+                        event_age > market_policy.max_depth_event_age_seconds
+                        or receive_age > market_policy.max_depth_receive_age_seconds
+                    ):
+                        raise RuntimeError(
+                            "Paper depth-derived BBO expired before durable admission; "
+                            f"event_age_seconds={event_age:.6f}; "
+                            f"receive_age_seconds={receive_age:.6f}"
+                        )
+
             admit_batch = getattr(self._ingress, "admit_batch", None)
             if callable(admit_batch):
                 receipts = tuple(admit_batch(batch, clock=self._clock))

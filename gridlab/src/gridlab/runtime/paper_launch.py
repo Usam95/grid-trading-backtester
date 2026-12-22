@@ -23,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -104,6 +105,7 @@ from gridlab.runtime.isolated import (
 from gridlab.runtime.market_data import MarketDataGeneration, MarketKline
 from gridlab.runtime.paper import PaperModeAdapter, PaperSimulationSnapshot
 from gridlab.runtime.paper_clock import calibrate_paper_clock
+from gridlab.runtime.paper_market_buffer import buffer_paper_market_records
 from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
 from gridlab.runtime.paper_clock_venue import production_venue_rules_from_exchange_info
 from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
@@ -432,6 +434,7 @@ def launch_local_engineering_paper(
     clock = _utc_now
     clock_report: dict[str, object] | None = None
     stop_event = threading.Event()
+    market_resources = ExitStack()
     runtime: SQLiteModeIsolatedRuntime | None = None
     runtime_options: _PaperRuntimeOptions | None = None
     active_records_iterator: Iterator[object] | None = None
@@ -696,8 +699,13 @@ def launch_local_engineering_paper(
             wall_clock=clock,
             generation_identity_factory=lambda: active_generation_identity,
         )
-        active_records_iterator = iter(
-            active_connector.records(stop_event=stop_event, max_reconnects=0)
+        active_records_iterator = market_resources.enter_context(
+            buffer_paper_market_records(
+                active_connector.records(stop_event=stop_event, max_reconnects=0),
+                stop_event=stop_event,
+                max_records=MAX_BUFFERED_MARKET_FRAMES,
+                max_bytes=MAX_BUFFERED_MARKET_BYTES,
+            )
         )
         assert initial_candle_history is not None
         runtime.admit_paper_bootstrap_candles(
@@ -820,7 +828,10 @@ def launch_local_engineering_paper(
                 if callable(close):
                     close()
         finally:
-            aggregate_transport.close()
+            try:
+                market_resources.close()
+            finally:
+                aggregate_transport.close()
 
     if (
         runtime is None

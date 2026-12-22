@@ -2143,7 +2143,12 @@ class BinanceDepthDerivedBBOBook:
         receive_age = (now.value - received_time.value).total_seconds()
         event_to_receive_age = (received_time.value - event_time.value).total_seconds()
         if event_age > self.policy.max_depth_event_age_seconds:
-            return "depth diff exchange event time is stale"
+            return (
+                "depth diff exchange event time is stale; "
+                f"event_age_seconds={event_age:.6f}; "
+                f"receive_age_seconds={receive_age:.6f}; "
+                f"event_to_receive_seconds={event_to_receive_age:.6f}"
+            )
         if event_age < -self.policy.max_exchange_future_skew_seconds:
             return "depth diff exchange event time is future-dated"
         if event_to_receive_age < -self.policy.max_exchange_future_skew_seconds:
