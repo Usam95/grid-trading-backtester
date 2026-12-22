@@ -669,6 +669,16 @@ def _five_grid_predecessor(authority: Path, owner: str):
                 and isinstance(status.get("terminal_report_manifest"), str)
                 and bool(status["terminal_report_manifest"])
             )
+            stopped_on_read_deadline = (
+                status.get("reason") == "TestnetReadDeadlineExceeded"
+                and site.get("module") == "gridlab.runtime.testnet_transport"
+                and site.get("function") == "request_safe_get"
+                and status.get("readiness_passed") is False
+                and marker.get("readiness_passed") is False
+                and marker.get("duration_seconds") == _STAGES["stage-b-followon"][1]
+                and isinstance(status.get("terminal_report_manifest"), str)
+                and bool(status["terminal_report_manifest"])
+            )
             if not (
                 status.get("campaign_id") == ledger.get("campaign_id") == marker["campaign_id"]
                 and status.get("state") == "STOPPED"
@@ -684,6 +694,7 @@ def _five_grid_predecessor(authority: Path, owner: str):
                         == "follow-on order was rejected or lacks a proven venue acknowledgment"
                     )
                     or completed_below_readiness
+                    or stopped_on_read_deadline
                 )
                 and status.get("reconciled") is True
                 and status.get("order_authority") is False
@@ -703,7 +714,7 @@ def _five_grid_predecessor(authority: Path, owner: str):
                         and o.get("venue_order_id") is None
                     )
                     or (
-                        completed_below_readiness
+                        (completed_below_readiness or stopped_on_read_deadline)
                         and g["symbol"] == "BTCUSDT"
                         and o["state"] == "ACTIVE"
                         and o.get("side") == "SELL"
@@ -726,7 +737,10 @@ def _five_grid_predecessor(authority: Path, owner: str):
             from gridlab.runtime.testnet_followon_custody import retain_stopped_campaign
 
             return retain_stopped_campaign(
-                source, ledger, custody, allow_internal_btc_sell=completed_below_readiness
+                source,
+                ledger,
+                custody,
+                allow_internal_btc_sell=completed_below_readiness or stopped_on_read_deadline,
             )
         if not (
             status.get("campaign_id") == ledger.get("campaign_id") == marker["campaign_id"]
@@ -3333,7 +3347,12 @@ def run_campaign(
     generation_id = io.generation.generation_id
     with (
         _account_authority(owner, campaign_id, root=lock_root) as authority,
-        power_guard or (_hold_host_awake() if os.name == "nt" else nullcontext()),
+        power_guard
+        or (
+            _hold_host_awake(keep_display_awake=stage == "stage-b-followon")
+            if os.name == "nt"
+            else nullcontext()
+        ),
         ExitStack() as storage,
     ):
         if stage == "stage-b":

@@ -1287,7 +1287,7 @@ def _run_stage(
 
 
 @contextmanager
-def _hold_host_awake(*, operator_managed_power=False):
+def _hold_host_awake(*, operator_managed_power=False, keep_display_awake=False):
     if os.name != "nt":
         raise ObservationBlocked("host power hold requires the Windows runner")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -1310,9 +1310,9 @@ def _hold_host_awake(*, operator_managed_power=False):
     kernel.SetThreadExecutionState.argtypes = [ctypes.c_uint32]
     kernel.SetThreadExecutionState.restype = ctypes.c_uint32
     # Modern Standby can suspend an idle private campaign after display idle
-    # despite ES_SYSTEM_REQUIRED. Request ES_DISPLAY_REQUIRED only for this
-    # bounded operator-managed session. Explicit sleep and lock still apply.
-    flags = 0x80000001 | (0x00000002 if operator_managed_power else 0)
+    # despite ES_SYSTEM_REQUIRED. Request ES_DISPLAY_REQUIRED for bounded
+    # campaigns that explicitly need it. Explicit sleep and lock still apply.
+    flags = 0x80000001 | (0x00000002 if operator_managed_power or keep_display_awake else 0)
     if not kernel.SetThreadExecutionState(flags):
         raise ObservationBlocked("Windows sleep inhibitor could not be acquired")
     try:

@@ -90,6 +90,45 @@ def test_unfilled_deadline_successor_requires_complete_unchanged_custody(tmp_pat
         app._five_grid_predecessor(tmp_path / "authority.json", "owner")
 
 
+def test_read_deadline_handoff_requires_verified_internal_sell(tmp_path, monkeypatch):
+    from gridlab.runtime import testnet_followon_custody
+
+    custody = {"order_authority": False, "inherited": {"outside_new_grids": True}}
+    marker = {"stage": "stage-b-followon", "active": False, "qualified": False,
+              "campaign_id": "prior", "evidence_directory": str(tmp_path),
+              "readiness_passed": False, "duration_seconds": 21600,
+              "retained_custody": custody}
+    status = {"campaign_id": "prior", "state": "STOPPED",
+              "reason": "TestnetReadDeadlineExceeded",
+              "failure_site": {"module": "gridlab.runtime.testnet_transport",
+                               "function": "request_safe_get"},
+              "readiness_passed": False, "terminal_report_manifest": "manifest",
+              "reconciled": True, "order_authority": False, "retained_custody": custody}
+    order = {"state": "ACTIVE", "side": "SELL", "execution_state": "INTERNAL_OBLIGATION",
+             "command_id": None, "client_order_id": None, "venue_order_id": None,
+             "dispatch_state": None}
+    ledger = {"campaign_id": "prior", "source_coverage_complete": True,
+              "account_stop_state": {"status": "STOPPED"}, "executions": [{}],
+              "grids": [{"symbol": "BTCUSDT", "orders": [order]}]}
+    for name, value in (("authority.json", marker), ("status.json", status),
+                        ("financial-terminal.json", ledger), ("retained-custody.json", custody),
+                        ("opening.json", {"account_owner": "owner"})):
+        (tmp_path / name).write_text(json.dumps(value), encoding="utf-8")
+    calls = []
+
+    def verify(*args, **kwargs):
+        calls.append(kwargs)
+        return custody
+
+    monkeypatch.setattr(testnet_followon_custody, "retain_stopped_campaign", verify)
+    assert app._five_grid_predecessor(tmp_path / "authority.json", "owner") == custody
+    assert calls == [{"allow_internal_btc_sell": True}]
+    order["client_order_id"] = "bound"
+    (tmp_path / "financial-terminal.json").write_text(json.dumps(ledger), encoding="utf-8")
+    with pytest.raises(CampaignBlocked):
+        app._five_grid_predecessor(tmp_path / "authority.json", "owner")
+
+
 def test_stopped_predecessor_carries_custody_and_trade_cursors_without_order_authority(
     tmp_path, monkeypatch
 ):
