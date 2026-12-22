@@ -519,6 +519,59 @@ def _btc_recovery_manifest():
     ))
 
 
+def test_multiple_btc_fills_reconcile_between_paired_sell_admissions(tmp_path):
+    from gridlab.canonical.configuration import Spacing
+
+    class TwoFillVenue(FixtureVenue):
+        def request(self, method, path, *, query="", **kwargs):
+            params = parse_qs(query)
+            additional_buy = (
+                method == "POST"
+                and path == "/api/v3/order"
+                and params.get("symbol") == ["BTCUSDT"]
+                and params.get("side") == ["BUY"]
+                and any(row["symbol"] == "BTCUSDT" for row in self.orders.values())
+            )
+            if not additional_buy:
+                return super().request(method, path, query=query, **kwargs)
+            recovery = self.btc_recovery
+            self.btc_recovery = None
+            try:
+                return super().request(method, path, query=query, **kwargs)
+            finally:
+                self.btc_recovery = recovery
+
+        def drain_private(self):
+            if self.seconds >= 0.3 and not self.trades:
+                orders = [row for row in self.orders.values()
+                          if row["symbol"] == "BTCUSDT" and row["side"] == "BUY"]
+                if len(orders) >= 2:
+                    return tuple(self.fill(row) for row in orders[:2])
+            return ()
+
+    template = _btc_recovery_manifest()
+    manifest = replace(template, total_quote=_quote("235"), grids=tuple(
+        replace(grid, allocated_quote=_quote("150"), level_count_including_bounds=9,
+                spacing=Spacing.ARITHMETIC)
+        if grid.symbol == "BTCUSDT" else grid
+        for grid in template.grids
+    ))
+    directory = tmp_path / "multiple-fills"
+    io = TwoFillVenue(manifest, directory, btc_recovery=0)
+    run_campaign(
+        stage="stage-a", manifest=manifest, campaign_id="multiple-fills", directory=directory,
+        seconds=8, source_revision="1" * 40, io=io, power_guard=nullcontext(),
+        lock_root=tmp_path / "authority",
+        application_factory=lambda *args: CampaignApplication(
+            *args, monotonic=lambda: io.seconds, sleep=io.sleep
+        ),
+    )
+    status = json.loads((directory / "status.json").read_text())
+    assert status["reason"] == "deadline", status
+    assert len(io.trades) == 2
+    assert len([row for row in io.placement_params if row["side"] == "SELL"]) == 2
+
+
 @pytest.mark.parametrize("reject", [False, True])
 def test_paired_maker_pre_send_change_or_transport_rejection(tmp_path, reject):
     manifest = _btc_recovery_manifest()

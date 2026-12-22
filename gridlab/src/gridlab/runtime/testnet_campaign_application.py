@@ -679,6 +679,16 @@ def _five_grid_predecessor(authority: Path, owner: str):
                 and isinstance(status.get("terminal_report_manifest"), str)
                 and bool(status["terminal_report_manifest"])
             )
+            stopped_on_checkpoint_mismatch = (
+                status.get("reason") == "ValueError"
+                and site.get("module") == "gridlab.runtime.testnet_campaign_strategy"
+                and site.get("function") == "build_campaign_decision_safety"
+                and status.get("readiness_passed") is False
+                and marker.get("readiness_passed") is False
+                and marker.get("duration_seconds") == _STAGES["stage-b-followon"][1]
+                and isinstance(status.get("terminal_report_manifest"), str)
+                and bool(status["terminal_report_manifest"])
+            )
             if not (
                 status.get("campaign_id") == ledger.get("campaign_id") == marker["campaign_id"]
                 and status.get("state") == "STOPPED"
@@ -695,6 +705,7 @@ def _five_grid_predecessor(authority: Path, owner: str):
                     )
                     or completed_below_readiness
                     or stopped_on_read_deadline
+                    or stopped_on_checkpoint_mismatch
                 )
                 and status.get("reconciled") is True
                 and status.get("order_authority") is False
@@ -714,7 +725,11 @@ def _five_grid_predecessor(authority: Path, owner: str):
                         and o.get("venue_order_id") is None
                     )
                     or (
-                        (completed_below_readiness or stopped_on_read_deadline)
+                        (
+                            completed_below_readiness
+                            or stopped_on_read_deadline
+                            or stopped_on_checkpoint_mismatch
+                        )
                         and g["symbol"] == "BTCUSDT"
                         and o["state"] == "ACTIVE"
                         and o.get("side") == "SELL"
@@ -740,7 +755,11 @@ def _five_grid_predecessor(authority: Path, owner: str):
                 source,
                 ledger,
                 custody,
-                allow_internal_btc_sell=completed_below_readiness or stopped_on_read_deadline,
+                allow_internal_btc_sell=(
+                    completed_below_readiness
+                    or stopped_on_read_deadline
+                    or stopped_on_checkpoint_mismatch
+                ),
             )
         if not (
             status.get("campaign_id") == ledger.get("campaign_id") == marker["campaign_id"]
@@ -2538,10 +2557,14 @@ class CampaignApplication:
                 raise CampaignBlocked(
                     "follow-on order was rejected or lacks a proven venue acknowledgment"
                 )
+            # Admission changes the allocation projection. A second fill must
+            # use a checkpoint that binds that new projection.
+            self.account_recheck_requested = True
             if self.monotonic() - self._sample_origin >= _EVIDENCE_INTERVAL_SECONDS:
                 self.sample_readiness(
                     "account_overlap_in_progress" if self.account_recheck_requested else None
                 )
+            return
 
     def stop_held_grid(self, grid_id, routes) -> None:
         self.runner.stop(grid_id=grid_id, routes=routes, at=self.io.clock())

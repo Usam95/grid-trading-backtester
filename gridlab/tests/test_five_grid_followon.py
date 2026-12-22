@@ -90,7 +90,14 @@ def test_unfilled_deadline_successor_requires_complete_unchanged_custody(tmp_pat
         app._five_grid_predecessor(tmp_path / "authority.json", "owner")
 
 
-def test_read_deadline_handoff_requires_verified_internal_sell(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "reason,module,function",
+    [
+        ("TestnetReadDeadlineExceeded", "gridlab.runtime.testnet_transport", "request_safe_get"),
+        ("ValueError", "gridlab.runtime.testnet_campaign_strategy", "build_campaign_decision_safety"),
+    ],
+)
+def test_stopped_handoff_requires_verified_internal_sell(tmp_path, monkeypatch, reason, module, function):
     from gridlab.runtime import testnet_followon_custody
 
     custody = {"order_authority": False, "inherited": {"outside_new_grids": True}}
@@ -99,9 +106,8 @@ def test_read_deadline_handoff_requires_verified_internal_sell(tmp_path, monkeyp
               "readiness_passed": False, "duration_seconds": 21600,
               "retained_custody": custody}
     status = {"campaign_id": "prior", "state": "STOPPED",
-              "reason": "TestnetReadDeadlineExceeded",
-              "failure_site": {"module": "gridlab.runtime.testnet_transport",
-                               "function": "request_safe_get"},
+              "reason": reason,
+              "failure_site": {"module": module, "function": function},
               "readiness_passed": False, "terminal_report_manifest": "manifest",
               "reconciled": True, "order_authority": False, "retained_custody": custody}
     order = {"state": "ACTIVE", "side": "SELL", "execution_state": "INTERNAL_OBLIGATION",
