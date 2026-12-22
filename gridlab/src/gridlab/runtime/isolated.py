@@ -4628,6 +4628,12 @@ class SQLiteModeIsolatedRuntime:
                     )
                     """
                 )
+            # Keep FIFO reads and backpressure aggregation proportional to the
+            # pending queue, independent of retained processed ingress history.
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS runtime_ingress_pending_idx "
+                "ON runtime_ingress (ingress_sequence) WHERE processed = 0"
+            )
             metadata_columns = {
                 str(row[1]) for row in connection.execute("PRAGMA table_info(runtime_metadata)")
             }

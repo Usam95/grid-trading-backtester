@@ -1646,6 +1646,20 @@ def test_batch_runtime_projection_mutation_invalidates_reuse_and_rolls_back(tmp_
     assert len(booted.runtime.process_next_batch(max_items=2, clock=lambda: at)) == 2
 
 
+def test_paper_fifo_and_backpressure_use_pending_ingress_index(tmp_path):
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    queries = (
+        "SELECT ingress_sequence, item_json, item_id FROM runtime_ingress "
+        "WHERE processed = 0 ORDER BY ingress_sequence LIMIT 1",
+        "SELECT COUNT(*), COALESCE(SUM(item_bytes), 0), MIN(admitted_at) "
+        "FROM runtime_ingress WHERE processed = 0",
+    )
+    with booted.runtime._connect() as connection:
+        for query in queries:
+            plan = connection.execute("EXPLAIN QUERY PLAN " + query).fetchall()
+            assert any("runtime_ingress_pending_idx" in row[3] for row in plan), plan
+
+
 def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, monkeypatch):
     original_ingress_policy = ingress_policy
     monkeypatch.setitem(
