@@ -18269,6 +18269,7 @@ class SQLiteModeIsolatedRuntime:
         if (
             item.market_data_generation != market.generation
             or item.market_event != market.observation.aggregate_trade
+            or item.market_event.symbol != context.symbol
             or market.policy_identity != profile.market_data_policy_identity
             or market.generation.source_identity != run_identity.market_data_generation_identity
             or market.generation.source_name != "binance-public"
@@ -18490,6 +18491,13 @@ class SQLiteModeIsolatedRuntime:
                 )
             )
 
+        if prior.runtime_phase is RuntimePhase.OPERATING:
+            # Before START, baseline reconstruction replays the original
+            # snapshot history. Once armed, the bound generation's cursor and
+            # durable ingress uniqueness protect against duplicate fills.
+            simulator.compact_run_bound_trade_history(
+                generation=run_identity.market_data_generation_identity, symbol=context.symbol
+            )
         resulting_snapshot, simulator_integrity, snapshot_row = snapshot_store._save_owned_engine(
             simulator
         )

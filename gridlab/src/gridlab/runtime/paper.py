@@ -346,6 +346,21 @@ class PaperSimulationEngine:
             engineering_seen_aggregate_ids=tuple(sorted(self._engineering_seen_aggregate_ids)),
         )
 
+    def compact_run_bound_trade_history(self, *, generation: str, symbol: str) -> None:
+        """Retain the monotonic cursor for an externally bound generation and symbol."""
+        cursor = self._engineering_sequences_by_generation.get(generation)
+        if (
+            self.execution_profile != "ENGINEERING_PAPER"
+            or cursor is None
+            or set(self._engineering_sequences_by_generation) != {generation}
+        ):
+            raise ValueError("Paper trade history has no single bound generation cursor")
+        for identity in self._engineering_seen_aggregate_ids:
+            asset, separator, identifier = identity.rpartition(":")
+            if asset != symbol or not separator or not identifier.isdecimal() or int(identifier) > cursor:
+                raise ValueError("Paper trade history is outside the bound cursor")
+        self._engineering_seen_aggregate_ids.clear()
+
     def check_integrity(self) -> PaperSimulationIntegrity:
         """Validate actual ENGINEERING_PAPER state and identify its durable snapshot.
 
