@@ -470,6 +470,44 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(monkeyp
     assert result.trade_freshness_recoveries == 1
 
 
+def test_paper_start_confirms_before_a_later_market_row_advances_the_seed():
+    current_generation = generation()
+    trade = aggregate_record(current_generation)
+    runtime = FakeRuntime(RuntimePhase.FROZEN_READY)
+    processed_phases = []
+    pending = iter((None, trade))
+
+    def process_next(*, committed_at):
+        record = next(pending, False)
+        if record is False:
+            return None
+        processed_phases.append(runtime.phase)
+        return SimpleNamespace(item=SimpleNamespace(aggregate_trade_observation=record))
+
+    runtime.process_next = process_next
+    runtime.projection = lambda: SimpleNamespace(
+        runtime_phase=runtime.phase, paper_initial_risk_baseline=bool(processed_phases) or None
+    )
+    runtime.dispatch_next = lambda *_args, **_kwargs: None
+    records = iter((trade, trade))
+    runner = BinancePublicRuntimeRunner(
+        connector=FakeConnector([]), ingress=FakeIngress(), runtime=runtime, clock=lambda: NOW,
+        paper_adapter=PaperModeAdapter(), paper_market_policy=_market_policy(),
+    )
+
+    def confirm_start(_):
+        assert len(processed_phases) == 1
+        runtime.phase = RuntimePhase.OPERATING
+
+    result = runner.run(
+        operator_start_confirmed=True, stop_event=threading.Event(), max_records=10, max_seconds=1,
+        records=records, initial_generation=current_generation,
+        start_after_initial_baseline=confirm_start,
+    )
+    assert result.start_confirmed
+    assert processed_phases == [RuntimePhase.FROZEN_READY, RuntimePhase.OPERATING]
+
+
 def test_runner_never_dispatches_outbox_when_paper_adapter_is_omitted() -> None:
     current_generation = generation()
     connector = FakeConnector(

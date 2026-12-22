@@ -398,6 +398,9 @@ class BinancePublicRuntimeRunner:
                     monotonic_seconds=boundary.monotonic_seconds if boundary is not None else None,
                     clock_domain=boundary.clock_domain if boundary is not None else None,
                 )
+                if trade_freshness_paused:
+                    interval.invalidate()
+                    interval.finish()
             if stop_event.is_set():
                 if boundary_cursor is None:
                     interval.finish()
@@ -543,8 +546,6 @@ class BinancePublicRuntimeRunner:
                 return
             if getattr(projection, "paper_initial_risk_baseline", None) is None:
                 return
-            if not trade_is_current(self._clock()):
-                return
             callback(self._clock())
             if not enabled(self._runtime.projection()):
                 raise RuntimeError(
@@ -593,15 +594,19 @@ class BinancePublicRuntimeRunner:
             if batch_limit > 0:
                 was_operating = interval.started_at is not None
                 process_batch = getattr(self._runtime, "process_next_batch", None)
-                if callable(process_batch):
+                if callable(process_batch) and (was_operating or market_policy is None):
                     entries = tuple(process_batch(max_items=batch_limit, clock=self._clock))
                 else:
                     processed_entries = []
-                    for _ in range(remaining_items):
+                    for _ in range(batch_limit if market_policy is not None else remaining_items):
                         entry = self._runtime.process_next(committed_at=self._clock())
                         if entry is None:
                             break
                         processed_entries.append(entry)
+                        if market_policy is not None:
+                            # Confirm START at the baseline boundary, before a
+                            # later market row can advance the seed snapshot.
+                            maybe_start_after_baseline()
                     entries = tuple(processed_entries)
                 ingress_items_processed += len(entries)
                 if allow_paper_dispatch:
@@ -614,7 +619,7 @@ class BinancePublicRuntimeRunner:
                             observe(projection)
                             if runtime_disabled.is_set():
                                 break
-                elif allow_paper_dispatch:
+                elif market_policy is None:
                     maybe_start_after_baseline()
             if refusal is not None:
                 raise RuntimeError(
