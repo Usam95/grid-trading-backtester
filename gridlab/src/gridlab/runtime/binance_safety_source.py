@@ -233,12 +233,26 @@ class BinanceSafetySourceCollector:
         transport: BinanceSafetyRestTransport,
         policy: BinanceSafetySourcePolicyV1,
         clock: Callable[[], DomainTime] | None = None,
+        clock_uncertainty: timedelta | None = None,
     ) -> None:
         self._transport = transport
         self.policy = policy
         self._clock = clock or _utc_now
+        self._clock_uncertainty = clock_uncertainty
 
     def collect_server_time(self) -> BinanceServerTimeEvidenceV1:
+        result = self.sample_server_time()
+        bound = result.measured_clock_skew
+        if self._clock_uncertainty is not None:
+            bound += self._clock_uncertainty + (
+                result.received_at.value - result.request_started_at.value
+            ) / 2
+        if bound > self.policy.max_clock_skew:
+            raise BinancePublicProtocolError("Binance server time exceeds the declared skew policy")
+        return result
+
+    def sample_server_time(self) -> BinanceServerTimeEvidenceV1:
+        """Read a raw clock calibration sample before a corrected clock exists."""
         request_started_at = self._clock()
         response = self._get(_TIME_PATH)
         received_at = self._clock()
@@ -261,8 +275,6 @@ class BinanceSafetySourceCollector:
             response.body,
             hashlib.sha256(response.body).hexdigest(),
         )
-        if result.measured_clock_skew > self.policy.max_clock_skew:
-            raise BinancePublicProtocolError("Binance server time exceeds the declared skew policy")
         return result
 
     def collect_exchange_info(self, *, symbol: str) -> BinanceExchangeInfoEvidenceV1:

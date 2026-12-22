@@ -101,6 +101,7 @@ from gridlab.runtime.isolated import (
 )
 from gridlab.runtime.market_data import MarketDataGeneration, MarketKline
 from gridlab.runtime.paper import PaperModeAdapter, PaperSimulationSnapshot
+from gridlab.runtime.paper_clock import calibrate_paper_clock
 from gridlab.runtime.paper_capital_policy import PaperCapitalSafetyPolicy
 from gridlab.runtime.paper_clock_venue import production_venue_rules_from_exchange_info
 from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
@@ -419,10 +420,9 @@ def launch_local_engineering_paper(
     market_policy = _market_policy()
     safety_policy = _safety_source_policy()
     connector_config = _market_data_config(market_policy)
-    safety_collector = BinanceSafetySourceCollector(
-        transport=UrllibBinanceSafetyRestTransport(),
-        policy=safety_policy,
-    )
+    safety_transport = UrllibBinanceSafetyRestTransport()
+    clock = _utc_now
+    clock_report: dict[str, object] | None = None
     stop_event = threading.Event()
     runtime: SQLiteModeIsolatedRuntime | None = None
     runtime_options: _PaperRuntimeOptions | None = None
@@ -431,7 +431,7 @@ def launch_local_engineering_paper(
     active_runtime_started_at: DomainTime | None = None
     active_runtime_ended_at: DomainTime | None = None
     active_runtime_seconds: float | None = 0.0
-    operating_interval = BinanceOperatingInterval(clock=_utc_now)
+    operating_interval = BinanceOperatingInterval(clock=lambda: clock())
     failure: str | None = None
     plan: EngineeringPaperShakedownPlan | None = None
     seed: RuntimeSeed | None = None
@@ -458,6 +458,20 @@ def launch_local_engineering_paper(
     )
 
     try:
+        failure_stage = "production_clock_calibration"
+        calibration = calibrate_paper_clock(
+            BinanceSafetySourceCollector(
+                transport=safety_transport, policy=safety_policy, clock=_utc_now
+            ).sample_server_time
+        )
+        clock = calibration.now
+        clock_report = calibration.report()
+        safety_collector = BinanceSafetySourceCollector(
+            transport=safety_transport,
+            policy=safety_policy,
+            clock=clock,
+            clock_uncertainty=calibration.uncertainty,
+        )
         failure_stage = "public_safety_and_plan"
         exchange_info = safety_collector.collect_exchange_info(symbol=PAPER_SYMBOL)
         initial_candle_history = _fetch_initial_kline_history(
@@ -465,11 +479,12 @@ def launch_local_engineering_paper(
             safety_collector=safety_collector,
             adaptation_policy=engineering_paper_shakedown_adaptation_policy(),
             maximum_response_seconds=market_policy.max_rest_response_duration_seconds,
+            clock=clock,
         )
         venue_rules = production_venue_rules_from_exchange_info(exchange_info)
         plan = build_engineering_paper_shakedown_plan(
             candles=initial_candle_history.candles,
-            decision_time=_utc_now(),
+            decision_time=clock(),
             generation_identity=initial_candle_history.source_identity,
             venue_rules=venue_rules,
         )
@@ -567,7 +582,7 @@ def launch_local_engineering_paper(
             run_id=run_id,
             epoch=epoch,
             venue_rules=venue_rules,
-            decision_time=_utc_now(),
+            decision_time=clock(),
             execution_policy=plan.execution_policy,
             capital_policy=capital_policy,
         )
@@ -598,16 +613,16 @@ def launch_local_engineering_paper(
         runtime = SQLiteModeIsolatedRuntime(database_path, **runtime_options)
         allocation_item = make_engineering_allocation_ingress_item(
             context=context,
-            event_time=_utc_now(),
-            received_time=_utc_now(),
+            event_time=clock(),
+            received_time=clock(),
         )
         allocation_receipt = runtime.admit_transport_observation(
             allocation_item,
-            committed_at=_utc_now(),
+            committed_at=clock(),
         )
         if not allocation_receipt.admitted:
             raise RuntimeError("explicit simulated allocation could not be durably admitted")
-        if runtime.process_next(committed_at=_utc_now()) is None:
+        if runtime.process_next(committed_at=clock()) is None:
             raise RuntimeError("simulated allocation ingress was not processed")
         allocation = runtime.allocation_projection()
         if (
@@ -655,7 +670,7 @@ def launch_local_engineering_paper(
                 )
             confirmed = runtime.confirm_operator_command(
                 receipt.command_id,
-                confirmed_at=_utc_now(),
+                confirmed_at=clock(),
             )
             if (
                 not confirmed.admitted
@@ -669,6 +684,7 @@ def launch_local_engineering_paper(
         assert active_generation_identity is not None
         active_connector = BinancePublicMarketDataConnector(
             connector_config,
+            wall_clock=clock,
             generation_identity_factory=lambda: active_generation_identity,
         )
         active_records_iterator = iter(
@@ -691,6 +707,7 @@ def launch_local_engineering_paper(
                 safety_collector=safety_collector,
                 adaptation_policy=engineering_paper_shakedown_adaptation_policy(),
                 maximum_response_seconds=market_policy.max_rest_response_duration_seconds,
+                clock=clock,
             )
             selected = [
                 index
@@ -727,7 +744,7 @@ def launch_local_engineering_paper(
             connector=active_connector,
             ingress=ingress,
             runtime=runtime,
-            clock=_utc_now,
+            clock=clock,
             paper_adapter=paper_adapter,
             safety_source_collector=safety_collector,
             safety_source_refresh_interval=timedelta(seconds=30),
@@ -759,14 +776,14 @@ def launch_local_engineering_paper(
                 close()
         if runtime is not None:
             try:
-                runtime.recover(recovered_at=_utc_now())
+                runtime.recover(recovered_at=clock())
             except Exception as recover_exc:
                 failure += f"; recovery failed: {type(recover_exc).__name__}: {recover_exc}"
         if runtime is None:
             startup_failure = _startup_failure_report(
                 attempt_identity=launch_attempt_identity,
                 started_at=launch_started_at,
-                failed_at=_utc_now(),
+                failed_at=clock(),
                 failure_stage=failure_stage,
                 failure=failure,
                 source_revision=revision,
@@ -779,6 +796,7 @@ def launch_local_engineering_paper(
                 database_path=database_path,
                 initial_candle_history=initial_candle_history,
             )
+            startup_failure["production_clock"] = clock_report
             _write_json_atomically(startup_failure_path, startup_failure)
             raise RuntimeError(
                 f"Paper launch aborted before runtime start; startup evidence saved to "
@@ -829,7 +847,9 @@ def launch_local_engineering_paper(
         plan=plan,
         requested_duration_seconds=duration,
         failure=failure,
+        clock=clock,
     )
+    evidence["production_clock"] = clock_report
     _write_json_atomically(evidence_path, evidence)
     if runner_result is None:
         raise RuntimeError(f"Paper runner failed; evidence saved to {evidence_path}: {failure}")
@@ -911,6 +931,7 @@ def _fetch_initial_kline_history(
     safety_collector: BinanceSafetySourceCollector,
     adaptation_policy: AdaptationPolicy,
     maximum_response_seconds: float,
+    clock: Callable[[], DomainTime] | None = None,
 ) -> _InitialKlineHistory:
     """Fetch exact, closed public 1m candles without starting the market stream."""
     if not isinstance(safety_collector, BinanceSafetySourceCollector):
@@ -922,8 +943,9 @@ def _fetch_initial_kline_history(
     if symbol != PAPER_SYMBOL:
         raise ValueError("initial candle fetch symbol differs from the fixed Paper preset")
 
+    now = clock or _utc_now
     server_time_evidence = safety_collector.collect_server_time()
-    request_started_at = _utc_now()
+    request_started_at = now()
     if not server_time_evidence.is_fresh_at(request_started_at, policy=safety_collector.policy):
         raise BinancePublicProtocolError("server-time evidence expired before candle fetch")
     endpoint = f"{BINANCE_PUBLIC_REST_ENDPOINT}/api/v3/klines"
@@ -954,7 +976,7 @@ def _fetch_initial_kline_history(
         OSError,
     ) as exc:
         raise BinancePublicTransportError("public Binance kline request failed") from exc
-    response_received_at = _utc_now()
+    response_received_at = now()
     request_duration_seconds = time.monotonic() - started_monotonic
     parsed_url = urllib.parse.urlsplit(response_url)
     expected_url = urllib.parse.urlsplit(request_url)
@@ -1401,6 +1423,7 @@ def _collect_run_evidence(
     plan: EngineeringPaperShakedownPlan,
     requested_duration_seconds: int,
     failure: str | None,
+    clock: Callable[[], DomainTime],
 ) -> dict[str, object]:
     allocation_before_recovery = runtime.allocation_projection()
     projection = runtime.projection()
@@ -1412,7 +1435,7 @@ def _collect_run_evidence(
         execution_policy=execution_policy,
     )
     reopened = SQLiteModeIsolatedRuntime(database_path, **runtime_options)
-    recovered = reopened.recover(recovered_at=_utc_now())
+    recovered = reopened.recover(recovered_at=clock())
     allocation_after_recovery = reopened.allocation_projection()
     paper_after = _load_paper_snapshot(
         database_path=database_path,
@@ -1423,7 +1446,7 @@ def _collect_run_evidence(
     )
     no_pending_input = not reopened.pending_ingress()
     no_automatic_replay = (
-        reopened.process_next(committed_at=_utc_now()) is None
+        reopened.process_next(committed_at=clock()) is None
         and allocation_after_recovery.fingerprint == allocation_before_recovery.fingerprint
         and paper_after["snapshot_identity"] == paper_before["snapshot_identity"]
     )

@@ -541,8 +541,9 @@ def test_paper_launch_without_a_safety_baseline_persists_unqualified_evidence(
             raise BinancePublicProtocolError("fixture has no current server-time evidence")
 
     class FixtureConnector:
-        def __init__(self, _config, *, generation_identity_factory):
+        def __init__(self, _config, *, generation_identity_factory, wall_clock):
             self.generation_identity = generation_identity_factory()
+            assert wall_clock() == DomainTime(AT)
 
         def records(self, *, stop_event, max_reconnects):
             assert not stop_event.is_set() and max_reconnects == 0
@@ -552,6 +553,12 @@ def test_paper_launch_without_a_safety_baseline_persists_unqualified_evidence(
 
     monkeypatch.setattr(paper_launch, "_reproducible_revision", lambda _root: "a" * 40)
     monkeypatch.setattr(paper_launch, "_utc_now", lambda: DomainTime(AT))
+    from gridlab.runtime.paper_clock import PaperClock
+
+    monkeypatch.setattr(
+        paper_launch, "calibrate_paper_clock",
+        lambda _: PaperClock(DomainTime(AT), 0, timedelta(0), timedelta(0), (), lambda: 0),
+    )
     monkeypatch.setattr(
         paper_launch,
         "BinanceSafetySourceCollector",
