@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING
 from enum import Enum
+from functools import cached_property
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationState
@@ -247,7 +248,7 @@ class EngineeringPaperLocalExecutionEvidenceV1:
         return self.condition
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class EngineeringPaperSafetyEvaluationV1:
     schema_version: str
     environment: str
@@ -295,7 +296,7 @@ class EngineeringPaperSafetyEvaluationV1:
         if not self.paper_input_fingerprint.startswith("sha256:"):
             raise ValueError("Paper safety input fingerprint is required")
 
-    @property
+    @cached_property
     def fingerprint(self) -> str:
         return content_identity("engineering-paper-safety-evaluation/v1", self)
 

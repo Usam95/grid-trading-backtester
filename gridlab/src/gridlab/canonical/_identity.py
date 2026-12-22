@@ -7,19 +7,29 @@ from dataclasses import fields, is_dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import Enum
+from functools import lru_cache
 from typing import Any
+
+
+@lru_cache(maxsize=256)
+def _identity_field_names(cls: type) -> tuple[str, ...]:
+    return tuple(field.name for field in fields(cls) if field.name != "presentation")
 
 
 def identity_payload(value: Any) -> Any:
     if type(value) in (str, int, float, bool) or value is None:
         return value
-    if hasattr(value, "identity_payload"):
-        return value.identity_payload()
+    custom_payload = getattr(value, "identity_payload", None)
+    if custom_payload is not None:
+        return custom_payload()
+    if type(value) is dict and all(type(key) is str for key in value):
+        return {key: identity_payload(value[key]) for key in sorted(value)}
+    if type(value) in (tuple, list):
+        return [identity_payload(item) for item in value]
     if is_dataclass(value):
         return {
-            field.name: identity_payload(getattr(value, field.name))
-            for field in fields(value)
-            if field.name not in {"presentation"}
+            name: identity_payload(getattr(value, name))
+            for name in _identity_field_names(type(value))
         }
     if isinstance(value, Enum):
         return value.value
