@@ -5,6 +5,7 @@ from collections.abc import Mapping as MappingABC
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN, localcontext
 from enum import Enum
+from functools import cached_property
 import base64
 import hashlib
 import json
@@ -195,7 +196,7 @@ from gridlab.runtime.contracts import (
     make_testnet_ingress_item as make_testnet_ingress_item,
 )
 
-MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 24
+MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 48
 UTC = timezone.utc
 
 
@@ -502,7 +503,7 @@ class _PaperTransitionEvidenceRefusal(Exception):
         self.reason_code = reason_code
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class PaperSafetyRuntimeStateV2:
     """Rolling loss and freeze state committed in the runtime projection/journal."""
 
@@ -533,7 +534,7 @@ class PaperSafetyRuntimeStateV2:
         if type(self.placement_allowed) is not bool or type(self.replacement_allowed) is not bool:
             raise TypeError("Paper safety runtime permissions must be explicit")
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity("engineering-paper-safety-runtime-state/v2", self)
 
