@@ -705,6 +705,7 @@ def launch_local_engineering_paper(
                 stop_event=stop_event,
                 max_records=MAX_BUFFERED_MARKET_FRAMES,
                 max_bytes=MAX_BUFFERED_MARKET_BYTES,
+                max_source_records=MAX_RUN_RECORDS,
             )
         )
         assert initial_candle_history is not None

@@ -40,9 +40,10 @@ def buffer_paper_market_records(
     stop_event: threading.Event,
     max_records: int,
     max_bytes: int,
+    max_source_records: int = 500_000,
 ) -> Iterator[Iterator[object]]:
     """Keep reading the connector during SQLite work, preserving FIFO order."""
-    if max_records <= 0 or max_bytes <= 0:
+    if max_records <= 0 or max_bytes <= 0 or max_source_records <= 0:
         raise ValueError("Paper market-data buffer bounds must be positive")
     pending: deque[tuple[object, int]] = deque()
     condition = threading.Condition()
@@ -60,19 +61,27 @@ def buffer_paper_market_records(
     def produce() -> None:
         nonlocal pending_bytes, done
         try:
-            for record in source:
+            for record_number, record in enumerate(source, start=1):
                 if stop_event.is_set():
                     break
+                if record_number > max_source_records:
+                    raise RuntimeError("Paper market-data source exceeded its record budget")
                 if isinstance(record, BinanceConnectorIncident) and record.fatal:
                     raise RuntimeError(
                         f"Binance connector incident requires operator review: "
                         f"{record.incident.kind}: {record.incident.detail}"
                     )
+                if isinstance(record, BinancePublicMarketEvent) and record.closed_kline is None:
+                    # The connector has already consumed and validated this wire
+                    # event. The Paper runner only admits its derived records.
+                    continue
                 size = _record_bytes(record)
                 with condition:
                     if len(pending) >= max_records or pending_bytes + size > max_bytes:
                         raise RuntimeError(
-                            "Paper market-data buffer exceeded its bounded capacity"
+                            "Paper market-data buffer exceeded its bounded capacity; "
+                            f"records={len(pending)}/{max_records}; "
+                            f"charged_bytes={pending_bytes}/{max_bytes}; next_record_bytes={size}"
                         )
                     pending.append((record, size))
                     pending_bytes += size
