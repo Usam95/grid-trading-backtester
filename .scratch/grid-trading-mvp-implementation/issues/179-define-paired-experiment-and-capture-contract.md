@@ -4,7 +4,7 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 ## Objective and acceptance
 
@@ -16,5 +16,12 @@ Define the versioned experiment manifest and the complete ordered inputs needed 
 - [ ] Prove deterministic manifest identity, schema compatibility and rejection of conflicting symbol, generation, missing initial state and reordered input fixtures. Document the mapping from every input consumed by current strategy, safety and fill code to a stored field. Include an explicit completeness matrix for replaying recorded orders versus regenerating strategy decisions.
 
 ## Implementation record
+
+The first worktree checkpoint adds the v1 manifest identity, segment
+envelope validation and capture field matrix in
+`docs/domain/online-runtime/paired-experiment.md`. The focused
+`test_ticket179_paired_experiment.py` suite passed all three tests.
+Remaining acceptance work includes specifying and validating individual
+payload codecs and proving completeness against actual runtime inputs.
 
 Append the tested revision, commands, observed results, limitations and evidence links before resolution. See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).
