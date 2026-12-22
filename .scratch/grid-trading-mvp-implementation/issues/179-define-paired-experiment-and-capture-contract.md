@@ -30,4 +30,28 @@ checks matched 100 recorded Paper canonical ingress events and one recorded
 Testnet settlement input to their runtime representations. Verification
 of each payload family against complete paired captures remains open.
 
+### Recorded runtime verification
+
+Read the saved Paper shakedown SQLite journals in immutable read-only mode.
+All 13,289 ingress records decoded with the runtime ingress decoder and
+matched the original stored JSON after passing through the replay codec.
+This included 13,137 market events, 88 safety-source inputs, 26 adaptation
+observations, 24 allocation commitments and 14 command acknowledgements.
+Independently decoded replay envelopes for 6,344 reconciled aggregate
+observations, 44 clock responses, 44 venue-rule responses and 14 dispatch
+outcomes. Reconstructed 18 operator requests from the durable operator
+command table and verified nonce and expiry preservation. The saved Testnet
+campaign contributed one settlement input verified through its runtime codec.
+
+The Testnet event log stores lifecycle summaries. Its stream candle entries
+lack the underlying frames, and its generation and incident entries lack
+the full typed connector record. The saved evidence therefore cannot
+verify exact public wire, depth snapshot, derived BBO or generation and
+incident payloads across both origins. The inspected Paper journals also
+provided zero transition-bearing rows with an empty changed-command list
+for direct reconstruction of decision journal entries. Keep the final
+completeness criterion open until those producer records are available and
+verified. A summary or missing frame cannot substitute for the original
+replay input.
+
 Append the tested revision, commands, observed results, limitations and evidence links before resolution. See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).
