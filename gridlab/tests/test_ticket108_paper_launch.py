@@ -169,6 +169,20 @@ def _book_ticker_event(generation_identity: str):
     return event
 
 
+def test_paper_trade_polling_fits_its_weight_budget_without_extending_freshness():
+    from gridlab.runtime.binance_public import BINANCE_AGGREGATE_TRADES_REQUEST_WEIGHT
+
+    policy = paper_launch._market_policy()
+    assert policy.max_aggregate_event_age_seconds == 3
+    assert policy.max_last_reconciled_aggregate_age_seconds == 3
+    assert policy.max_depth_event_age_seconds == 3
+    assert policy.rest_poll_interval_seconds == 0.5
+    assert (
+        60 / policy.rest_poll_interval_seconds * BINANCE_AGGREGATE_TRADES_REQUEST_WEIGHT
+        == policy.rest_weight_budget_per_minute == 480
+    )
+
+
 def test_paper_shakedown_configuration_is_short_bounded_and_non_qualifying_by_use():
     policy = engineering_paper_shakedown_adaptation_policy()
     configuration = engineering_paper_shakedown_configuration(

@@ -892,8 +892,8 @@ def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
         max_depth_receive_age_seconds=3.0,
         max_aggregate_depth_event_skew_seconds=1.0,
         max_exchange_future_skew_seconds=MAX_ENGINEERING_PAPER_CLOCK_SKEW.total_seconds(),
-        rest_poll_interval_seconds=1.0,
-        rest_weight_budget_per_minute=240,
+        rest_poll_interval_seconds=0.5,
+        rest_weight_budget_per_minute=480,
         max_pending_aggregate_events=256,
         pause_on_quiet_source=True,
     )
