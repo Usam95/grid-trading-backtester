@@ -21,7 +21,13 @@ The first worktree checkpoint adds the v1 manifest identity, segment
 envelope validation and capture field matrix in
 `docs/domain/online-runtime/paired-experiment.md`. The focused
 `test_ticket179_paired_experiment.py` suite passed all three tests.
-Remaining acceptance work includes specifying and validating individual
-payload codecs and proving completeness against actual runtime inputs.
+
+The next checkpoint added versioned payload wrappers for market, safety,
+canonical and runtime ingress, controls, journal decisions, dispatch and
+Testnet execution evidence. Four focused tests cover identity, ordering,
+the real public normalizer and the private execution parser. Read-only
+checks matched 100 recorded Paper canonical ingress events and one recorded
+Testnet settlement input to their runtime representations. Verification
+of each payload family against complete paired captures remains open.
 
 Append the tested revision, commands, observed results, limitations and evidence links before resolution. See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).

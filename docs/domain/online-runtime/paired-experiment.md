@@ -43,3 +43,12 @@ against its sequence. Record explicit gaps and resume replay eligibility only
 after a new independently verified opening boundary. The v1 validator checks
 the identity, ordering and generation envelope. Payload capture and codec
 completeness verification belong to the recorder and export tickets.
+
+The payload wrapper carries a versioned codec name, a normalized JSON body
+and a content digest. Use the existing runtime ingress serializer for complete
+Paper ingress, including decision inputs beyond the canonical event. The
+standalone canonical event codec also retains receipt time. Public market,
+depth, reconciled trades, generation and incident records use their typed
+connector records. Safety uses the typed clock and venue rules evidence.
+Authenticated executions use the redacted execution or settlement projection.
+Opaque bytes in evidence are carried as base64 with their source digest.

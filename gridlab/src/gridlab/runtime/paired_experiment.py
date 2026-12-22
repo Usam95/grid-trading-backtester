@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from gridlab.canonical._identity import content_identity
+from gridlab.runtime.paired_replay_codec import decode_payload
 
 MANIFEST_VERSION = "paired-experiment/v1"
 ORIGINS = {"ENGINEERING_PAPER": "BINANCE_SPOT_PRODUCTION", "TESTNET": "BINANCE_SPOT_TESTNET"}
@@ -113,5 +114,11 @@ def validate_replay_segment(
             generation = successor
         if record["market_generation_id"] != generation:
             raise ValueError("replay input conflicts with current market generation")
+        if record["kind"] != "generation_started":
+            body = decode_payload(record["kind"], record["payload"])
+            if body.get("symbol", grid["symbol"]) != grid["symbol"]:
+                raise ValueError("payload symbol conflicts with grid")
+            if body.get("generation_identity", generation) != generation:
+                raise ValueError("payload generation conflicts with segment")
         prior_offset = record["monotonic_offset_us"]
         next_position += 1
