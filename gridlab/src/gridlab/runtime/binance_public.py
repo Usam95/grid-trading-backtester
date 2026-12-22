@@ -43,6 +43,9 @@ BINANCE_PUBLIC_REST_ENDPOINT = "https://data-api.binance.vision"
 BINANCE_AGGREGATE_TRADES_REST_ENDPOINT = f"{BINANCE_PUBLIC_REST_ENDPOINT}/api/v3/aggTrades"
 BINANCE_TESTNET_PUBLIC_WS_ENDPOINT = "wss://stream.testnet.binance.vision"
 BINANCE_TESTNET_PUBLIC_REST_API_BASE_URL = "https://testnet.binance.vision/api"
+BINANCE_TESTNET_AGGREGATE_TRADES_REST_ENDPOINT = (
+    f"{BINANCE_TESTNET_PUBLIC_REST_API_BASE_URL}/v3/aggTrades"
+)
 BINANCE_AGGREGATE_TRADES_MAX_PAGE_SIZE = 1000
 BINANCE_AGGREGATE_TRADES_REQUEST_WEIGHT = 4
 BINANCE_REST_WEIGHT_WINDOW_SECONDS = 60.0
@@ -1406,7 +1409,9 @@ class BinanceAggregateTradeRestObservation:
             )
         if type(self.page_position) is not int or self.page_position < 0:
             raise ValueError("aggregate-trade REST page position must be non-negative")
-        if self.endpoint != BINANCE_AGGREGATE_TRADES_REST_ENDPOINT:
+        if self.endpoint not in {
+            BINANCE_AGGREGATE_TRADES_REST_ENDPOINT, BINANCE_TESTNET_AGGREGATE_TRADES_REST_ENDPOINT,
+        }:
             raise ValueError("aggregate-trade REST observation endpoint must be fixed")
         if self.requested_from_id is not None and (
             type(self.requested_from_id) is not int or self.requested_from_id < 0
@@ -1480,7 +1485,9 @@ class BinanceAggregateTradeRestPage:
             or self.request_duration_seconds < 0
         ):
             raise ValueError("aggregate-trade REST request duration must be non-negative")
-        if self.endpoint != BINANCE_AGGREGATE_TRADES_REST_ENDPOINT:
+        if self.endpoint not in {
+            BINANCE_AGGREGATE_TRADES_REST_ENDPOINT, BINANCE_TESTNET_AGGREGATE_TRADES_REST_ENDPOINT,
+        }:
             raise ValueError("aggregate-trade REST page endpoint must be fixed")
         if not self.source_payload or not isinstance(self.source_payload, str):
             raise ValueError("aggregate-trade REST page requires its exact source payload")
@@ -1595,6 +1602,13 @@ class BinanceAggregateTradeObservationRecord:
             raise ValueError("aggregate-trade observation requires a policy identity")
         if not isinstance(self.observation, BinanceAggregateTradeRestObservation):
             raise TypeError("aggregate-trade observation record requires REST provenance")
+        expected_endpoint = (
+            BINANCE_TESTNET_AGGREGATE_TRADES_REST_ENDPOINT
+            if self.generation.source_name == "binance-testnet-public"
+            else BINANCE_AGGREGATE_TRADES_REST_ENDPOINT
+        )
+        if self.observation.endpoint != expected_endpoint:
+            raise ValueError("aggregate-trade REST endpoint conflicts with market generation")
 
 
 @dataclass(frozen=True, slots=True)
@@ -3288,6 +3302,9 @@ def parse_binance_aggregate_trade_rest_page(
     response_received_at: DomainTime,
     request_duration_seconds: float,
     max_response_bytes: int,
+    market_data_environment: BinancePublicMarketDataEnvironment = (
+        BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
+    ),
 ) -> BinanceAggregateTradeRestPage:
     if not re.fullmatch(r"[A-Z0-9]{1,20}", symbol):
         raise ValueError("symbol must be one uppercase Binance Spot symbol")
@@ -3336,7 +3353,7 @@ def parse_binance_aggregate_trade_rest_page(
             "aggregate-trade response row provenance does not match its JSON array"
         )
 
-    endpoint = BINANCE_AGGREGATE_TRADES_REST_ENDPOINT
+    endpoint = f"{_rest_api_base_url(market_data_environment)}/v3/aggTrades"
     payload_hash = hashlib.sha256(source_bytes).hexdigest()
     request_identity = _aggregate_trade_rest_request_identity(
         endpoint=endpoint,
@@ -4325,6 +4342,9 @@ class BinanceAggregateTradeRestPoller:
         max_response_bytes: int,
         wall_clock: Callable[[], DomainTime] | None = None,
         monotonic_clock: Callable[[], float] | None = None,
+        market_data_environment: BinancePublicMarketDataEnvironment = (
+            BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
+        ),
     ) -> None:
         if not isinstance(reconciler, BinanceAggregateTradeReconciler):
             raise TypeError("aggregate-trade REST poller requires its reconciler")
@@ -4333,6 +4353,7 @@ class BinanceAggregateTradeRestPoller:
         self.reconciler = reconciler
         self.transport = transport
         self.max_response_bytes = max_response_bytes
+        self._market_data_environment = market_data_environment
         self._wall_clock = wall_clock or _utc_now
         self._monotonic = monotonic_clock or time.monotonic
         self._last_request_started_monotonic: float | None = None
@@ -4409,6 +4430,7 @@ class BinanceAggregateTradeRestPoller:
                 response_received_at=response_received_at,
                 request_duration_seconds=response_monotonic - monotonic_now,
                 max_response_bytes=self.max_response_bytes,
+                market_data_environment=self._market_data_environment,
             )
         except BinancePublicTransportError as exc:
             self._retain_rate_limit_error(exc)
@@ -4523,6 +4545,7 @@ class _BinanceGenerationObservationPipeline:
             max_response_bytes=config.max_aggregate_trade_response_bytes,
             wall_clock=wall_clock,
             monotonic_clock=monotonic_clock,
+            market_data_environment=config.market_data_environment,
         )
         self._depth_book = BinanceDepthDerivedBBOBook(
             policy=policy,
