@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from concurrent.futures import Future, ThreadPoolExecutor
 import math
 import sys
 import threading
@@ -31,12 +32,16 @@ from gridlab.runtime.binance_safety_source import (
 from gridlab.runtime.contracts import RuntimeIngressItem
 from gridlab.runtime.isolated import (
     MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE,
+    CommandLifecycle,
     RuntimeOperatingBoundary,
     RuntimePhase,
     SQLiteModeIsolatedRuntime,
 )
 from gridlab.runtime.market_data import MarketDataGeneration
 from gridlab.runtime.paper import PaperModeAdapter
+
+
+_PAPER_MARKET_BATCH_MAX_WAIT_SECONDS = 0.050
 
 
 class _Connector(Protocol):
@@ -316,7 +321,10 @@ class BinancePublicRuntimeRunner:
         pending_market_records: list[
             BinanceAggregateTradeObservationRecord | BinanceDepthDerivedBBOObservationRecord
         ] = []
+        market_batch_opened_at: float | None = None
         market_policy = self._paper_market_policy
+        refresh_executor: ThreadPoolExecutor | None = None
+        safety_refresh: Future[tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1]] | None = None
         last_processed_trade: DomainTime | None = None
         trade_freshness_paused = False
         trade_freshness_pauses = 0
@@ -506,10 +514,20 @@ class BinancePublicRuntimeRunner:
             boundary_watcher = threading.Thread(target=watch_boundaries, daemon=True)
             boundary_watcher.start()
 
-        def drain_paper_outbox() -> None:
+        def drain_paper_outbox(projection=None) -> None:
             nonlocal ingress_items_processed, paper_dispatches
             adapter = self._paper_adapter
-            if adapter is None or not generation_bound or not enabled(self._runtime.projection()):
+            if adapter is None or not generation_bound:
+                return
+            current = projection if market_policy is not None and projection is not None else (
+                self._runtime.projection()
+            )
+            if not enabled(current):
+                return
+            command_states = getattr(current, "command_states", None)
+            if market_policy is not None and command_states is not None and not any(
+                command.lifecycle is CommandLifecycle.DISPATCH_READY for command in command_states
+            ):
                 return
             while (
                 not stop_event.is_set()
@@ -563,11 +581,13 @@ class BinancePublicRuntimeRunner:
                 begin_operating()
 
         def flush_market_observations(*, allow_paper_dispatch: bool = True) -> None:
-            nonlocal observations_admitted, ingress_items_processed
+            nonlocal observations_admitted, ingress_items_processed, market_batch_opened_at
             if not pending_market_records:
                 return
             batch = tuple(pending_market_records)
             pending_market_records.clear()
+            market_batch_opened_at = None
+            latest_projection = None
 
             admit_batch = getattr(self._ingress, "admit_batch", None)
             if callable(admit_batch):
@@ -609,6 +629,8 @@ class BinancePublicRuntimeRunner:
                             maybe_start_after_baseline()
                     entries = tuple(processed_entries)
                 ingress_items_processed += len(entries)
+                if entries:
+                    latest_projection = getattr(entries[-1], "projection", None)
                 if allow_paper_dispatch:
                     for entry in entries:
                         note_processed_trade(entry)
@@ -626,7 +648,7 @@ class BinancePublicRuntimeRunner:
                     "Binance market-data ingress batch was refused by runtime backpressure"
                 )
             if allow_paper_dispatch:
-                drain_paper_outbox()
+                drain_paper_outbox(latest_projection)
 
         def admit_safety_evidence(
             evidence: tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1],
@@ -645,7 +667,12 @@ class BinancePublicRuntimeRunner:
                     if interval.started_at is not None:
                         observe(getattr(entry, "projection", None) or self._runtime.projection())
                     maybe_start_after_baseline()
-            last_safety_refresh = self._clock()
+            last_safety_refresh = evidence[0].received_at if market_policy is not None else self._clock()
+
+        def collect_safety_source(symbol: str):
+            collector = self._safety_source_collector
+            assert collector is not None
+            return collector.collect_server_time(), collector.collect_exchange_info(symbol=symbol)
 
         def refresh_safety_source() -> None:
             collector = self._safety_source_collector
@@ -653,11 +680,34 @@ class BinancePublicRuntimeRunner:
                 return
             assert active_generation is not None
             symbol = _symbol_from_generation(active_generation)
-            admit_safety_evidence(
-                (
-                    collector.collect_server_time(),
-                    collector.collect_exchange_info(symbol=symbol),
-                )
+            admit_safety_evidence(collect_safety_source(symbol))
+
+        def poll_safety_refresh() -> None:
+            nonlocal refresh_executor, safety_refresh
+            if safety_refresh is not None:
+                if safety_refresh.done():
+                    # Check failures before letting the current market batch dispatch.
+                    evidence = safety_refresh.result()
+                    flush_market_observations()
+                    admit_safety_evidence(evidence)
+                    safety_refresh = None
+                return
+            if (
+                self._safety_source_collector is None
+                or last_safety_refresh is None
+                or self._safety_source_refresh_interval is None
+                or self._clock().value - last_safety_refresh.value
+                < self._safety_source_refresh_interval
+            ):
+                return
+            if market_policy is None:
+                refresh_safety_source()
+                return
+            assert active_generation is not None
+            if refresh_executor is None:
+                refresh_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-safety")
+            safety_refresh = refresh_executor.submit(
+                collect_safety_source, _symbol_from_generation(active_generation)
             )
 
         def refresh_safety_source_while_draining() -> None:
@@ -678,12 +728,7 @@ class BinancePublicRuntimeRunner:
 
             def collect() -> None:
                 try:
-                    outcome.append(
-                        (
-                            collector.collect_server_time(),
-                            collector.collect_exchange_info(symbol=symbol),
-                        )
-                    )
+                    outcome.append(collect_safety_source(symbol))
                 except BaseException as exc:
                     failure.append(exc)
 
@@ -744,24 +789,25 @@ class BinancePublicRuntimeRunner:
                     flush_market_observations(allow_paper_dispatch=False)
                     last_processed_trade = None
                     continue
-                if not isinstance(
+                wire_only = (
+                    market_policy is not None
+                    and isinstance(record, BinancePublicMarketEvent)
+                    and record.closed_kline is None
+                )
+                if (not wire_only and not isinstance(
                     record,
                     (
                         BinanceAggregateTradeObservationRecord,
                         BinanceDepthDerivedBBOObservationRecord,
                     ),
+                )) or (
+                    market_policy is not None
+                    and market_batch_opened_at is not None
+                    and time.monotonic() - market_batch_opened_at >= _PAPER_MARKET_BATCH_MAX_WAIT_SECONDS
                 ):
                     flush_market_observations()
-                if (
-                    generation_bound
-                    and self._safety_source_collector is not None
-                    and last_safety_refresh is not None
-                    and not isinstance(record, BinanceGenerationStarted)
-                    and self._safety_source_refresh_interval is not None
-                    and self._clock().value - last_safety_refresh.value
-                    >= self._safety_source_refresh_interval
-                ):
-                    refresh_safety_source()
+                if generation_bound and not isinstance(record, BinanceGenerationStarted):
+                    poll_safety_refresh()
                 if isinstance(record, BinanceGenerationStarted):
                     if generation_bound:
                         raise RuntimeError(
@@ -779,6 +825,8 @@ class BinancePublicRuntimeRunner:
                         BinanceDepthDerivedBBOObservationRecord,
                     ),
                 ):
+                    if not pending_market_records and market_policy is not None:
+                        market_batch_opened_at = time.monotonic()
                     pending_market_records.append(record)
                     if len(pending_market_records) >= MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE:
                         flush_market_observations()
@@ -836,6 +884,8 @@ class BinancePublicRuntimeRunner:
             if stop_event.is_set() and stop_reason == "connector_exhausted":
                 stop_reason = stopping_reason()
         finally:
+            if refresh_executor is not None:
+                refresh_executor.shutdown(wait=False, cancel_futures=True)
             if timer is not None:
                 timer.cancel()
                 join = getattr(timer, "join", None)

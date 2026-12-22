@@ -123,6 +123,7 @@ MAX_INITIAL_BASELINE_START_SECONDS = 90
 MAX_INITIAL_KLINE_RESPONSE_BYTES = 64 * 1024
 MAX_BUFFERED_MARKET_FRAMES = 1024
 MAX_BUFFERED_MARKET_BYTES = 2 * 1024 * 1024
+PAPER_SAFETY_REFRESH_SECONDS = 20
 ADAPTATION_CANDLE_COUNT = 5
 SHAKEDOWN_CAPITAL = ExactDecimal.parse("500", kind="quote_quantity")
 SHAKEDOWN_QUOTE_ALLOCATION = ExactDecimal.parse("400", kind="quote_quantity")
@@ -755,7 +756,7 @@ def launch_local_engineering_paper(
             clock=clock,
             paper_adapter=paper_adapter,
             safety_source_collector=safety_collector,
-            safety_source_refresh_interval=timedelta(seconds=30),
+            safety_source_refresh_interval=timedelta(seconds=PAPER_SAFETY_REFRESH_SECONDS),
             paper_market_policy=plan.market_policy,
         )
         failure_stage = "active_runtime"
@@ -1732,7 +1733,7 @@ def _collect_run_evidence(
             "maximum_duration_seconds": MAX_SHAKEDOWN_SECONDS,
             "maximum_runtime_records": MAX_RUN_RECORDS,
             "maximum_reconnects": 0,
-            "safety_source_refresh_interval_seconds": 30,
+            "safety_source_refresh_interval_seconds": PAPER_SAFETY_REFRESH_SECONDS,
             "runner_stop_reason": runner_result.stop_reason if runner_result else None,
             "observed_generation_identity": observed_generation_identity,
             "generation_identity_matches_context": generation_matches_context,

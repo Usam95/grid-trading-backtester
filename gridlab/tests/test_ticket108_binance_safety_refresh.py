@@ -18,6 +18,7 @@ from gridlab.runtime.isolated import RuntimePhase
 from gridlab.runtime.market_data import MarketDataGeneration
 from gridlab.runtime.paper import PaperModeAdapter
 from gridlab.runtime.paper_policy import EngineeringPaperExecutionPolicy
+from gridlab.runtime.paper_launch import _market_policy
 from test_ticket21_online_runtime import engineering_profile
 
 
@@ -213,6 +214,53 @@ def test_collector_failure_stops_runner_and_fails_closed():
             max_seconds=1.0,
         )
     assert stop_event.is_set()
+
+
+def test_periodic_paper_safety_fetch_does_not_block_connector_consumption():
+    started = threading.Event()
+    connector_advanced = threading.Event()
+    observed_release = threading.Event()
+    after_release = []
+    clock = FakeClock(NOW)
+
+    class BlockingRefresh(FakeTransport):
+        def get(self, **kwargs):
+            if len(self.calls) == 2:
+                started.set()
+                after_release.append(connector_advanced.wait(timeout=2))
+                observed_release.set()
+            return super().get(**kwargs)
+
+    def records():
+        yield BinanceGenerationStarted(generation())
+        clock.value = DomainTime(NOW.value + timedelta(seconds=20))
+        # A non-economic wire record is enough to start the periodic poll.
+        from gridlab.runtime.binance_public import (
+            BinancePublicMarketDataConfig,
+            normalize_binance_public_message,
+        )
+
+        raw = normalize_binance_public_message(
+            '{"stream":"btceur@bookTicker",'
+            '"data":{"u":1,"s":"BTCEUR","b":"99","B":"1","a":"101","A":"1"}}',
+            config=BinancePublicMarketDataConfig(symbol="BTCEUR"),
+            received_time=NOW,
+            generation_identity=generation().source_identity,
+        )
+        yield raw
+        assert started.wait(timeout=2)
+        connector_advanced.set()
+        assert observed_release.wait(timeout=2)
+        yield raw
+
+    instance, _ = runner(
+        clock=clock, transport=BlockingRefresh(), interval=timedelta(seconds=20), records=records()
+    )
+    instance._paper_adapter = PaperModeAdapter()
+    instance._paper_market_policy = _market_policy()
+    run(instance)
+    assert connector_advanced.is_set()
+    assert after_release == [True]
 
 
 def test_refresh_interval_is_mandatory_when_collector_is_enabled():
