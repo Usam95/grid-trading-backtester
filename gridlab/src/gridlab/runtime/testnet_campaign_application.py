@@ -160,7 +160,11 @@ _PRIVATE_PREVIOUS["t07final"] = "t07auto5"
 
 def _validated_stage(stage: str, manifest: TestnetAccountManifest, seconds: int) -> None:
     symbols, ceiling = _STAGES[stage]
-    if {grid.symbol for grid in manifest.grids} != symbols:
+    actual_symbols = {grid.symbol for grid in manifest.grids}
+    replacement_symbols = frozenset({"BNBUSDT", "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"})
+    if actual_symbols != symbols and not (
+        stage == "stage-b-followon" and actual_symbols == replacement_symbols
+    ):
         raise CampaignBlocked(f"{stage} requires its exact authorized symbol set")
     if stage in private_policy.ADAPTIVE:
         (grid,) = manifest.grids
@@ -1194,6 +1198,36 @@ def _observe_opening(io, manifest: TestnetAccountManifest, generation_id: str):
         for item in overlap.symbols
     }
     return overlap.account_evidence, cursors
+
+
+def _verify_predecessor_cursors(io, manifest, generation_id, owner, custody, cursors):
+    observed = dict(cursors)
+    historical_symbols = set(custody["cursors"]) - set(observed)
+    if historical_symbols:
+        history = collect_rest_campaign_overlap(
+            io.rest,
+            symbol_cursors={symbol: None for symbol in sorted(historical_symbols)},
+            account_scope_id=testnet_account_scope_id(manifest),
+            generation_id=generation_id,
+        )
+        if (
+            not history.complete
+            or {item.symbol for item in history.symbols} != historical_symbols
+            or len(history.symbols) != len(historical_symbols)
+            or any(item.open_orders for item in history.symbols)
+        ):
+            raise CampaignBlocked("historical symbol custody is incomplete")
+        if _account_owner(history.account_evidence) != owner:
+            raise CampaignBlocked("authenticated account changed during custody history")
+        testnet_recenter.check_opening(
+            custody["balances"], history.account_evidence.body["balances"]
+        )
+        if io.rest.open_orders().body != []:
+            raise CampaignBlocked("the account changed while collecting custody history")
+        for item in history.symbols:
+            observed[item.symbol] = max((trade.trade_id for trade in item.executions), default=None)
+    if any(observed.get(symbol) != trade for symbol, trade in custody["cursors"].items()):
+        raise CampaignBlocked("five-grid predecessor trade history changed")
 
 
 def _order_results(placements, runner: TestnetCampaignRunner) -> list[dict[str, object]]:
@@ -3424,10 +3458,7 @@ def run_campaign(
             raise CampaignBlocked("authenticated account changed while preparing the campaign")
         if five_custody:
             testnet_recenter.check_opening(five_custody["balances"], opening.body["balances"])
-            if any(
-                cursors.get(symbol) != trade for symbol, trade in five_custody["cursors"].items()
-            ):
-                raise CampaignBlocked("five-grid predecessor trade history changed")
+            _verify_predecessor_cursors(io, manifest, generation_id, owner, five_custody, cursors)
         if stage in private_policy.WINDOWS:
             if stage in private_policy.ADAPTIVE_PREVIOUS:
                 if (

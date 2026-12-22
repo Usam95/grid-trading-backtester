@@ -33,6 +33,11 @@ def manifest():
 def test_five_grid_authorization_is_bounded():
     m = manifest()
     app._validated_stage("stage-b-followon", m, 21600)
+    alternative = tuple(
+        replace(grid, symbol="BNBUSDT") if grid.symbol == "ADAUSDT" else grid
+        for grid in m.grids
+    )
+    app._validated_stage("stage-b-followon", replace(m, grids=alternative), 21600)
     with pytest.raises(CampaignBlocked):
         app._validated_stage("stage-b-followon", m, 21599)
     with pytest.raises(CampaignBlocked):
@@ -44,6 +49,29 @@ def test_five_grid_authorization_is_bounded():
     with pytest.raises(CampaignBlocked):
         app._validated_stage("stage-b-followon", replace(m, grids=(changed, *m.grids[1:]),
             total_quote=quote("2999")), 21600)
+
+
+@pytest.mark.parametrize("problem", [None, "changed_cursor", "incomplete", "open", "balance", "owner"])
+def test_replacement_checks_original_symbol_history(tmp_path, monkeypatch, problem):
+    custody = {"balances": {"USDT": "100"}, "cursors": {"ADAUSDT": 7, "BTCUSDT": 12}}
+    receipt = SimpleNamespace(body={"balances": [
+        {"asset": "USDT", "free": "99" if problem == "balance" else "100", "locked": "0"}
+    ]})
+    item = SimpleNamespace(
+        symbol="ADAUSDT",
+        executions=[SimpleNamespace(trade_id=8 if problem == "changed_cursor" else 7)],
+        open_orders=[{}] if problem == "open" else [],
+    )
+    overlap = SimpleNamespace(complete=problem != "incomplete", symbols=[item], account_evidence=receipt)
+    monkeypatch.setattr(app, "collect_rest_campaign_overlap", lambda *args, **kwargs: overlap)
+    monkeypatch.setattr(app, "_account_owner", lambda _: "other" if problem == "owner" else "owner")
+    io = SimpleNamespace(rest=SimpleNamespace(open_orders=lambda: SimpleNamespace(body=[])))
+    args = (io, manifest(), "generation", "owner", custody, {"BTCUSDT": 12, "BNBUSDT": None})
+    if problem is None:
+        assert app._verify_predecessor_cursors(*args) is None
+    else:
+        with pytest.raises((CampaignBlocked, ValueError)):
+            app._verify_predecessor_cursors(*args)
 
 
 def test_successor_rejects_missing_or_active_marker(tmp_path, monkeypatch):
