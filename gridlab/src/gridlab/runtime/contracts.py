@@ -6,6 +6,7 @@ from dataclasses import dataclass, fields
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
+from functools import cached_property
 from typing import Any, Literal, TypeAlias
 
 from gridlab.canonical._identity import content_identity, identity_payload
@@ -1527,7 +1528,7 @@ class TestnetFillConsequenceResolutionV1:
         return content_identity("testnet-fill-consequence-resolution/v1", self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class RuntimeIngressItem:
     schema_version: str
     kind: IngressItemKind
@@ -1927,7 +1928,7 @@ class RuntimeIngressItem:
                 "command acknowledgement items must carry exactly one dispatch observation"
             )
 
-    @property
+    @cached_property
     def item_id(self) -> str:
         if self.kind is IngressItemKind.ALLOCATION_COMMITMENT:
             return self.event.event_id

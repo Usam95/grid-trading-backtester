@@ -712,15 +712,26 @@ class SQLiteAllocationJournal:
         return batch
 
     def _projection(self, connection: sqlite3.Connection) -> AllocationProjection:
+        _, state = self._projection_snapshot(connection)
+        return state
+
+    def _projection_snapshot(
+        self,
+        connection: sqlite3.Connection,
+        previous: tuple[tuple[str, str], AllocationProjection] | None = None,
+    ) -> tuple[tuple[str, str], AllocationProjection]:
+        """Reuse a validated allocation only while the stored row is identical."""
         row = connection.execute(
             "SELECT state_json, fingerprint FROM allocation_projection WHERE singleton = 1"
         ).fetchone()
         if row is None:
             raise RuntimeError("allocation projection is not initialized")
+        if previous is not None and row == previous[0]:
+            return previous
         state = _decode_projection(json.loads(row[0]))
         if state.fingerprint != row[1]:
             raise RuntimeError("allocation projection snapshot fingerprint diverged")
-        return state
+        return row, state
 
     def append(
         self,

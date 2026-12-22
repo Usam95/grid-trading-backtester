@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import MISSING, dataclass, fields as dataclass_fields, is_dataclass, replace
+from dataclasses import MISSING, dataclass, field, fields as dataclass_fields, is_dataclass, replace
 from collections.abc import Mapping as MappingABC
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN, localcontext
@@ -195,7 +195,7 @@ from gridlab.runtime.contracts import (
     make_testnet_ingress_item as make_testnet_ingress_item,
 )
 
-MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 8
+MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 24
 UTC = timezone.utc
 
 
@@ -3594,6 +3594,14 @@ class _PaperSafetyBatchHistory:
     final_operating: bool | None = None
     simulator_version: _PaperSimulatorVersion | None = None
     simulator_candidate: EngineeringPaperSnapshotStore | None = None
+    decoded_ingress: dict[str, RuntimeIngressItem] = field(default_factory=dict)
+    allocation_snapshot: tuple[tuple[str, str], AllocationProjection] | None = None
+
+    def allocation(self, journal: SQLiteAllocationJournal) -> AllocationProjection:
+        self.allocation_snapshot = journal._projection_snapshot(
+            self.connection, self.allocation_snapshot
+        )
+        return self.allocation_snapshot[1]
 
 
 def _paper_current_evidence_category(item: RuntimeIngressItem) -> str | None:
@@ -5268,7 +5276,11 @@ class SQLiteModeIsolatedRuntime:
         allocation_journal = self._allocation_journal
         if allocation_journal is None:
             refuse("engineering_paper_current_safety_allocation_missing", "canonical_allocation")
-        allocation = allocation_journal._projection(connection)
+        allocation = (
+            batch_history.allocation(allocation_journal)
+            if batch_history is not None
+            else allocation_journal._projection(connection)
+        )
         baseline = (
             projection.paper_safety_runtime_state.loss_baselines
             if projection.paper_safety_runtime_state
@@ -5343,7 +5355,16 @@ class SQLiteModeIsolatedRuntime:
                     "engineering_paper_current_safety_ingress_receipt_missing",
                     "persisted_ingress_backpressure",
                 )
-            item = _decode_ingress_item(json.loads(str(item_json)))
+            encoded_item = str(item_json)
+            item = (
+                batch_history.decoded_ingress.get(encoded_item)
+                if batch_history is not None
+                else None
+            )
+            if item is None:
+                item = _decode_ingress_item(json.loads(encoded_item))
+                if batch_history is not None:
+                    batch_history.decoded_ingress[encoded_item] = item
             if item.item_id != str(item_id):
                 refuse(
                     "engineering_paper_current_safety_ingress_identity_mismatch",
@@ -16454,6 +16475,8 @@ class SQLiteModeIsolatedRuntime:
             item = _decode_ingress_item(json.loads(row[1]))
             if item.item_id != row[2]:
                 raise ValueError("runtime ingress item identity mismatch")
+            if _paper_safety_batch_history is not None and self._engineering_profile is not None:
+                _paper_safety_batch_history.decoded_ingress[row[1]] = item
             if _paper_safety_batch_history is not None and item.kind not in {
                 IngressItemKind.MARKET_EVENT,
                 IngressItemKind.BINANCE_SAFETY_SOURCE_EVIDENCE,
@@ -18282,7 +18305,11 @@ class SQLiteModeIsolatedRuntime:
         if len(fills) > 1:
             raise ValueError("multiple_paper_fills_per_aggregate_event_are_not_supported")
 
-        allocation = allocation_journal._projection(connection)
+        allocation = (
+            batch_history.allocation(allocation_journal)
+            if batch_history is not None
+            else allocation_journal._projection(connection)
+        )
         if (
             allocation.run_id != context.run_id
             or allocation.allocation_id != context.allocation_id

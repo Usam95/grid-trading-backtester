@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
+from functools import cached_property
 from typing import Iterable, Mapping, TypedDict
 
 from gridlab.canonical._identity import content_identity, identity_payload
@@ -724,7 +725,7 @@ class ResidualInventory:
     classification: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class AllocationProjection:
     schema_version: str
     run_id: str
@@ -792,7 +793,7 @@ class AllocationProjection:
             residuals=(),
         )
 
-    @property
+    @cached_property
     def fingerprint(self) -> str:
         if not any(
             (
