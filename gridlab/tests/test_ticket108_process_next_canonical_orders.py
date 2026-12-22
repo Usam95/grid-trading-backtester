@@ -1646,6 +1646,33 @@ def test_batch_runtime_projection_mutation_invalidates_reuse_and_rolls_back(tmp_
     assert len(booted.runtime.process_next_batch(max_items=2, clock=lambda: at)) == 2
 
 
+def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, monkeypatch):
+    original_ingress_policy = ingress_policy
+    monkeypatch.setitem(
+        globals(), "ingress_policy", lambda: original_ingress_policy(max_items=64)
+    )
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    previous_allocation = booted.runtime.allocation_projection()
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    records = tuple(
+        _later_aggregate_trade_record(
+            generation=booted.generation, policy=booted.market_policy, price="200",
+            event_time=at, aggregate_id=aggregate_id,
+        )
+        for aggregate_id in range(24, 48)
+    )
+    assert all(
+        receipt.admitted for receipt in booted.ingress.admit_batch(records, clock=lambda: at)
+    )
+    entries = booted.runtime.process_next_batch(max_items=24, clock=lambda: at)
+
+    assert tuple(entry.item.aggregate_trade_observation for entry in entries) == records
+    assert all(not entry.projection.dispatch_interlock_active for entry in entries)
+    assert tuple(booted.runtime.pending_ingress()) == ()
+    assert booted.runtime.allocation_projection().fills == ()
+    assert booted.runtime.allocation_projection().fingerprint == previous_allocation.fingerprint
+
+
 def test_batch_mutated_cached_projection_is_reconstructed_from_storage(tmp_path, monkeypatch):
     booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
     at = DomainTime(AT.value + timedelta(milliseconds=900))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import cached_property
 from types import MappingProxyType
 from typing import Any, Mapping
 
@@ -342,7 +343,7 @@ class VenueRuleEvidence:
         return content_identity("venue-rule-evidence/v1", self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class GridPlanEpoch:
     schema_version: str
     configuration: StrategyConfiguration
@@ -438,7 +439,7 @@ class GridPlanEpoch:
         if self.decision.state is AdaptationState.UNCERTAIN and roles != {"INACTIVE"}:
             raise ValueError("UNCERTAIN grid plans must freeze every rung")
 
-    @property
+    @cached_property
     def epoch_id(self) -> str:
         material = {
             "schema_version": self.schema_version,

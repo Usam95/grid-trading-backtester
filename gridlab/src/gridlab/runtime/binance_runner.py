@@ -323,6 +323,11 @@ class BinancePublicRuntimeRunner:
         ] = []
         market_batch_opened_at: float | None = None
         market_policy = self._paper_market_policy
+        market_batch_size = (
+            MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE
+            if market_policy is not None
+            else min(8, MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE)
+        )
         refresh_executor: ThreadPoolExecutor | None = None
         safety_refresh: Future[tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1]] | None = None
         last_processed_trade: DomainTime | None = None
@@ -846,7 +851,7 @@ class BinancePublicRuntimeRunner:
                     if not pending_market_records and market_policy is not None:
                         market_batch_opened_at = time.monotonic()
                     pending_market_records.append(record)
-                    if len(pending_market_records) >= MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE:
+                    if len(pending_market_records) >= market_batch_size:
                         flush_market_observations()
                 elif (
                     isinstance(record, BinancePublicMarketEvent) and record.closed_kline is not None

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cached_property
 import re
 from typing import Any, Mapping
 
@@ -31,7 +32,7 @@ class EventSource:
             raise ValueError("event source system and stream are required")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class CanonicalEvent:
     schema: str
     source: EventSource
@@ -97,7 +98,7 @@ class CanonicalEvent:
     def payload(self) -> dict[str, Any]:
         return {key: _thaw_payload(value) for key, value in self.payload_items}
 
-    @property
+    @cached_property
     def event_id(self) -> str:
         return content_identity("canonical-event/v1", self.identity_payload())
 
