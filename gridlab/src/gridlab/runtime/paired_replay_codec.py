@@ -51,6 +51,13 @@ _TYPES = {
 
 
 def _wire(value: Any) -> Any:
+    if isinstance(value, RuntimeIngressItem):
+        return _encode_ingress_item(value)
+    if isinstance(value, CanonicalEvent):
+        return {
+            **value.identity_payload(),
+            "received_time": value.received_time.identity_payload(),
+        }
     if isinstance(value, bytes):
         return {"encoding": "base64", "data": base64.b64encode(value).decode("ascii")}
     if hasattr(value, "identity_payload"):
@@ -71,9 +78,7 @@ def encode_payload(kind: str, record: object) -> dict[str, Any]:
     expected = _TYPES.get(kind)
     if expected is None or type(record) is not expected:
         raise ValueError("unsupported replay payload kind or producer type")
-    body = _encode_ingress_item(record) if isinstance(record, RuntimeIngressItem) else _wire(record)
-    if isinstance(record, CanonicalEvent):
-        body["received_time"] = _wire(record.received_time)
+    body = _wire(record)
     json.dumps(body, allow_nan=False)
     schema = f"paired-{kind.replace('_', '-')}/v1"
     return {"schema": schema, "body": body, "digest": content_identity(schema, body)}
