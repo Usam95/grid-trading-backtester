@@ -176,10 +176,10 @@ def test_paper_trade_polling_fits_its_weight_budget_without_extending_freshness(
     assert policy.max_aggregate_event_age_seconds == 3
     assert policy.max_last_reconciled_aggregate_age_seconds == 3
     assert policy.max_depth_event_age_seconds == 3
-    assert policy.rest_poll_interval_seconds == 0.5
+    assert policy.rest_poll_interval_seconds == 0.25
     assert (
         60 / policy.rest_poll_interval_seconds * BINANCE_AGGREGATE_TRADES_REQUEST_WEIGHT
-        == policy.rest_weight_budget_per_minute == 480
+        == policy.rest_weight_budget_per_minute == 960
     )
 
 
