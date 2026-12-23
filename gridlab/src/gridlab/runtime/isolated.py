@@ -199,7 +199,9 @@ from gridlab.runtime.contracts import (
     make_testnet_ingress_item as make_testnet_ingress_item,
 )
 
-MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 128
+# Amortize durable admission and processing commits across busy REST pages.
+# The runner still flushes early on age, elapsed time and safety boundaries.
+MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 192
 UTC = timezone.utc
 
 
