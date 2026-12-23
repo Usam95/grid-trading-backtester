@@ -1180,6 +1180,24 @@ def test_stale_rest_bootstrap_retains_signed_trade_age_and_clock_bounds():
     assert "maximum_future_skew_seconds=0.250000" in result.snapshot.detail
 
 
+def test_paper_buffers_one_rest_page_and_refuses_overflow():
+    from gridlab.runtime.paper_launch import _market_policy
+
+    reconciler = BinanceAggregateTradeReconciler(symbol="BTCUSDT", policy=_market_policy())
+    for i in range(1001):
+        if i == 1000:
+            page = reconciler.snapshot(now=_RECEIVED, monotonic_now=1.0)
+            assert page.pending_aggregate_ids == tuple(range(101, 1101))
+            assert not page.locally_ready
+        event = _aggregate_event(
+            101 + i, received_time=_RECEIVED, generation_identity="generation-1"
+        )
+        reconciler.observe_websocket(event, now=_RECEIVED, monotonic_now=1.0)
+    overflow = reconciler.snapshot(now=_RECEIVED, monotonic_now=1.0)
+    assert overflow.state == "UNVERIFIED"
+    assert not overflow.locally_ready
+
+
 def test_unreconciled_websocket_aggregate_expires_by_source_age() -> None:
     event = _aggregate_event(
         101,

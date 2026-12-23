@@ -62,6 +62,7 @@ from gridlab.canonical.safety import (
 from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime.binance_ingress import BinancePublicMarketDataRuntimeIngress
 from gridlab.runtime.binance_public import (
+    BINANCE_AGGREGATE_TRADES_MAX_PAGE_SIZE,
     BINANCE_PUBLIC_REST_ENDPOINT,
     BinanceAggregateTradeObservationRecord,
     BinanceAggregateTradeReconciliationPolicy,
@@ -914,7 +915,7 @@ def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
         # allows only one request in flight and enforces the rolling budget.
         rest_poll_interval_seconds=0.25,
         rest_weight_budget_per_minute=960,
-        max_pending_aggregate_events=256,
+        max_pending_aggregate_events=BINANCE_AGGREGATE_TRADES_MAX_PAGE_SIZE,
         pause_on_quiet_source=True,
     )
 
