@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import cached_property
 from typing import Literal
 
 from gridlab.canonical._identity import content_identity
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class EngineeringPaperExecutionPolicy:
     fee_rate: Decimal
     fee_asset: str
@@ -52,7 +53,7 @@ class EngineeringPaperExecutionPolicy:
             {"fee_rate": self.fee_rate, "fee_asset": self.fee_asset},
         )
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity(self.schema_version, self)
 

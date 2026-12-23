@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import math
 import queue
 import re
@@ -1015,7 +1015,7 @@ def _depth_levels(value: Any, *, name: str) -> tuple[tuple[str, str], ...]:
     return tuple(levels)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class BinanceAggregateTradeReconciliationPolicy:
     max_aggregate_event_age_seconds: float
     max_websocket_receive_age_seconds: float
@@ -1085,7 +1085,7 @@ class BinanceAggregateTradeReconciliationPolicy:
         ):
             raise ValueError("max_pending_aggregate_events must be a positive integer")
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity(
             self.schema_version,

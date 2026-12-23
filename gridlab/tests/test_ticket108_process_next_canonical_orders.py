@@ -1671,6 +1671,18 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
     booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
     previous_allocation = booted.runtime.allocation_projection()
     at = DomainTime(AT.value + timedelta(milliseconds=900))
+    from gridlab.runtime import engineering_context
+
+    compute = engineering_context.content_identity
+    run_hashes = 0
+
+    def count_identity(namespace, value):
+        nonlocal run_hashes
+        if namespace == "engineering-paper-run-context/v1":
+            run_hashes += 1
+        return compute(namespace, value)
+
+    monkeypatch.setattr(engineering_context, "content_identity", count_identity)
     records = tuple(
         _later_aggregate_trade_record(
             generation=booted.generation, policy=booted.market_policy, price="200",
@@ -1706,6 +1718,7 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
 
     assert decoded_intents < len(entries)
     assert decoded_burst_items == 0
+    assert run_hashes < len(records)
     assert tuple(entry.item.aggregate_trade_observation for entry in entries) == records
     assert all(not entry.projection.dispatch_interlock_active for entry in entries)
     assert tuple(booted.runtime.pending_ingress()) == ()

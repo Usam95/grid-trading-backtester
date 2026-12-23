@@ -349,7 +349,7 @@ class ManagedCommandState:
         return self.intent.managed_order_id
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class PaperInitialRiskBaselineV1:
     """Immutable initial risk baselines and the exact durable facts that produced them."""
 
@@ -475,7 +475,7 @@ class PaperInitialRiskBaselineV1:
             "conservative_equity": self.conservative_equity,
         }
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity("engineering-paper-initial-risk-baseline/v1", self)
 
