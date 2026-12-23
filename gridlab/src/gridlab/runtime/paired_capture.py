@@ -9,8 +9,12 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Iterable
+from contextlib import ExitStack
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
+
+from gridlab.canonical.events import DomainTime
 
 from gridlab.runtime import binance_public as public
 from gridlab.runtime.binance_safety_source import (
@@ -18,6 +22,7 @@ from gridlab.runtime.binance_safety_source import (
     UrllibBinanceSafetyRestTransport,
 )
 from gridlab.runtime.paired_experiment import manifest_identity
+from gridlab.runtime.hourly_capture import HourlyCapture, MAX_MANIFEST_BYTES, verified_lines
 from gridlab.runtime.paired_replay_codec import decode_payload, encode_payload
 from gridlab.runtime.paper_clock import calibrate_paper_clock
 from gridlab.runtime.paper_launch import _market_data_config, _market_policy, _safety_source_policy
@@ -81,6 +86,8 @@ def capture_records(
     *,
     max_bytes: int = _MAX_BYTES,
     manifest: dict | None = None,
+    hourly: bool = False,
+    utc_clock=None,
 ) -> None:
     """Write one bounded, append-only stream. An interrupted file lacks its trailer."""
     origin = public.BinancePublicMarketDataEnvironment(origin)
@@ -91,7 +98,11 @@ def capture_records(
     }
     if manifest is not None:
         header["binding"] = _experiment_binding(manifest, origin.value, symbol)
-    with path.open("xb") as output:
+    if hourly:
+        target = HourlyCapture(path, clock=utc_clock) if utc_clock else HourlyCapture(path)
+    else:
+        target = path.open("xb")
+    with target as output:
         remaining = _append(output, header, max_bytes)
         position = 0
         started = time.monotonic_ns()
@@ -107,17 +118,37 @@ def capture_records(
 
 def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
     """Verify source binding, integrity, coverage and terminal record."""
-    if path.stat().st_size > _MAX_BYTES:
+    if path.is_file() and path.stat().st_size > _MAX_BYTES:
         raise ValueError("capture exceeds supported byte budget")
     counts: Counter[str] = Counter()
     issues: set[str] = set()
     stream_trades: dict = {}
     rest_trades: dict = {}
-    with path.open("rb") as source:
-        header = json.loads(source.readline())
+    individual: dict[int, str] = {}
+    depth_cursor = None
+    with ExitStack() as resources:
+        if path.is_symlink() or (path.is_dir() and (path / "segments.json").is_symlink()):
+            raise ValueError("capture links are unsupported")
+        if path.is_dir() and (path / "segments.json").stat().st_size > MAX_MANIFEST_BYTES:
+            raise ValueError("hourly capture manifest exceeds supported byte budget")
+        if path.is_dir() and json.loads(
+            (path / "segments.json").read_text(encoding="utf-8")
+        )["complete"] is not True:
+            issues.add("hourly capture is incomplete")
+        source = (
+            iter(verified_lines(path, require_complete=False))
+            if path.is_dir() else iter(resources.enter_context(path.open("rb")))
+        )
+        header_bytes = next(source, b"")
+        header = json.loads(header_bytes)
+        total_bytes = len(header_bytes)
         if header["schema"] != "paired-public-capture/v1":
             raise ValueError("unsupported public capture schema")
         origin = public.BinancePublicMarketDataEnvironment(header["origin"])
+        config = replace(
+            _market_data_config(_market_policy()), symbol=header["symbol"],
+            raw_trade_stream_enabled=True, market_data_environment=origin,
+        )
         if manifest is not None and header.get("binding") != _experiment_binding(
             manifest, origin.value, header["symbol"]
         ):
@@ -132,6 +163,9 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
         position = 0
         offset = 0
         for raw in source:
+            total_bytes += len(raw)
+            if total_bytes > _MAX_BYTES:
+                raise ValueError("capture exceeds supported byte budget")
             row = json.loads(raw)
             if finished:
                 raise ValueError("records follow the capture trailer")
@@ -153,6 +187,7 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
                 if generation is not None:
                     issues.add("multiple generations require continuity review")
                 generation = nested_generation["source_identity"]
+                depth_cursor = None
                 generation_open = True
             record_generation = body.get("generation_identity", nested_generation.get("source_identity"))
             if not generation_open or record_generation != generation:
@@ -163,12 +198,32 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
                     raise ValueError("wrong symbol in public capture")
             if kind == "public_market":
                 raw_frame = _checked_source(body["source_payload"], body["source_payload_sha256"])
+                normalized = public.normalize_binance_public_message(
+                    body["source_payload"], config=config,
+                    received_time=DomainTime(datetime.fromisoformat(body["received_time"])),
+                    generation_identity=generation,
+                )
+                if normalized is None or encode_payload(kind, normalized)["digest"] != row["payload"]["digest"]:
+                    raise ValueError("normalized public event conflicts with retained source")
+                data = raw_frame["data"]
+                if body["kind"] == "TRADE":
+                    key = data["t"]
+                    if individual.setdefault(key, body["content_fingerprint"]) != body["content_fingerprint"]:
+                        raise ValueError("divergent individual trade overlap")
+                if body["kind"] == "DEPTH_DIFF":
+                    if depth_cursor is None or data["U"] > depth_cursor + 1:
+                        issues.add("depth diff sequence gap")
+                    depth_cursor = max(depth_cursor or 0, data["u"])
                 if body["kind"] == "AGGREGATE_TRADE":
                     _observe_trade(stream_trades, raw_frame.get("data", raw_frame))
                 counts[f"market:{body['kind']}"] += 1
             elif kind == "depth_snapshot":
                 snapshot = body["snapshot"]
-                _checked_source(snapshot["source_payload"], snapshot["source_payload_sha256"])
+                raw_snapshot = _checked_source(snapshot["source_payload"], snapshot["source_payload_sha256"])
+                if (raw_snapshot["lastUpdateId"] != snapshot["last_update_id"]
+                        or raw_snapshot["bids"] != snapshot["bids"] or raw_snapshot["asks"] != snapshot["asks"]):
+                    raise ValueError("normalized depth snapshot conflicts with retained source")
+                depth_cursor = snapshot["last_update_id"]
                 if body["bridge_status"] != "ACCEPT":
                     issues.add("depth snapshot bridge unverified")
             elif kind == "rest_aggregate":
@@ -183,8 +238,12 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
                 trade = _checked_source(
                     observation["source_row_payload"], observation["source_row_payload_sha256"]
                 )
-                if trade["a"] != observation["aggregate_trade"]["aggregate_id"]:
-                    raise ValueError("REST trade ID conflicts with normalized aggregate")
+                aggregate = observation["aggregate_trade"]
+                if any(trade[source] != aggregate[field] for source, field in (
+                    ("a", "aggregate_id"), ("f", "first_trade_id"), ("l", "last_trade_id"),
+                    ("p", "price"), ("q", "quantity"), ("m", "buyer_is_maker"),
+                )):
+                    raise ValueError("REST trade conflicts with normalized aggregate")
                 _observe_trade(rest_trades, trade)
             elif kind == "source_incident":
                 issues.add(body["incident"]["kind"])
@@ -200,6 +259,12 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
         raise ValueError("REST and WebSocket aggregate trades disagree")
     if not overlap:
         issues.add("no matching REST and WebSocket aggregate trades")
+    if individual and max(individual) - min(individual) + 1 != len(individual):
+        issues.add("individual trade ID gap")
+    if stream_trades.keys() - rest_trades.keys():
+        issues.add("WebSocket aggregates lack REST confirmation")
+    if rest_trades and max(rest_trades) - min(rest_trades) + 1 != len(rest_trades):
+        issues.add("REST aggregate ID gap")
     issues.update(f"missing {kind}" for kind in _REQUIRED - counts.keys())
     return {
         "origin": origin.value, "symbol": header["symbol"], "counts": dict(counts),
@@ -225,7 +290,10 @@ def _capture(args: argparse.Namespace, manifest: dict | None) -> None:
     records = connector.records(stop_event=stop, max_reconnects=0)
     timer.start()
     try:
-        capture_records(args.path, origin, args.symbol, records, manifest=manifest)
+        capture_records(
+            args.path, origin, args.symbol, records, manifest=manifest, hourly=args.hourly,
+            utc_clock=lambda: clock.now().value,
+        )
     finally:
         stop.set()
         records.close()
@@ -238,6 +306,7 @@ def main() -> None:
     parser.add_argument("--origin", choices=[origin.value for origin in public.BinancePublicMarketDataEnvironment])
     parser.add_argument("--symbol", default="BTCUSDT")
     parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--hourly", action="store_true", help="write hourly gzip parts to a new directory")
     parser.add_argument("--seconds", type=int, choices=range(1, 121), default=30)
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding="utf-8")) if args.manifest else None

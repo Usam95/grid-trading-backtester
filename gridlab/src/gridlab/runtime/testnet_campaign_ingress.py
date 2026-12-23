@@ -4,11 +4,21 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from hashlib import sha256
 
 from gridlab.canonical.events import DomainTime
 from gridlab.runtime.contracts import TestnetAccountState, TestnetExecution, TestnetOrderUpdate
 from gridlab.runtime.testnet import decode_execution_report, decode_testnet_account_state
 from gridlab.runtime.testnet_user_stream import TestnetUserDataFrame
+
+
+@dataclass(frozen=True, slots=True)
+class TestnetBalanceDeltaEvidence:
+    asset: str | None
+    quantity: str | None
+    event_time_ms: int | None
+    clear_time_ms: int | None
+    source_payload_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +28,7 @@ class TestnetPrivateObservation:
     execution: TestnetExecution | None = None
     account_state: TestnetAccountState | None = None
     reconciliation_required: str | None = None
+    balance_delta: TestnetBalanceDeltaEvidence | None = None
 
 
 def decode_campaign_private_frames(
@@ -56,7 +67,16 @@ def decode_campaign_private_frames(
                 ),
             )
         elif event_type == "balanceUpdate":
+            asset, quantity = frame.event.get("a"), frame.event.get("d")
+            event_time, clear_time = frame.event.get("E"), frame.event.get("T")
             yield TestnetPrivateObservation(
                 received_at=frame.received_at,
                 reconciliation_required="authenticated_balance_delta_requires_full_snapshot",
+                balance_delta=TestnetBalanceDeltaEvidence(
+                    asset if isinstance(asset, str) else None,
+                    quantity if isinstance(quantity, str) else None,
+                    event_time if type(event_time) is int else None,
+                    clear_time if type(clear_time) is int else None,
+                    "sha256:" + sha256(frame.raw_payload.encode("utf-8")).hexdigest(),
+                ),
             )

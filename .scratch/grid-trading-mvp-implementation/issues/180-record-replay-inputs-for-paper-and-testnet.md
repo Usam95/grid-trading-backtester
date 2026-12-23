@@ -17,6 +17,26 @@ Use the existing public connector and authoritative runtime journals. Add bounde
 
 ## Implementation record
 
+### Integration checkpoint on the fe7dc481 baseline
+
+Integrated the existing capture worktree's source changes with the newer
+Paper FIFO and Testnet safeguards. The original worktree and recordings
+remain untouched. Hourly v2 adds linked, checksum-verified gzip parts,
+codec version and an incomplete manifest after each sealed part. Private
+recorder faults latch STOP while settlement can continue. Public verification
+reconstructs normalized observations from source frames and checks trade
+and depth continuity.
+
+The four Ticket 180 test modules plus selected Ticket 108 launch and Ticket
+164 private-stream tests passed 24 cases with
+`-k "ticket180 or campaign_private_stream or paper_cli or paper_launch_without"`.
+Offline verification of the preserved production and corrected Testnet
+captures reported incomplete coverage for both, including missing closed
+candles. No exchange orders were sent. The 64 MiB capture budget remains
+a short diagnostic limit. Independent public workers still need alignment
+with actual decision inputs. Sustained recording, full continuity and Azure
+measurements remain open.
+
 ### Azure pilot capture requirements
 
 - [ ] Record all replay inputs above losslessly in immutable segments organized by UTC hour, origin, run and symbol. Use gzip as the initial codec and record its version. Preserve exact source bytes, decimal strings, durable order, timing, provenance and explicit gaps. Rotate at a safe journal boundary and record actual time and sequence bounds. Use linked parts if the byte budget requires a split within an hour.
@@ -60,3 +80,89 @@ runtime event and private outcome families, and qualify concurrent
 multi-symbol budgets, continuity, burst handling and safe stop.
 
 Append the tested revision, commands, observed results, limitations and evidence links before resolution. See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).
+
+### Campaign integration checkpoint
+
+The Paper launcher and Testnet campaign `run` command now accept
+`--capture-directory`. Use a new directory outside the campaign directory.
+Public workers start before Paper's warmup fetch or Testnet's campaign I/O
+construction. Testnet keeps its existing strategy feed and uses separate
+public capture connections for raw and aggregate trades. Each symbol has
+its own bounded file and coverage report. Testnet exports typed settlement
+facts after campaign closeout. Paper exports its durable ingress and
+transition journal after recording recovery evidence. Both exports verify
+that the payload matches its original stored JSON.
+
+The read-only two-symbol probe used BTCUSDT and ETHUSDT on both public
+origins. It verified four Testnet BTCUSDT and 194 production ETHUSDT
+aggregate overlaps. Testnet ETHUSDT and production BTCUSDT exposed missing
+or stale coverage. None of the four windows qualified as complete. The raw
+files and per-symbol reports are local under
+`.scratch/ticket180-multi-testnet-195140` and
+`.scratch/ticket180-multi-production_public-195140`.
+
+The archive export verified one actual Testnet settlement and 18 recorded
+Paper ingress rows. Local evidence is in
+`.scratch/ticket180-settlement-195140.jsonl` and
+`.scratch/ticket180-paper-ingress-195140.jsonl`. No new orders were used.
+
+Acceptance still needs live campaign verification from warmup through
+terminal reconciliation, a complete window for each selected symbol,
+manifest binding and initial state, full private control and balance
+coverage, coordinated request budgets and durable stop behavior when a
+recorder fails. Worker failure currently produces an incomplete coverage
+report. It does not request a trading stop in commit `a9351f96`.
+
+### Private events and recorder failure controls
+
+The Testnet capture now writes typed account snapshots, stream order updates,
+execution reports, balance deltas, and private stream gap and overlap markers.
+It retains exact economic strings, timestamps, account and order identities,
+and source hashes without archiving signed request bodies. The private
+journal is bounded and flushed during capture, then synchronized at close.
+The existing closeout export separately verifies durable settlement outcomes.
+
+An unexpectedly ended public worker or a failed private write sets a shared
+failure latch. The Testnet preflight, route activation and placement guard
+persist an account STOP and refuse dispatch. The active watchdog and private
+poller also persist account STOP through the existing admission store.
+Paper signals its stop event and uses the launcher’s existing frozen
+recovery path. This preserves existing Testnet cancellation and reconciliation
+authority. An injected closed-file failure produced a STOP visible from a
+separate SQLite connection. The archived real Testnet execution matched
+its original typed settlement payload through the new private recorder.
+Interleaved BTC and ETH private stream fixtures verified symbol isolation
+and exact balance delta evidence.
+
+Full paired acceptance remains blocked by the single-symbol Paper launcher.
+Ticket 181 must provide multi-symbol Paper before an end-to-end paired
+campaign can qualify this recorder. Recorded tests and the prior public
+probe do not establish live warmup-to-reconciliation coverage. Full REST
+overlap bodies, cross-source continuity across restart, and integrated
+failure-to-terminal reconciliation still need evidence. No new orders
+were submitted for this checkpoint.
+
+### Lossless hourly compression checkpoint
+
+Campaign capture writes public records per symbol, private observations,
+and exported Paper ingress and Testnet settlements in UTC-hour gzip parts.
+The standalone recorder enables the same format with `--hourly` and verifies
+either format from its output path. Each segment manifest records byte counts,
+record positions, UTC boundaries and compressed and decompressed SHA-256
+checksums. Parts split only between records. Capture retains the current
+campaign byte budgets. Azure publishing and expiry remain under Ticket 182.
+
+Seven focused tests passed. A forced hour and size rollover preserved exact
+JSONL bytes, including CRLF, decimal strings, escape sequences and gap records.
+Tests detected corrupted compressed data and a failed writer retained its
+verified prefix with incomplete status. Saved production and Testnet public
+captures and archived Paper ingress and Testnet settlement exports recovered
+byte for byte. The public verifier returned identical coverage reports for
+the raw and compressed versions. The production sample was 14,709,840 bytes
+raw and 1,359,034 bytes compressed across two parts.
+
+The original SQLite files were unavailable at their previous paths. A
+temporary SQLite fixture populated from retained payloads reproduced all
+18 Paper ingress and one Testnet settlement export rows byte for byte.
+This proves lossless recovery of captured inputs. Full paired campaign
+coverage and Azure storage measurements remain outstanding.

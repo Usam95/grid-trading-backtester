@@ -5,6 +5,13 @@ import pytest
 
 from gridlab.canonical.events import DomainTime
 from gridlab.runtime import binance_public as public
+from gridlab.runtime.campaign_capture import CampaignCapture
+from gridlab.runtime.hourly_capture import verified_lines
+from gridlab.runtime.paired_replay_codec import decode_payload
+from gridlab.runtime.testnet_campaign_application import _stop_for_capture_failure
+from gridlab.runtime.testnet_campaign_ingress import TestnetPrivateObservation as PrivateObservation
+from types import SimpleNamespace
+from test_ticket168_testnet_shared_admission import _manifest, _open_store
 from gridlab.runtime.market_data import MarketDataGeneration
 from gridlab.runtime.paired_capture import capture_records, verify_capture
 
@@ -35,6 +42,36 @@ def test_capture_round_trip_identifies_missing_coverage(tmp_path):
     assert "missing rest_aggregate" in report["issues"]
     assert "capture ended without a complete terminal boundary" in report["issues"]
     assert not report["public_coverage_complete"]
+
+
+def test_normalized_trade_must_match_source_even_with_recomputed_digest(tmp_path):
+    from gridlab.canonical._identity import content_identity
+
+    path = tmp_path / "altered.jsonl"
+    capture_records(path, public.BinancePublicMarketDataEnvironment.TESTNET, "BTCUSDT", _records())
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    payload = rows[2]["payload"]
+    payload["body"]["trade"]["price"] = "99999"
+    payload["digest"] = content_identity(payload["schema"], payload["body"])
+    path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+    with pytest.raises(ValueError, match="normalized"):
+        verify_capture(path)
+
+
+def test_raw_trade_gap_is_explicit_even_with_sequential_capture_positions(tmp_path):
+    generation, first = _records()
+    config = public.BinancePublicMarketDataConfig(
+        symbol="BTCUSDT", market_data_environment=public.BinancePublicMarketDataEnvironment.TESTNET,
+    )
+    raw = json.loads(first.source_payload)
+    raw["data"]["t"] += 2
+    second = public.normalize_binance_public_message(
+        json.dumps(raw), config=config, received_time=first.received_time,
+        generation_identity=first.generation_identity,
+    )
+    path = tmp_path / "gap.jsonl"
+    capture_records(path, config.market_data_environment, "BTCUSDT", (generation, first, second))
+    assert "individual trade ID gap" in verify_capture(path)["issues"]
 
 
 def test_capture_rejects_cross_symbol_and_preserves_partial_file_on_budget_failure(tmp_path):
@@ -70,3 +107,70 @@ def test_testnet_rest_observation_has_testnet_provenance():
         public.BinanceAggregateTradeObservationRecord(
             generation, "sha256:policy", production_page.observations[0],
         )
+
+
+def test_campaign_fanout_keeps_symbols_and_worker_failure_separate(tmp_path):
+    class RecordedConnector:
+        def __init__(self, config, *, wall_clock):
+            self.symbol = config.symbol
+
+        def records(self, *, stop_event, max_reconnects):
+            yield from _records(self.symbol)
+            if self.symbol == "ETHUSDT":
+                raise OSError("recorded storage fault")
+
+    directory = tmp_path / "campaign-capture"
+    with pytest.raises(RuntimeError, match="coverage is incomplete"), CampaignCapture(
+        directory, public.BinancePublicMarketDataEnvironment.TESTNET,
+        ("BTCUSDT", "ETHUSDT"), clock=None, connector_factory=RecordedConnector,
+    ):
+        pass
+    status = json.loads((directory / "public-coverage.json").read_text())
+    assert status["BTCUSDT"]["symbol"] == "BTCUSDT"
+    assert status["BTCUSDT"]["counts"]["market:TRADE"] == 1
+    assert status["ETHUSDT"] == {"public_coverage_complete": False, "error_type": "OSError"}
+    assert verify_capture(directory / "ETHUSDT")["symbol"] == "ETHUSDT"
+
+
+def test_private_recorder_failure_latches_account_stop_in_sqlite(tmp_path, monkeypatch):
+    class QuietConnector:
+        def __init__(self, config, *, wall_clock):
+            self.symbol = config.symbol
+
+        def records(self, *, stop_event, max_reconnects):
+            yield from _records(self.symbol)
+            stop_event.wait(5)
+
+    directory = tmp_path / "capture"
+    database = tmp_path / "campaign.sqlite3"
+    _, admission = _open_store(database, _manifest())
+    now = next(_records()).generation.started_at
+    with pytest.raises(RuntimeError, match="coverage is incomplete"), CampaignCapture(
+        directory, public.BinancePublicMarketDataEnvironment.TESTNET,
+        ("BTCUSDT", "ETHUSDT"), clock=lambda: now, connector_factory=QuietConnector,
+    ) as capture:
+        application = SimpleNamespace(
+            campaign_capture=capture, io=SimpleNamespace(clock=lambda: now),
+            runner=SimpleNamespace(admission=admission),
+        )
+        observation = PrivateObservation(now, reconciliation_required="authenticated_balance_delta_requires_full_snapshot")
+        capture.record_private(observation)
+        assert not _stop_for_capture_failure(application)
+        def fail_write(_line, *, at):
+            raise OSError("recorded disk fault")
+
+        monkeypatch.setattr(capture._private, "write", fail_write)
+        capture.record_private(observation)
+        assert _stop_for_capture_failure(application)
+
+    import sqlite3
+
+    with sqlite3.connect(database) as db:
+        row = db.execute("SELECT scope, grid_id FROM testnet_campaign_stops").fetchone()
+    assert row == ("account", None)
+    record = json.loads(b"".join(verified_lines(
+        directory / "private-observations", require_complete=False,
+    )))
+    assert decode_payload(record["kind"], record["payload"])["reconciliation_required"] == (
+        "authenticated_balance_delta_requires_full_snapshot"
+    )

@@ -1484,6 +1484,10 @@ def test_campaign_private_stream_routes_interleaved_symbols_without_merging_trad
     assert balances.account_state is not None
     assert balances.account_state.observation_kind == "changed_balances"
     assert delta.reconciliation_required == "authenticated_balance_delta_requires_full_snapshot"
+    assert delta.balance_delta is not None
+    assert delta.balance_delta.asset == "USDT"
+    assert delta.balance_delta.quantity == "1"
+    assert delta.balance_delta.event_time_ms == BASE_TIME_MS
 
 
 def test_rest_overlap_pages_trades_and_marks_bounded_incomplete_history() -> None:

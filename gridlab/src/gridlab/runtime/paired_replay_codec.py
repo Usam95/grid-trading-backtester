@@ -28,6 +28,7 @@ from gridlab.runtime.isolated import (
     OperatorCommandRequest, RuntimeIngressItem, RuntimeJournalEntry, _encode_ingress_item,
 )
 from gridlab.runtime.testnet import TestnetExecutionReport
+from gridlab.runtime.testnet_campaign_ingress import TestnetPrivateObservation
 from gridlab.runtime.testnet_campaign_settlement import TestnetExecution
 
 _TYPES = {
@@ -47,6 +48,7 @@ _TYPES = {
     "dispatch_outcome": CommandDispatchObservation,
     "testnet_execution": TestnetExecutionReport,
     "testnet_settlement_input": TestnetExecution,
+    "testnet_private_observation": TestnetPrivateObservation,
 }
 
 

@@ -1354,6 +1354,8 @@ def _watch_campaign(
         consecutive = 0
         while not finished.is_set():
             try:
+                if _stop_for_capture_failure(application):
+                    return
                 if application.monotonic() >= deadline:
                     application.runner.admission.request_stop(grid_id=None, requested_at=expires_at)
                     return
@@ -1403,6 +1405,29 @@ def _watch_campaign(
         finished.set()
         watchdog.join(timeout=3)
         application.status["slow_sample_sites"] = list(slow)
+
+
+def _stop_for_capture_failure(application) -> bool:
+    capture = getattr(application, "campaign_capture", None)
+    if not getattr(application, "_capture_fault", False) and (
+        capture is None or not capture.failed.is_set()
+    ):
+        return False
+    application._capture_fault = True
+    application.runner.admission.request_stop(grid_id=None, requested_at=application.io.clock())
+    return True
+
+
+def _record_capture(application, operation, *args, **kwargs) -> None:
+    """Capture is observational. A recorder error must latch STOP without
+    interrupting authenticated settlement or reconciliation.
+    """
+    try:
+        operation(*args, **kwargs)
+    except Exception:
+        application._capture_fault = True
+    finally:
+        _stop_for_capture_failure(application)
 
 
 class _CampaignEvents:
@@ -1666,6 +1691,15 @@ class CampaignApplication:
         _persist_account(self.observations, self.campaign_id, count + 1, account)
         self.append_latencies_ms.append((time.perf_counter() - started) * 1000)
         self.last_account = account
+        capture = getattr(self, "campaign_capture", None)
+        if capture is not None:
+            from gridlab.runtime.testnet_campaign_ingress import TestnetPrivateObservation
+
+            _record_capture(self, capture.record_private, TestnetPrivateObservation(
+                received_at=account.received_at,
+                account_state=_state_from_receipt(account, self.runner),
+            ))
+            _stop_for_capture_failure(self)
 
     def telemetry(self) -> dict[str, object]:
         latencies = sorted(self.append_latencies_ms)
@@ -1811,11 +1845,16 @@ class CampaignApplication:
         self.control_observed_at = self.io.clock()
 
         dequeued_at = None
+        capture = getattr(self, "campaign_capture", None)
 
         def private_frames():
             nonlocal dequeued_at
             for record in self.io.drain_private():
                 if isinstance(record, TestnetPrivateGap):
+                    if capture is not None:
+                        _record_capture(self, capture.record_private_boundary,
+                            kind="gap", gap_id=record.gap_id, observed_at=record.observed_at,
+                        )
                     self.runner.settlement.require_account_reconciliation(
                         "authenticated_private_stream_gap",
                         recorded_at=record.observed_at,
@@ -1824,6 +1863,10 @@ class CampaignApplication:
                     self.account_recheck_requested = True
                     self.pending_private_overlap = None
                 elif isinstance(record, TestnetPrivateOverlap):
+                    if capture is not None:
+                        _record_capture(self, capture.record_private_boundary,
+                            kind="overlap", gap_id=record.gap_id, observed_at=self.io.clock(),
+                        )
                     self.pending_private_overlap = record.gap_id
                     self.account_recheck_requested = True
                 else:
@@ -1833,6 +1876,8 @@ class CampaignApplication:
 
         try:
             for observation, receipt in self.runner.ingest_private_frames(private_frames()):
+                if capture is not None:
+                    _record_capture(self, capture.record_private, observation)
                 if (
                     observation.order_update
                     or observation.account_state
@@ -1848,6 +1893,8 @@ class CampaignApplication:
             self.account_recheck_requested = True
 
     def shared_hold(self, now: DomainTime) -> str | None:
+        if _stop_for_capture_failure(self):
+            return "capture_failed"
         if self.account_recheck_requested:
             return "account_overlap_in_progress"
         if not self.io.clock_ready:
@@ -2822,6 +2869,8 @@ class CampaignApplication:
         # Consume queued public frames before each wire check and evaluate
         # freshness at the new cutoff, including time spent draining the feed.
         self.poll_market()
+        if _stop_for_capture_failure(self):
+            raise CampaignBlocked("capture failure prevents dispatch")
         at = self.io.clock()
         if self.status.get("state") == "STARTING" and (
             self.last_account is None
@@ -3466,6 +3515,7 @@ def run_campaign(
     lock_root: Path | None = None,
     application_factory=CampaignApplication,
     retry=None,
+    campaign_capture=None,
 ) -> bool:
     """Execute the same application used by the CLI with real or recorded venue I/O."""
     _validated_stage(stage, manifest, seconds)
@@ -3609,6 +3659,8 @@ def run_campaign(
         application = application_factory(
             directory, campaign_id, source_revision, io, runner, cursors
         )
+        if campaign_capture is not None:
+            application.campaign_capture = campaign_capture
         application.private_geometry = stage in _PRIVATE_PREVIOUS
         application.private_identity = stage, campaign_id, owner
         if stage == "t07final":
@@ -3642,8 +3694,12 @@ def run_campaign(
         )
         application.publish("PREFLIGHT")
         try:
+            if _stop_for_capture_failure(application):
+                raise CampaignBlocked("capture failure prevents START")
             plan = application.preview(seconds)
             authorization = application.confirm(plan, seconds)
+            if _stop_for_capture_failure(application):
+                raise CampaignBlocked("capture failure prevents route creation")
             if predecessor or application.adaptive:
                 now = io.clock()
                 budget = AccountEpochBudget(authority, now)
@@ -3751,6 +3807,7 @@ def main(argv: list[str] | None = None) -> int:
     for action in ("run", "reconcile"):
         commands.choices[action].add_argument("--reference-utc", action="store_true")
     run.add_argument("--credential-file", type=Path)
+    run.add_argument("--capture-directory", type=Path)
     commands.choices["reconcile"].add_argument("--credential-file", type=Path)
     start = commands.choices["start"]
     start.add_argument("--preview-digest", required=True)
@@ -3814,24 +3871,52 @@ def main(argv: list[str] | None = None) -> int:
             from gridlab.runtime.testnet_private_host import reference_clock
 
             options["local_clock"] = reference_clock()
-        io = compose_testnet_campaign_io(profiles=manifest.grids, credential=credential, **options)
-        try:
-            if args.command == "reconcile":
-                clean = recover_for_closeout(directory, io, application_factory=CampaignApplication)
-            else:
-                clean = run_campaign(
-                    stage=args.stage,
-                    manifest=manifest,
-                    campaign_id=uuid4().hex,
-                    directory=directory,
-                    seconds=seconds,
-                    source_revision=args.source_revision,
-                    io=io,
-                    power_guard=power,
-                    retry=args.retry_evidence,
+        with ExitStack() as capture_resources:
+            campaign_capture = None
+            capture_directory = getattr(args, "capture_directory", None)
+            if capture_directory is not None:
+                from gridlab.runtime.binance_public import BinancePublicMarketDataEnvironment
+                from gridlab.runtime.binance_safety_source import (
+                    BinanceSafetySourceCollector, UrllibBinanceSafetyRestTransport,
                 )
-        finally:
-            io.close()
+                from gridlab.runtime.campaign_capture import CampaignCapture, export_journal
+                from gridlab.runtime.paper_clock import calibrate_paper_clock
+                from gridlab.runtime.paper_launch import _safety_source_policy
+
+                if capture_directory.resolve().is_relative_to(directory):
+                    raise ValueError("use a capture directory outside the new campaign directory")
+                collector = BinanceSafetySourceCollector(
+                    transport=UrllibBinanceSafetyRestTransport(), policy=_safety_source_policy(),
+                )
+                capture_clock = calibrate_paper_clock(collector.sample_server_time)
+                campaign_capture = capture_resources.enter_context(CampaignCapture(
+                    capture_directory, BinancePublicMarketDataEnvironment.TESTNET,
+                    tuple(grid.symbol for grid in manifest.grids), clock=capture_clock.now,
+                ))
+            io = compose_testnet_campaign_io(profiles=manifest.grids, credential=credential, **options)
+            try:
+                if args.command == "reconcile":
+                    clean = recover_for_closeout(directory, io, application_factory=CampaignApplication)
+                else:
+                    clean = run_campaign(
+                        stage=args.stage,
+                        manifest=manifest,
+                        campaign_id=uuid4().hex,
+                        directory=directory,
+                        seconds=seconds,
+                        source_revision=args.source_revision,
+                        io=io,
+                        power_guard=power,
+                        retry=args.retry_evidence,
+                        campaign_capture=campaign_capture,
+                    )
+            finally:
+                io.close()
+                database = directory / "campaign.sqlite3"
+                if capture_directory is not None and database.is_file():
+                    export_journal(database, capture_directory / "settlements", testnet=True, hourly=True)
+        if campaign_capture is not None and campaign_capture.failed.is_set():
+            raise CampaignBlocked("capture failure at campaign shutdown")
     except (Exception, KeyboardInterrupt) as exc:
         if isinstance(exc, ObservationBlocked) and str(exc) == "Windows AC power is not confirmed":
             print(

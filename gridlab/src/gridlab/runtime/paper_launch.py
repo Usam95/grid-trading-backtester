@@ -402,6 +402,7 @@ def launch_local_engineering_paper(
     duration_seconds: int = DEFAULT_SHAKEDOWN_SECONDS,
     confirm_start: bool,
     repository_root: Path | None = None,
+    capture_directory: Path | None = None,
 ) -> EngineeringPaperLaunchResult:
     """Run one bounded public-data Paper session; all order effects stay local."""
     duration = validate_shakedown_duration(duration_seconds)
@@ -464,6 +465,7 @@ def launch_local_engineering_paper(
     live_kline_handoff_seconds: float | None = None
     startup_preparation_seconds: float | None = None
     database_path: Path | None = None
+    campaign_capture = None
     evidence_path: Path | None = None
     failure_stage = "public_rest_kline_history"
     startup_failure_path = (
@@ -483,6 +485,14 @@ def launch_local_engineering_paper(
         )
         clock = calibration.now
         clock_report = calibration.report()
+        if capture_directory is not None:
+            from gridlab.runtime.binance_public import BinancePublicMarketDataEnvironment
+            from gridlab.runtime.campaign_capture import CampaignCapture
+
+            campaign_capture = market_resources.enter_context(CampaignCapture(
+                capture_directory, BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC,
+                (PAPER_SYMBOL,), clock=clock, on_failure=stop_event.set,
+            ))
         safety_collector = BinanceSafetySourceCollector(
             transport=safety_transport,
             policy=safety_policy,
@@ -791,6 +801,8 @@ def launch_local_engineering_paper(
                     operating_interval=operating_interval,
                     freshness_counters=freshness_counters,
                 )
+            if campaign_capture is not None and campaign_capture.failed.is_set():
+                raise RuntimeError("Paper capture failed and requested frozen recovery")
         finally:
             active_runtime_started_at = operating_interval.started_at
             active_runtime_ended_at = operating_interval.ended_at
@@ -840,6 +852,15 @@ def launch_local_engineering_paper(
         finally:
             try:
                 market_resources.close()
+            except Exception as exc:
+                if campaign_capture is None or runtime is None:
+                    raise
+                close_failure = f"capture shutdown failed: {type(exc).__name__}"
+                failure = f"{failure}; {close_failure}" if failure else close_failure
+                try:
+                    runtime.recover(recovered_at=clock())
+                except Exception as recovery_error:
+                    failure += f"; recovery failed: {type(recovery_error).__name__}"
             finally:
                 aggregate_transport.close()
 
@@ -858,6 +879,8 @@ def launch_local_engineering_paper(
     ):
         raise RuntimeError(f"Paper launch did not reach runtime initialization: {failure}")
 
+    if campaign_capture is not None and campaign_capture.failed.is_set() and failure is None:
+        failure = "Paper capture failed during shutdown"
     evidence = _collect_run_evidence(
         runtime=runtime,
         runtime_options=runtime_options,
@@ -885,6 +908,22 @@ def launch_local_engineering_paper(
         clock=clock,
     )
     evidence["production_clock"] = clock_report
+    if capture_directory is not None:
+        from gridlab.runtime.campaign_capture import export_journal
+
+        try:
+            count = export_journal(
+                database_path, capture_directory / "runtime-journal", testnet=False, hourly=True
+            )
+        except Exception as exc:
+            evidence["recording"] = {"journal_exported": False, "error_type": type(exc).__name__}
+            _write_json_atomically(evidence_path, evidence)
+            raise
+        evidence["recording"] = {
+            "journal_exported": True, "journal_rows": count,
+            "recorder_failed": campaign_capture is None or campaign_capture.failed.is_set()
+            or bool(failure and "capture shutdown failed" in failure),
+        }
     _write_json_atomically(evidence_path, evidence)
     if runner_result is None:
         raise RuntimeError(f"Paper runner failed; evidence saved to {evidence_path}: {failure}")
@@ -2174,11 +2213,13 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_SHAKEDOWN_SECONDS,
         help="bounded active runtime duration (60..1800 seconds; default 1800)",
     )
+    parser.add_argument("--capture-directory", type=Path)
     arguments = parser.parse_args(argv)
     try:
         result = launch_local_engineering_paper(
             duration_seconds=arguments.duration_seconds,
             confirm_start=arguments.confirm_start,
+            capture_directory=arguments.capture_directory,
         )
     except KeyboardInterrupt:
         print("Paper launch interrupted; runtime shutdown and frozen recovery were requested.")
