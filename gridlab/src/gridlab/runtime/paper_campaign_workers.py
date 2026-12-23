@@ -9,6 +9,7 @@ import time
 from types import MappingProxyType
 
 from gridlab.runtime.paired_capture import capture_writer
+from gridlab.runtime.paper_campaign_recovery import writer_lease
 from gridlab.runtime.paper_campaign_runner import _run_grid
 from gridlab.runtime.paper_campaign_runtime import recover_grid_runtime
 from gridlab.runtime.paper_campaign_session import PaperRuntimeSession
@@ -62,6 +63,11 @@ def _attach(directory, prepared, binding, runs, deadline, symbol, stops):
 
 
 def _worker(directory, prepared, binding, runs, deadline, history):
+    with writer_lease(directory, history.symbol):
+        return _run_owned_grid(directory, prepared, binding, runs, deadline, history)
+
+
+def _run_owned_grid(directory, prepared, binding, runs, deadline, history):
     symbol = history.symbol
     session = _attach(directory, prepared, binding, runs, deadline, symbol, _worker_stops)
     with capture_writer(
@@ -109,6 +115,12 @@ def run_isolated_campaign(directory, prepared, *, confirmation, source_identity,
         build_identity=build_identity,
         now=prepared.clock.now(),
     )
+    with writer_lease(directory, "coordinator"):
+        return _supervise(ctx, session, prepared)
+
+
+def _supervise(ctx, session, prepared):
+    directory = session.directory
     session.stops = {symbol: ctx.Event() for symbol in session.stops}
     timer = Timer(max(0, session.remaining()), session.stop, kwargs={"reason": "deadline"})
     timer.start()
