@@ -20,6 +20,21 @@ def _check(directory, prepared, binding, runs, deadline, symbol):
         return session.runtimes[symbol].runtime.allocation_projection().balance("USDT")
 
 
+def test_runner_propagates_stop_to_process_event():
+    from test_ticket108_binance_runner import (
+        BinancePublicRuntimeRunner, BinanceGenerationStarted, generation,
+        FakeConnector, FakeIngress, FakeRuntime, NOW,
+    )
+    stop = multiprocessing.get_context("spawn").Event()
+    runner = BinancePublicRuntimeRunner(
+        connector=FakeConnector([BinanceGenerationStarted(generation())]),
+        ingress=FakeIngress(), runtime=FakeRuntime(), clock=lambda: NOW,
+    )
+    result = runner.run(operator_start_confirmed=True, stop_event=stop, max_records=1, max_seconds=1)
+    assert result.stop_reason == "record_budget"
+    assert stop.is_set()
+
+
 def test_spawn_binds_grant_and_respects_parent_stop(tmp_path):
     prepared = prepare_paper_campaign(
         "campaign", {s: Decimal(75) for s in SYMBOLS[:2]}, **options(PublicFixture())

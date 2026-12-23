@@ -77,7 +77,14 @@ def _worker(directory, prepared, binding, runs, deadline, history):
                 raise ValueError("Paper recording symbol mismatch")
             write(value)
 
-        result = _run_grid(session, prepared, history, record)
+        # A parent process exit must not extend a worker's campaign window.
+        watchdog = Timer(max(0, session.remaining()), session.stops[symbol].set)
+        watchdog.start()
+        try:
+            result = _run_grid(session, prepared, history, record)
+        finally:
+            watchdog.cancel()
+            watchdog.join()
         return WorkerResult(
             result.stop_reason,
             result.start_confirmed,
