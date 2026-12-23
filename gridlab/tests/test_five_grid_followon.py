@@ -588,14 +588,15 @@ def test_rejected_sell_requires_unbound_definitive_dispatch():
 
 
 @pytest.mark.parametrize("journal_state", ["clean", "outbox", "owner", "orphan_dispatch", "exit"])
-def test_internal_btc_sell_requires_absence_of_any_dispatch_path(journal_state):
+@pytest.mark.parametrize("side", ["BUY", "SELL"])
+def test_internal_btc_obligation_requires_absence_of_any_dispatch_path(journal_state, side):
     import sqlite3
     from contextlib import closing
 
-    from gridlab.runtime.testnet_followon_custody import _proven_undispatched_sell
+    from gridlab.runtime.testnet_followon_custody import _proven_undispatched
 
     order = SimpleNamespace(
-        side="SELL",
+        side=side,
         order_id="paired-sell",
         state=SimpleNamespace(value="ACTIVE"),
         cumulative_base_quantity=0,
@@ -631,6 +632,6 @@ def test_internal_btc_sell_requires_absence_of_any_dispatch_path(journal_state):
         }
         if journal_state != "clean":
             db.executescript(statements[journal_state])
-        assert _proven_undispatched_sell(db, grid, order) is (journal_state == "clean")
+        assert _proven_undispatched(db, grid, order, side) is (journal_state == "clean")
         row["client_order_id"] = "bound-client-order"
-        assert not _proven_undispatched_sell(db, grid, order)
+        assert not _proven_undispatched(db, grid, order, side)
