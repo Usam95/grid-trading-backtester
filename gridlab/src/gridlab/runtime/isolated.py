@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import MISSING, dataclass, field, fields as dataclass_fields, is_dataclass, replace
 from collections.abc import Mapping as MappingABC
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN, localcontext
 from enum import Enum
@@ -12,12 +13,14 @@ import json
 from pathlib import Path
 import shutil
 import sqlite3
+from threading import local
 import time
 import uuid
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Iterator,
     Literal,
     NoReturn,
     Protocol,
@@ -3682,6 +3685,7 @@ class SQLiteModeIsolatedRuntime:
         self._testnet_readiness_started_at = testnet_readiness_started_at
         self._ingress_policy = ingress_policy
         self._committed_paper_market_batch: dict[int, tuple[str, RuntimeIngressItem]] = {}
+        self._paper_io = local()
         if testnet_context is not None:
             if type(testnet_context) is not TestnetRuntimeContextV1:
                 raise TypeError("Testnet runtime requires its explicit typed run context")
@@ -4117,6 +4121,33 @@ class SQLiteModeIsolatedRuntime:
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
+    @contextmanager
+    def paper_batch_writer(self) -> Iterator[None]:
+        """Keep the live Paper writer and rollback journal available between commits."""
+        if self._seed.environment != "ENGINEERING_PAPER":
+            raise ValueError("the Paper batch writer requires Engineering Paper")
+        if getattr(self._paper_io, "batch_writer", None) is not None:
+            raise RuntimeError("the Paper batch writer is already active on this thread")
+        with closing(self._connect()) as connection:
+            # PERSIST reuses the rollback journal file while keeping the same
+            # per-transaction rollback semantics and FULL synchronization.
+            connection.execute("PRAGMA journal_mode = PERSIST").fetchone()
+            connection.execute("PRAGMA synchronous = FULL")
+            self._paper_io.batch_writer = connection
+            try:
+                yield
+            finally:
+                del self._paper_io.batch_writer
+
+    @contextmanager
+    def _batch_connection(self) -> Iterator[sqlite3.Connection]:
+        connection = getattr(self._paper_io, "batch_writer", None)
+        if connection is not None:
+            yield connection
+        else:
+            with closing(self._connect()) as connection:
+                yield connection
+
     def _commit_operating_transition(
         self, connection: sqlite3.Connection, *, before: bool, after: bool
     ) -> None:
@@ -4137,10 +4168,22 @@ class SQLiteModeIsolatedRuntime:
         )
         connection.commit()
 
+    @contextmanager
+    def operating_boundary_reader(self) -> Iterator[None]:
+        """Reuse the watcher's read-only handle without keeping a read transaction open."""
+        with closing(self._connect()) as connection:
+            connection.execute("PRAGMA query_only = ON")
+            self._paper_io.boundary_reader = connection
+            try:
+                yield
+            finally:
+                del self._paper_io.boundary_reader
+
     def operating_boundaries(self, *, after_sequence: int) -> tuple[RuntimeOperatingBoundary, ...]:
         if type(after_sequence) is not int or after_sequence < 0:
             raise ValueError("operating-boundary cursor must be non-negative")
-        with self._connect() as connection:
+        reader = getattr(self._paper_io, "boundary_reader", None)
+        with (closing(self._connect()) if reader is None else nullcontext(reader)) as connection:
             rows = connection.execute(
                 "SELECT sequence, enabled, observed_at, monotonic_seconds, clock_domain "
                 "FROM runtime_operating_boundary WHERE sequence > ? "
@@ -16441,32 +16484,26 @@ class SQLiteModeIsolatedRuntime:
         if any(not isinstance(item, RuntimeIngressItem) for item in items):
             raise TypeError("market ingress batch contains an untyped item")
 
-        connection = self._connect()
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            receipts: list[IngressAdmissionReceipt] = []
-            paper_market_items: dict[int, tuple[str, RuntimeIngressItem]] | None = (
-                {} if self._seed.environment == "ENGINEERING_PAPER" else None
-            )
-            for item in items:
-                receipt = self.admit_transport_observation(
-                    item,
-                    committed_at=clock(),
-                    _connection=connection,
-                    _admitted_paper_market_items=paper_market_items,
+        with self._batch_connection() as connection:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                receipts: list[IngressAdmissionReceipt] = []
+                paper_market_items: dict[int, tuple[str, RuntimeIngressItem]] | None = (
+                    {} if self._seed.environment == "ENGINEERING_PAPER" else None
                 )
-                receipts.append(receipt)
-                if not receipt.admitted and not receipt.duplicate:
-                    break
-            connection.commit()
+                for item in items:
+                    receipt = self.admit_transport_observation(
+                        item,
+                        committed_at=clock(),
+                        _connection=connection,
+                        _admitted_paper_market_items=paper_market_items,
+                    )
+                    receipts.append(receipt)
+                    if not receipt.admitted and not receipt.duplicate:
+                        break
             if paper_market_items is not None:
                 self._committed_paper_market_batch = paper_market_items
             return tuple(receipts)
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
 
     def process_next(
         self,
@@ -17221,38 +17258,30 @@ class SQLiteModeIsolatedRuntime:
         if not callable(clock):
             raise TypeError("runtime processing batch requires a per-item clock")
 
-        connection = self._connect()
-        batch_history: _PaperSafetyBatchHistory | None = None
-        try:
+        with self._batch_connection() as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             entries: list[RuntimeJournalEntry] = []
             batch_history = _PaperSafetyBatchHistory(connection)
-            for _ in range(max_items):
-                entry = self.process_next(
-                    committed_at=clock(),
-                    _connection=connection,
-                    _paper_safety_batch_history=batch_history,
-                )
-                if entry is None:
-                    break
-                entries.append(entry)
-            if batch_history.initial_operating is not None:
-                assert batch_history.final_operating is not None
-                self._commit_operating_transition(
-                    connection,
-                    before=batch_history.initial_operating,
-                    after=batch_history.final_operating,
-                )
-            else:
-                connection.commit()
-            return tuple(entries)
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            if batch_history is not None:
+            try:
+                for _ in range(max_items):
+                    entry = self.process_next(
+                        committed_at=clock(),
+                        _connection=connection,
+                        _paper_safety_batch_history=batch_history,
+                    )
+                    if entry is None:
+                        break
+                    entries.append(entry)
+                if batch_history.initial_operating is not None:
+                    assert batch_history.final_operating is not None
+                    self._commit_operating_transition(
+                        connection,
+                        before=batch_history.initial_operating,
+                        after=batch_history.final_operating,
+                    )
+                return tuple(entries)
+            finally:
                 batch_history.active = False
-            connection.close()
 
     @staticmethod
     def _testnet_uncovered_buy_count(connection: sqlite3.Connection) -> int:
