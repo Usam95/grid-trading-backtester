@@ -1579,6 +1579,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/runtime-evidence/bundles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runtime Evidence Bundles */
+        get: operations["list_runtime_evidence_bundles_api_studio_runtime_evidence_bundles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/runtime-evidence/bundles/{bundle_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Runtime Evidence Bundle */
+        get: operations["download_runtime_evidence_bundle_api_studio_runtime_evidence_bundles__bundle_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/runtime-evidence/recipes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runtime Evidence Recipes */
+        get: operations["list_runtime_evidence_recipes_api_studio_runtime_evidence_recipes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/runtime-evidence/recipes/{recipe_id}/build": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Build Runtime Evidence Recipe */
+        post: operations["build_runtime_evidence_recipe_api_studio_runtime_evidence_recipes__recipe_id__build_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/safety-posture": {
         parameters: {
             query?: never;
@@ -3109,6 +3177,22 @@ export interface components {
             status: "TRADING";
             /** Symbol */
             symbol: string;
+        };
+        /** EvidenceBundle */
+        EvidenceBundle: {
+            /** Bundle Id */
+            bundle_id: string;
+            /** Id */
+            id: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** EvidenceRecipe */
+        EvidenceRecipe: {
+            /** Id */
+            id: string;
+            /** Sha256 */
+            sha256: string;
         };
         /** ExactValuePresentation */
         ExactValuePresentation: {
@@ -13742,6 +13826,136 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_runtime_evidence_bundles_api_studio_runtime_evidence_bundles_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceBundle"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_runtime_evidence_bundle_api_studio_runtime_evidence_bundles__bundle_id__download_get: {
+        parameters: {
+            query: {
+                sha256: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                bundle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runtime_evidence_recipes_api_studio_runtime_evidence_recipes_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceRecipe"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    build_runtime_evidence_recipe_api_studio_runtime_evidence_recipes__recipe_id__build_post: {
+        parameters: {
+            query: {
+                sha256: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                recipe_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceBundle"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

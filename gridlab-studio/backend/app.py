@@ -34,6 +34,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend import __version__
 from backend import service
+from backend import runtime_evidence
 from backend.testnet_reports import router as testnet_reports_router
 from backend.archive_inventory import (
     ArchiveInventoryError,
@@ -6405,6 +6406,49 @@ def research_robustness(body: RobustnessBody) -> dict:
 
 
 # ---------------------------------------------------------------------------
+@app.get("/api/studio/runtime-evidence/recipes", response_model=list[runtime_evidence.EvidenceRecipe])
+def list_runtime_evidence_recipes() -> list[dict[str, str]]:
+    try:
+        return runtime_evidence.list_recipes()
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="Evidence recipes unavailable") from exc
+
+
+@app.post("/api/studio/runtime-evidence/recipes/{recipe_id}/build", response_model=runtime_evidence.EvidenceBundle)
+def build_runtime_evidence_recipe(recipe_id: str, sha256: str = Query(pattern=r"^[0-9a-f]{64}$")):
+    try:
+        return runtime_evidence.build_recipe(recipe_id, sha256)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Evidence recipe not found") from exc
+    except (ValueError, OSError, TypeError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=409, detail="Evidence build failed") from exc
+
+
+@app.get("/api/studio/runtime-evidence/bundles", response_model=list[runtime_evidence.EvidenceBundle])
+def list_runtime_evidence_bundles() -> list[dict[str, str]]:
+    try:
+        return runtime_evidence.list_bundles()
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="Evidence catalogue unavailable") from exc
+
+
+@app.get("/api/studio/runtime-evidence/bundles/{bundle_id}/download", response_class=Response)
+def download_runtime_evidence_bundle(
+    bundle_id: str, sha256: str = Query(pattern=r"^[0-9a-f]{64}$")
+) -> Response:
+    try:
+        content = runtime_evidence.verified_bundle(bundle_id, sha256)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Evidence bundle not found") from exc
+    except (ValueError, OSError, TypeError) as exc:
+        raise HTTPException(status_code=409, detail="Evidence bundle verification failed") from exc
+    return Response(content, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{bundle_id}.zip"',
+        "X-Evidence-SHA256": sha256,
+        "Cache-Control": "no-store",
+    })
+
+
 # Static SPAs (mounted last so /api/* always wins)
 # ---------------------------------------------------------------------------
 

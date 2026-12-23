@@ -6,6 +6,7 @@ import type {
   SafetyPosturePresentation,
 } from "./operations/port";
 import { TestnetReportView } from "./operations/TestnetReportView";
+import { EvidenceBundlesView } from "./operations/EvidenceBundlesView";
 
 type OperationsView = "command-center" | "qualification" | "reconciliation" | "incidents" | "evidence-audit" | "testnet-report";
 
@@ -270,6 +271,7 @@ function OperationsWorkspace({ operations, view }: { operations: OperationsPort;
               <article><span>Inventory basis</span><strong>{controls?.inventory_basis.source ?? "—"}</strong><p>Reconciliation-ledger inventory is the operator-visible basis for command consequences.</p></article>
               <article><span>Allowed commands</span><strong>{presentation?.safety.allowed_command_classes.length ?? 0}</strong><p>Only the admitted command classes appear here; the browser never upgrades them into dispatch authority.</p></article>
             </div>
+            <EvidenceBundlesView operations={operations} />
           </section>;
 
   return <main className="workspace empty">

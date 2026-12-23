@@ -4,7 +4,7 @@
 
 **Blocked by:** 23 — Explain runtime health, incidents and alerts; 25 — Capture production market evidence with continuity; 26 — Execute and exactly replay adaptive Production-Data Paper; 27 — Qualify the Binance Testnet adapter and generation; 28 — Operate adaptive Paper and Testnet through Command Canvas.
 
-**Status:** claimed
+**Status:** resolved
 
 ## Answer — Local retention and offload verification checkpoint
 
@@ -100,3 +100,32 @@ Scope notes:
 - This covers the backend/domain seam directly; no FastAPI route or browser workflow was added.
 - The verification is real and file-backed, not a shape-only mock: checksum mismatch, bundle tamper, hold blocking, and provider-recoverable vs confirmed-expired deletion paths all fail closed differently.
 - Remaining unproven criterion: the “local JSONL / collected diagnostics / metrics / raw diff-depth are not canonical authorities” box is still only indirectly supported by the retention-class and source-authority checks, not by a dedicated authority-surface test.
+
+## Answer — Studio build and verified local download
+
+The local Ticket 29 scope is complete on the 17089c28 base with this
+Studio integration. The retention, offload-gate and authority tests recorded
+above cover the local policies. Actual remote publication and continuous
+deployment remain with Tickets 182 and 183.
+
+Operations Studio exposes the workflow at `/studio/#/operations/evidence-audit`.
+Set `GRIDLAB_EVIDENCE_CATALOGUE` to an operator-controlled catalogue path.
+The default is `.studio/runtime-evidence/catalogue.json`. Alongside it,
+provide a trusted `recipes.json` array and `objects/<sha256>.parquet`.
+Each recipe declares id, bundle_kind, source_authority, UTC created_at,
+completeness and materialized EvidenceBundleDependency records. The
+file-backed test in `gridlab-studio/tests/test_ticket29_runtime_evidence.py`
+is a complete example. A missing catalogue or recipe list displays no entries.
+The browser can select a pinned digest and cannot supply filesystem paths.
+Each build verifies the source objects, checks the ZIP before publication
+and serializes catalogue replacement. The browser independently hashes the
+download before saving. The per-bundle limit is 64 MiB.
+
+Verification on the dedicated worktree passed the file-backed HTTP test,
+three EvidenceBundlesView Vitest cases, app typecheck, Vite build, Ruff and
+`playwright test tests/browser/ticket-29-evidence-bundles.spec.ts`.
+The final Playwright test ran against FastAPI on loopback port 18330 with
+a temporary two-row Parquet fixture. It built the bundle, downloaded it
+and checked ZIP framing, SHA-256 and catalogue publication. The default
+8013 was occupied. Existing schema-shadowing and lifespan warnings remain.
+No deployed operator dataset, Azure storage or remote deletion was involved.

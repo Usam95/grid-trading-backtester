@@ -98,6 +98,36 @@ class BrowserArchive:
 
 def _offline_report(directory: Path) -> None:
     """Keep the operations server independent of the operator's database and spool."""
+    import io
+    import json
+    from dataclasses import asdict
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from gridlab.runtime.evidence_archive import EvidenceBundleDependency, EvidenceRetentionClass
+
+    evidence = directory / "runtime-evidence"
+    objects = evidence / "objects"
+    objects.mkdir(parents=True)
+    output = io.BytesIO()
+    pq.write_table(pa.table({"sequence": [1, 2], "price": ["1.01", "1.02"]}), output)
+    parquet = output.getvalue()
+    digest = hashlib.sha256(parquet).hexdigest()
+    (objects / (digest + ".parquet")).write_bytes(parquet)
+    dependency = EvidenceBundleDependency(
+        schema_version="evidence-bundle-dependency/v1", content_identity="sha256:" + digest,
+        schema_identity="browser-fixture/v1", byte_length=len(parquet), checksum_sha256=digest,
+        source_authority="browser-fixture-journal",
+        retention_class=EvidenceRetentionClass.SYSTEM_LIFE_AUTHORITATIVE,
+        hold_status="clear", causal_complete=True, materialized=True,
+    )
+    recipe = dict(
+        id="browser-recipe", bundle_kind="fixture", source_authority="browser-fixture-journal",
+        created_at="2026-01-01T00:00:00+00:00", completeness="complete",
+        dependencies=[asdict(dependency)],
+    )
+    (evidence / "recipes.json").write_text(json.dumps([recipe]), encoding="utf-8")
+    os.environ["GRIDLAB_EVIDENCE_CATALOGUE"] = str(evidence / "catalogue.json")
     fixture = ROOT / "gridlab-studio" / "tests" / "testnet_report_browser_fixture.py"
     result = subprocess.run(
         [sys.executable, "-B", str(fixture), "--directory", str(directory)],

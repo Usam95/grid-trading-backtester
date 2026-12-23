@@ -1,4 +1,4 @@
-import type { OperatorControlsPresentation, OperationsPort, SafetyPosturePresentation } from "./port";
+import type { EvidenceBundle, EvidenceRecipe, OperatorControlsPresentation, OperationsPort, SafetyPosturePresentation } from "./port";
 import type { TestnetReportPresentation } from "./testnet-report";
 
 function formatApiErrorDetail(detail: unknown): string | undefined {
@@ -44,6 +44,37 @@ async function jsonResponse<T>(request: Promise<Response>): Promise<T> {
 }
 
 export class FastApiOperationsClient implements OperationsPort {
+  listEvidenceRecipes(): Promise<EvidenceRecipe[]> {
+    return jsonResponse(fetch("/api/studio/runtime-evidence/recipes"));
+  }
+
+  buildEvidenceBundle(recipe: EvidenceRecipe): Promise<EvidenceBundle> {
+    if (!/^[a-f0-9]{64}$/.test(recipe.sha256)) return Promise.reject(new Error("Invalid recipe checksum"));
+    return jsonResponse(fetch(
+      `/api/studio/runtime-evidence/recipes/${encodeURIComponent(recipe.id)}/build?sha256=${recipe.sha256}`,
+      { method: "POST" },
+    ));
+  }
+
+  listEvidenceBundles(): Promise<EvidenceBundle[]> {
+    return jsonResponse(fetch("/api/studio/runtime-evidence/bundles"));
+  }
+
+  async downloadEvidenceBundle(bundle: EvidenceBundle): Promise<Blob> {
+    if (!/^[a-f0-9]{64}$/.test(bundle.sha256)) throw new Error("Invalid evidence checksum");
+    const response = await fetch(
+      `/api/studio/runtime-evidence/bundles/${encodeURIComponent(bundle.id)}/download?sha256=${bundle.sha256}`,
+    );
+    if (!response.ok) throw new Error(`Evidence download returned ${response.status}`);
+    if (response.headers.get("X-Evidence-SHA256") !== bundle.sha256)
+      throw new Error("Evidence checksum header mismatch");
+    const bytes = await response.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const actual = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (actual !== bundle.sha256) throw new Error("Evidence checksum mismatch");
+    return new Blob([bytes], { type: "application/zip" });
+  }
+
   getSafetyPosture(): Promise<SafetyPosturePresentation> {
     return jsonResponse(fetch("/api/studio/safety-posture"));
   }
