@@ -406,3 +406,16 @@ All five report hashes matched the retained local evidence. Monitoring
 recorded 99.167519% simultaneous readiness, below threshold, and the
 first-hour checkpoint failed. There were no fills or completed cycles.
 This adds endurance evidence only. Ticket 164 remains claimed.
+
+## Answer — Recorder fault at the wire boundary
+
+On the 890377a7 baseline, `pytest gridlab/tests/test_ticket164_recorder_isolation.py -q`
+passed one recorded two-grid case. After the durable claim and before
+submission, injected recorder backpressure latched the campaign guard.
+An independent failed Paper restore granted no authority. The dispatch
+fact became REJECTED, the adapter sent zero orders and reopened authority
+rejected a second attempt. Allocation and outbox state were unchanged on
+retry. Network access was disabled in the test. The test substitutes
+healthy market and fee checks and observes a mocked STOP request.
+This verifies the placement interlock only. The six-hour result still
+falls below the readiness threshold. No new authenticated access occurred.
