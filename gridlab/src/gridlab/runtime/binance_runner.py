@@ -9,7 +9,10 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
-from typing import Protocol
+from typing import Protocol, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from gridlab.runtime.paper_campaign_coverage import PaperGridCoverage
 
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.safety import SafetyPosture
@@ -136,6 +139,8 @@ class BinanceTradeFreshnessCounters:
     pauses: int = 0
     recoveries: int = 0
     pause_events: list[dict[str, str | None]] = field(default_factory=list)
+    coverage: PaperGridCoverage | None = None
+    coverage_ended_at: DomainTime | None = None
 
 
 class BinanceOperatingInterval:
@@ -375,6 +380,8 @@ class BinancePublicRuntimeRunner:
             if trade_freshness_paused:
                 return
             trade_freshness_paused = True
+            if counters.coverage is not None and interval.started_at is not None:
+                counters.coverage.pause(at)
             counters.pauses += 1
             if len(counters.pause_events) < 512:
                 counters.pause_events.append({
@@ -413,7 +420,10 @@ class BinancePublicRuntimeRunner:
             if record is None:
                 return
             last_processed_trade = record.observation.aggregate_trade.trade_time
-            age = (self._clock().value - last_processed_trade.value).total_seconds()
+            observed = self._clock()
+            age = (observed.value - last_processed_trade.value).total_seconds()
+            if counters.coverage is not None and interval.started_at is not None:
+                counters.coverage.observe(observed, last_processed_trade)
             if (
                 trade_freshness_paused
                 and -market_policy.max_exchange_future_skew_seconds <= age
@@ -455,6 +465,11 @@ class BinancePublicRuntimeRunner:
                     monotonic_seconds=boundary.monotonic_seconds if boundary is not None else None,
                     clock_domain=boundary.clock_domain if boundary is not None else None,
                 )
+                if counters.coverage is not None:
+                    started = self._clock()
+                    counters.coverage.start(started)
+                    if trade_freshness_paused:
+                        counters.coverage.pause(started)
                 if trade_freshness_paused:
                     interval.invalidate()
                     interval.finish()
@@ -1015,6 +1030,8 @@ class BinancePublicRuntimeRunner:
                 stop_event.set()
                 try:
                     if generation_bound:
+                        if counters.coverage is not None and interval.started_at is not None:
+                            counters.coverage_ended_at = self._clock()
                         self._runtime.recover(recovered_at=self._clock())
                 finally:
                     boundary_watcher_stop.set()

@@ -6,6 +6,7 @@ from threading import Timer
 
 from gridlab.runtime import paper_launch as launch
 from gridlab.runtime.paper_campaign_history import fetch_campaign_history
+from gridlab.runtime.paper_campaign_coverage import PaperGridCoverage
 from gridlab.runtime.paper_campaign_safety import campaign_safety_transport
 from gridlab.runtime.paper_campaign_stream import campaign_stream
 from gridlab.runtime.paper_campaign_session import PaperRuntimeSession
@@ -17,6 +18,7 @@ def _run_grid(session, prepared, history, recorder):
     runtime = grid.runtime
     clock = prepared.clock.now
     stop = session.stops[symbol]
+    counters = launch.BinanceTradeFreshnessCounters(coverage=PaperGridCoverage())
 
     def guard():
         return session.dispatch_guard(symbol)
@@ -79,10 +81,19 @@ def _run_grid(session, prepared, history, recorder):
                     initial_generation=generation,
                     start_after_initial_baseline=start,
                     max_startup_seconds=launch.MAX_INITIAL_BASELINE_START_SECONDS,
+                    freshness_counters=counters,
                 )
     finally:
         session.stop(symbol, reason="grid_exit")
-        runtime.recover(recovered_at=clock())
+        if counters.coverage_ended_at is not None:
+            summary = counters.coverage.finish(counters.coverage_ended_at)
+            launch._write_json_atomically(session.directory / f"{symbol}.coverage.json", {
+                "schema": "paper-grid-trade-freshness/v1",
+                "symbol": symbol, "run_id": grid.seed.run_id,
+                "generation": grid.plan.generation_identity,
+                "pauses": counters.pauses, "recoveries": counters.recoveries,
+                "timing": summary,
+            })
 
 
 def run_campaign(directory, prepared, *, confirmation, source_identity, build_identity, recorder):

@@ -507,7 +507,8 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
         connector=Connector(), ingress=Ingress(), runtime=Runtime(), clock=lambda: now,
         paper_adapter=PaperModeAdapter(), paper_market_policy=_market_policy(),
     )
-    counters = BinanceTradeFreshnessCounters()
+    from gridlab.runtime.paper_campaign_coverage import PaperGridCoverage
+    counters = BinanceTradeFreshnessCounters(coverage=PaperGridCoverage())
     options = dict(
         operator_start_confirmed=True, stop_event=threading.Event(), max_records=10, max_seconds=1,
         freshness_counters=counters,
@@ -522,6 +523,10 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
     assert dispatch_times == [NOW, now]
     assert counters.pauses == counters.recoveries == 1
     assert [event["trigger"] for event in counters.pause_events] == ["reconciliation_quiet"]
+    assert counters.coverage_ended_at == now
+    timing = counters.coverage.finish(now)
+    assert timing["paused_ms"] == 999
+    assert sum(timing.values()) == 4000
 
 
 def test_paper_shutdown_does_not_flush_unadmitted_market_batch():
