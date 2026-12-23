@@ -131,7 +131,17 @@ def run_isolated_campaign(directory, prepared, *, confirmation, source_identity,
                 )
                 for h in prepared.histories
             }
-            return {key: job.result() for key, job in jobs.items()}
+            results = {}
+            failures = []
+            for key, job in jobs.items():
+                try:
+                    results[key] = job.result()
+                except Exception as exc:
+                    exc.add_note(f"Paper worker {key}")
+                    failures.append(exc)
+            if failures:
+                raise ExceptionGroup("Paper grid failures", failures)
+            return results
     finally:
         timer.cancel()
         session.stop(reason="campaign_exit")

@@ -3767,7 +3767,10 @@ class BinanceAggregateTradeReconciler:
                 if (
                     self.policy.pause_on_quiet_source
                     and not self._bootstrap_started
-                    and not self._pending
+                    # A latest-page request can predate the first WS trade.
+                    # Do not anchor or release the old page. Keep the pending
+                    # trade subject to the original age and overlap deadlines.
+                    and (not self._pending or newest_trade.aggregate_id < min(self._pending))
                     and page.requested_from_id is None
                     and trade_age_seconds > self.policy.max_rest_latest_trade_age_seconds
                 ):
