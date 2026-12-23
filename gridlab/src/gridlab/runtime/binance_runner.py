@@ -43,7 +43,9 @@ from gridlab.runtime.paper import PaperModeAdapter
 
 
 # Let nearby depth and trade observations share a durable admission commit.
-_PAPER_MARKET_BATCH_MAX_WAIT_SECONDS = 0.100
+_PAPER_MARKET_BATCH_MAX_WAIT_SECONDS = 0.150
+_PAPER_MARKET_BATCH_PROCESSING_RESERVE_SECONDS = 1.0
+_PAPER_MARKET_BATCH_MIN_URGENT_ITEMS = 16
 
 
 class _Connector(Protocol):
@@ -882,10 +884,25 @@ class BinancePublicRuntimeRunner:
                     if not pending_market_records and market_policy is not None:
                         market_batch_opened_at = time.monotonic()
                     pending_market_records.append(record)
+                    near_freshness_deadline = False
+                    if (
+                        market_policy is not None
+                        and len(pending_market_records) >= _PAPER_MARKET_BATCH_MIN_URGENT_ITEMS
+                    ):
+                        if isinstance(record, BinanceAggregateTradeObservationRecord):
+                            event_time = record.observation.aggregate_trade.trade_time
+                            maximum_age = market_policy.max_aggregate_event_age_seconds
+                        else:
+                            event_time = record.observation.event_time
+                            maximum_age = market_policy.max_depth_event_age_seconds
+                        near_freshness_deadline = (
+                            (self._clock().value - event_time.value).total_seconds()
+                            >= maximum_age - _PAPER_MARKET_BATCH_PROCESSING_RESERVE_SECONDS
+                        )
                     if len(pending_market_records) >= market_batch_size or (
                         trade_freshness_paused
                         and isinstance(record, BinanceAggregateTradeObservationRecord)
-                    ):
+                    ) or near_freshness_deadline:
                         flush_market_observations()
                 elif (
                     isinstance(record, BinancePublicMarketEvent) and record.closed_kline is not None

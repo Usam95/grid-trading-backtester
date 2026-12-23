@@ -324,7 +324,8 @@ def test_runner_uses_bounded_ordered_batches_for_market_observations() -> None:
     assert runtime.batch_sizes == [8, 1]
 
 
-def test_paper_keeps_book_tickers_out_of_the_durable_batch_boundary(monkeypatch):
+@pytest.mark.parametrize("urgent", [False, True])
+def test_paper_keeps_book_tickers_out_of_the_durable_batch_boundary(monkeypatch, urgent):
     current_generation = generation()
     wire = normalize_binance_public_message(
         json.dumps({
@@ -339,21 +340,24 @@ def test_paper_keeps_book_tickers_out_of_the_durable_batch_boundary(monkeypatch)
     monkeypatch.setattr("gridlab.runtime.binance_runner._PAPER_MARKET_BATCH_MAX_WAIT_SECONDS", 60)
     trade = aggregate_record(current_generation)
     records = [BinanceGenerationStarted(current_generation), trade, wire, trade, wire, trade]
+    if urgent:
+        records.extend([trade] * 14)
+    now = DomainTime(NOW.value + timedelta(seconds=2.1)) if urgent else NOW
     ingress = BatchFakeIngress()
     runtime = BatchFakeRuntime()
     runtime.projection = lambda: SimpleNamespace(
         runtime_phase=runtime.phase, command_states=()
     )
     runner = BinancePublicRuntimeRunner(
-        connector=FakeConnector(records), ingress=ingress, runtime=runtime, clock=lambda: NOW,
+        connector=FakeConnector(records), ingress=ingress, runtime=runtime, clock=lambda: now,
         paper_adapter=PaperModeAdapter(), paper_market_policy=_market_policy(),
     )
     result = runner.run(
-        operator_start_confirmed=True, stop_event=threading.Event(), max_records=20, max_seconds=1,
+        operator_start_confirmed=True, stop_event=threading.Event(), max_records=25, max_seconds=1,
     )
-    assert result.records_seen == 6
-    assert ingress.batch_sizes == [3]
-    assert runtime.batch_sizes == [3]
+    assert result.records_seen == len(records)
+    assert ingress.batch_sizes == ([16, 1] if urgent else [3])
+    assert runtime.batch_sizes == ingress.batch_sizes
     assert result.paper_dispatches == 0
 
 
