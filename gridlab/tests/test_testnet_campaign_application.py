@@ -40,6 +40,8 @@ from gridlab.runtime.testnet_campaign_stop_application import reconcile_stopped_
 from gridlab.runtime.testnet_campaign_venue import TestnetCampaignIO
 from gridlab.runtime.testnet_private_api import BinanceSpotTestnetRestApi, TestnetRestEvidence as RestEvidence
 from gridlab.runtime.testnet_observation import _write_json
+
+
 from gridlab.runtime.testnet_observation_store import SQLiteTestnetObservationStore
 from gridlab.runtime.testnet_profiles import load_testnet_account_manifest
 from gridlab.runtime.testnet_report_liveness import verify_testnet_backup_for_restore
@@ -48,6 +50,20 @@ from test_ticket164_testnet_transport import execution_report, order_row, respon
 from test_ticket167_testnet_symbol_decisions import _rules
 from test_ticket168_testnet_shared_admission import NOW, _manifest, _open_store, _quote
 from test_ticket169_testnet_campaign_runner import _priced_window
+
+
+def test_campaign_poll_records_market_and_private_durations():
+    ticks = iter((0.0, 0.25, 1.75))
+    calls = []
+    owner = SimpleNamespace(
+        monotonic=lambda: next(ticks),
+        poll_market=lambda: calls.append("market"),
+        poll_private=lambda: calls.append("private"),
+    )
+    CampaignApplication.poll(owner)
+    assert calls == ["market", "private"]
+    assert owner._last_market_poll_ms == 250
+    assert owner._last_private_poll_ms == 1500
 
 
 def test_ac_precondition_is_actionable_without_exposing_credentials(tmp_path, monkeypatch, capsys):

@@ -1766,8 +1766,17 @@ class CampaignApplication:
         return self.last_checkpoint
 
     def poll(self) -> None:
-        self.poll_market()
-        self.poll_private()
+        started = self.monotonic()
+        self._last_private_poll_ms = None
+        try:
+            self.poll_market()
+        finally:
+            market_done = self.monotonic()
+            self._last_market_poll_ms = round((market_done - started) * 1000, 3)
+        try:
+            self.poll_private()
+        finally:
+            self._last_private_poll_ms = round((self.monotonic() - market_done) * 1000, 3)
 
     def poll_market(self) -> None:
         self.io.poll()
@@ -3019,6 +3028,7 @@ class CampaignApplication:
         last_drain = started
         read_hold_sampled = False
         recovering_read = False
+        service_stalls: list[dict[str, object]] = []
 
         def service_read(*, check_superseded=True):
             nonlocal last_drain, read_hold_sampled
@@ -3027,6 +3037,7 @@ class CampaignApplication:
                 raise _ReadInterrupted("deadline")
             if now - last_drain >= _POLL_SECONDS:
                 last_drain = now
+                phase_started = self.monotonic()
                 for grid_id in self.io.grids:
                     stop = self.runner.admission.stop_for_grid(grid_id)
                     if stop is not None:
@@ -3034,7 +3045,25 @@ class CampaignApplication:
                             raise _ReadInterrupted("account_stop")
                         if grid_id not in checked_stops:
                             raise _ReadInterrupted("grid_stop")
-                self.poll()
+                duration = self.monotonic() - phase_started
+                if duration >= 1 and len(service_stalls) < 16:
+                    service_stalls.append(
+                        {"phase": "stop_checks", "duration_ms": round(duration * 1000, 3)}
+                    )
+                phase_started = self.monotonic()
+                try:
+                    self.poll()
+                finally:
+                    duration = self.monotonic() - phase_started
+                    if duration >= 1 and len(service_stalls) < 16:
+                        service_stalls.append(
+                            {
+                                "phase": "poll",
+                                "duration_ms": round(duration * 1000, 3),
+                                "market_ms": getattr(self, "_last_market_poll_ms", None),
+                                "private_ms": getattr(self, "_last_private_poll_ms", None),
+                            }
+                        )
                 if check_superseded and self.account_recheck_requested:
                     # A new private event invalidates an in-progress overlap.
                     # Do not let an older snapshot clear its reconciliation hold.
@@ -3049,7 +3078,15 @@ class CampaignApplication:
                         if source == "overlap"
                         else "account_refresh_in_progress"
                     )
-                self.sample_readiness(hold)
+                phase_started = self.monotonic()
+                try:
+                    self.sample_readiness(hold)
+                finally:
+                    duration = self.monotonic() - phase_started
+                    if duration >= 1 and len(service_stalls) < 16:
+                        service_stalls.append(
+                            {"phase": "readiness_sample", "duration_ms": round(duration * 1000, 3)}
+                        )
                 read_hold_sampled = True
 
         invalid_since = None
@@ -3097,6 +3134,7 @@ class CampaignApplication:
                 )
                 reads = _ActiveReads(self.io.rest, service_read, self.monotonic)
                 self.active_reads = reads
+                service_stalls.clear()
                 self.account_recheck_requested = False
                 last_drain = self.monotonic()
                 completed = False
@@ -3168,6 +3206,7 @@ class CampaignApplication:
                         "source": source,
                         "loop_at": at.identity_payload(),
                         "loop_work_ms": round((self.monotonic() - current) * 1000, 3),
+                        "service_stalls": list(service_stalls),
                     }
                     try:
                         self._event(
