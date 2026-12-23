@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import math
 import queue
 import re
@@ -1015,7 +1015,7 @@ def _depth_levels(value: Any, *, name: str) -> tuple[tuple[str, str], ...]:
     return tuple(levels)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class BinanceAggregateTradeReconciliationPolicy:
     max_aggregate_event_age_seconds: float
     max_websocket_receive_age_seconds: float
@@ -1085,7 +1085,7 @@ class BinanceAggregateTradeReconciliationPolicy:
         ):
             raise ValueError("max_pending_aggregate_events must be a positive integer")
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity(
             self.schema_version,
@@ -1149,8 +1149,14 @@ class BinancePublicMarketDataConfig:
     )
     additional_bbo_symbols: tuple[str, ...] = ()
     testnet_kline_queue_age_seconds: float | None = None
+    generation_mailbox_capacity: int = 1
 
     def __post_init__(self) -> None:
+        if (
+            type(self.generation_mailbox_capacity) is not int
+            or not 1 <= self.generation_mailbox_capacity <= 16
+        ):
+            raise ValueError("generation mailbox capacity must be between 1 and 16")
         if isinstance(self.market_data_environment, str):
             try:
                 object.__setattr__(
@@ -2311,6 +2317,7 @@ class _GenerationWorker:
         rotation_armed: threading.Event,
         cancel_event: threading.Event,
         incoming_continuity: str,
+        mailbox_capacity: int,
     ) -> None:
         self.records = records
         self.rotation_control = rotation_control
@@ -2323,7 +2330,7 @@ class _GenerationWorker:
             | _PlannedRotationRequested
             | _GenerationConnectionReady
             | _GenerationMarketEvent
-        ] = queue.Queue(maxsize=1)
+        ] = queue.Queue(maxsize=mailbox_capacity)
         self.done = threading.Event()
         self.error: BaseException | None = None
         self.cleanup_error: BaseException | None = None
@@ -5305,6 +5312,7 @@ class BinancePublicMarketDataConnector:
             rotation_armed=rotation_armed,
             cancel_event=cancel_event,
             incoming_continuity=incoming_continuity,
+            mailbox_capacity=self.config.generation_mailbox_capacity,
         )
 
     @staticmethod

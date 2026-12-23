@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit
 
@@ -35,7 +36,7 @@ BINANCE_PUBLIC_SERVER_TIME_ENDPOINT = "https://api.binance.com/api/v3/time"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class BinanceSafetySourcePolicyV1:
     timeout_seconds: float
     max_response_bytes: int
@@ -55,7 +56,7 @@ class BinanceSafetySourcePolicyV1:
         if self.max_clock_skew <= timedelta(0) or self.max_observation_age <= timedelta(0):
             raise ValueError("clock skew and observation age limits must be positive")
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity("binance-safety-source-policy/v1", self)
 
@@ -144,7 +145,7 @@ class UrllibBinanceSafetyRestTransport:
             ) from exc
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class BinanceServerTimeEvidenceV1:
     policy_identity: str
     endpoint: str
@@ -154,7 +155,7 @@ class BinanceServerTimeEvidenceV1:
     raw_payload: bytes
     payload_sha256: str
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity(
             "binance-server-time-evidence/v1",
@@ -186,7 +187,7 @@ class BinanceServerTimeEvidenceV1:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class BinanceExchangeInfoEvidenceV1:
     policy_identity: str
     endpoint: str
@@ -199,7 +200,7 @@ class BinanceExchangeInfoEvidenceV1:
     quote_asset: str
     filter_types: tuple[str, ...]
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity(
             "binance-exchange-info-evidence/v1",

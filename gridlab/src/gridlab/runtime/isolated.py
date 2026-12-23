@@ -199,7 +199,9 @@ from gridlab.runtime.contracts import (
     make_testnet_ingress_item as make_testnet_ingress_item,
 )
 
-MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 128
+# Amortize durable admission and processing commits across busy REST pages.
+# The runner still flushes early on age, elapsed time and safety boundaries.
+MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 192
 UTC = timezone.utc
 
 
@@ -349,7 +351,7 @@ class ManagedCommandState:
         return self.intent.managed_order_id
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class PaperInitialRiskBaselineV1:
     """Immutable initial risk baselines and the exact durable facts that produced them."""
 
@@ -475,7 +477,7 @@ class PaperInitialRiskBaselineV1:
             "conservative_equity": self.conservative_equity,
         }
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity("engineering-paper-initial-risk-baseline/v1", self)
 

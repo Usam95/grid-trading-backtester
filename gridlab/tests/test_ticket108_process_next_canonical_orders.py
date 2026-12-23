@@ -1666,17 +1666,29 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
     original_ingress_policy = ingress_policy
     monkeypatch.setitem(
         globals(), "ingress_policy",
-        lambda: original_ingress_policy(max_items=160, max_bytes=2 * 1024 * 1024),
+        lambda: original_ingress_policy(max_items=224, max_bytes=2 * 1024 * 1024),
     )
     booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
     previous_allocation = booted.runtime.allocation_projection()
     at = DomainTime(AT.value + timedelta(milliseconds=900))
+    from gridlab.runtime import engineering_context
+
+    compute = engineering_context.content_identity
+    run_hashes = 0
+
+    def count_identity(namespace, value):
+        nonlocal run_hashes
+        if namespace == "engineering-paper-run-context/v1":
+            run_hashes += 1
+        return compute(namespace, value)
+
+    monkeypatch.setattr(engineering_context, "content_identity", count_identity)
     records = tuple(
         _later_aggregate_trade_record(
             generation=booted.generation, policy=booted.market_policy, price="200",
             event_time=at, aggregate_id=aggregate_id,
         )
-        for aggregate_id in range(24, 152)
+        for aggregate_id in range(24, 216)
     )
     assert all(
         receipt.admitted for receipt in booted.ingress.admit_batch(records, clock=lambda: at)
@@ -1702,10 +1714,11 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
 
     monkeypatch.setattr(isolated, "_decode_intent", count_decode)
     monkeypatch.setattr(isolated, "_decode_ingress_item", count_ingress_decode)
-    entries = booted.runtime.process_next_batch(max_items=128, clock=lambda: at)
+    entries = booted.runtime.process_next_batch(max_items=len(records), clock=lambda: at)
 
     assert decoded_intents < len(entries)
     assert decoded_burst_items == 0
+    assert run_hashes < len(records)
     assert tuple(entry.item.aggregate_trade_observation for entry in entries) == records
     assert all(not entry.projection.dispatch_interlock_active for entry in entries)
     assert tuple(booted.runtime.pending_ingress()) == ()
@@ -1726,7 +1739,7 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
         ).fetchone()[0]
     assert mismatched_rows == 0
     assert snapshot.engineering_seen_aggregate_ids == ()
-    assert snapshot.engineering_sequences_by_generation == ((booted.generation.source_identity, 151),)
+    assert snapshot.engineering_sequences_by_generation == ((booted.generation.source_identity, 215),)
     restored = PaperSimulationEngine.restore(snapshot)
     assert restored.process_market_event(records[0]) == ()
     assert restored.snapshot() == snapshot

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Literal
 
 from gridlab.canonical._identity import content_identity
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class EngineeringPaperProfile:
     strategy_configuration_identity: str
     source_identity: str
@@ -42,7 +43,7 @@ class EngineeringPaperProfile:
         if not self.market_data_policy_identity.startswith("sha256:"):
             raise ValueError("market_data_policy_identity must be a content identity")
 
-    @property
+    @cached_property
     def profile_identity(self) -> str:
         return content_identity(
             self.schema_version,

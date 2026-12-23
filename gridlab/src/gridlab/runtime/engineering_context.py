@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, Final, Literal
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.values import ExactDecimal
-
 
 _CONTEXT_SCHEMA: Final = "engineering-paper-run-context/v1"
 _ORDER_INTENT_SCHEMA: Final = "engineering-paper-canonical-online-order-intent/v1"
@@ -61,7 +61,7 @@ def _payload_decimal(payload: dict[str, Any], field_name: str) -> ExactDecimal:
     return ExactDecimal.from_payload(value)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class EngineeringPaperRunContext:
     run_id: str
     profile_identity: str
@@ -143,13 +143,13 @@ class EngineeringPaperRunContext:
             "initial_quote_holdings": self.initial_quote_holdings.to_payload(),
         }
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity(self.schema_version, self.to_payload())
 
     def evidence_metadata(self) -> dict[str, Any]:
         payload = self.to_payload()
-        payload["identity"] = content_identity(self.schema_version, payload)
+        payload["identity"] = self.identity
         return payload
 
     @classmethod
@@ -204,7 +204,7 @@ class EngineeringPaperRunContext:
         return context
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class CanonicalOnlineOrderIntentV1:
     run_context: EngineeringPaperRunContext
     grid_plan_epoch_id: str
@@ -385,13 +385,13 @@ class CanonicalOnlineOrderIntentV1:
             "paired_cycle_id": self.paired_cycle_id,
         }
 
-    @property
+    @cached_property
     def identity(self) -> str:
         return content_identity(self.schema_version, self.to_payload())
 
     def evidence_metadata(self) -> dict[str, Any]:
         payload = self.to_payload()
-        payload["identity"] = content_identity(self.schema_version, payload)
+        payload["identity"] = self.identity
         return payload
 
     @classmethod
