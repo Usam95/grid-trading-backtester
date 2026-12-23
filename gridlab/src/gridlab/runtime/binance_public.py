@@ -3885,6 +3885,7 @@ class BinanceAggregateTradeReconciler:
                     f"trade_time={self._last_reconciled_trade.trade_time.value.isoformat()}; "
                     f"observed_at={now.value.isoformat()}; "
                     f"signed_age_seconds={trade_age_seconds:.6f}; "
+                    f"pending_websocket_aggregates={len(self._pending)}; "
                     "maximum_age_seconds="
                     f"{self.policy.max_last_reconciled_aggregate_age_seconds:.6f}; "
                     f"maximum_future_skew_seconds="

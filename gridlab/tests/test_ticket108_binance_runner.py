@@ -517,6 +517,7 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
         assert result.trade_freshness_recoveries == 1
     assert dispatch_times == [NOW, now]
     assert counters.pauses == counters.recoveries == 1
+    assert [event["trigger"] for event in counters.pause_events] == ["reconciliation_quiet"]
 
 
 def test_paper_shutdown_does_not_flush_unadmitted_market_batch():
