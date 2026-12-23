@@ -17,6 +17,12 @@ Use the existing public connector and authoritative runtime journals. Add bounde
 
 ## Implementation record
 
+### Azure pilot capture requirements
+
+- [ ] Record all replay inputs above losslessly in immutable segments organized by UTC hour, origin, run and symbol. Use gzip as the initial codec and record its version. Preserve exact source bytes, decimal strings, durable order, timing, provenance and explicit gaps. Rotate at a safe journal boundary and record actual time and sequence bounds. Use linked parts if the byte budget requires a split within an hour.
+- [ ] Keep warmup, opening snapshots, epoch and timer state, and depth snapshot bridges available for each replayable interval. Preserve distinct REST and WebSocket observations where reconciliation requires both. Store duplicate payload bytes once only when validated references reconstruct the exact bytes and preserve every observation's timing, provenance and order.
+- [ ] Measure the Azure pilot separately for Paper and Testnet, per symbol and hour. Record raw and compressed bytes, event counts, completeness and downtime, peak hourly size, and local staging and backlog disk peaks. Distinguish shared journals, snapshots and backups from symbol data. Report projections for 30-day Hot retention under Ticket 182 using observed coverage.
+
 ### Public-feed recording checkpoint
 
 Run `python -m gridlab.runtime.paired_capture PATH --origin
