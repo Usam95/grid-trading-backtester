@@ -6,6 +6,7 @@ from threading import Timer
 
 from gridlab.runtime import paper_launch as launch
 from gridlab.runtime.paper_campaign_history import fetch_campaign_history
+from gridlab.runtime.paper_campaign_safety import campaign_safety_transport
 from gridlab.runtime.paper_campaign_stream import campaign_stream
 from gridlab.runtime.paper_campaign_session import PaperRuntimeSession
 
@@ -25,7 +26,9 @@ def _run_grid(session, prepared, history, recorder):
             launch._confirm_paper_start(runtime, grid.seed, at, clock)
 
     try:
-        with campaign_stream(grid.plan, clock, stop, recorder) as (connector, records):
+        with campaign_safety_transport() as safety_transport, campaign_stream(
+            grid.plan, clock, stop, recorder
+        ) as (connector, records):
             runtime.admit_paper_bootstrap_candles(
                 history_identity=history.source_identity,
                 endpoint=history.endpoint,
@@ -35,7 +38,7 @@ def _run_grid(session, prepared, history, recorder):
                 row_payload_sha256=history.row_payload_sha256,
             )
             collector = launch.BinanceSafetySourceCollector(
-                transport=launch.UrllibBinanceSafetyRestTransport(),
+                transport=safety_transport,
                 policy=launch._safety_source_policy(),
                 clock=clock,
                 clock_uncertainty=prepared.clock.uncertainty,

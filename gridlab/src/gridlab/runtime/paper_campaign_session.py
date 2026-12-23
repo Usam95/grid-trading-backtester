@@ -51,9 +51,11 @@ class PaperRuntimeSession:
         clock=time.monotonic,
     ):
         from gridlab.runtime.paper_campaign_runtime import open_grid_runtime
+        from gridlab.runtime.paper_campaign_checkpoint import write_preview
 
         preview.validate_start(confirmation, now)
         directory.mkdir(exist_ok=False)
+        write_preview(directory / "preview.json", preview)
         session = cls(directory, preview, clock=clock)
         session._binding = (
             session._digest,
