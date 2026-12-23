@@ -196,7 +196,7 @@ from gridlab.runtime.contracts import (
     make_testnet_ingress_item as make_testnet_ingress_item,
 )
 
-MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 48
+MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 128
 UTC = timezone.utc
 
 
@@ -3681,6 +3681,7 @@ class SQLiteModeIsolatedRuntime:
         # journal is created; an existing journal keeps its persisted anchor.
         self._testnet_readiness_started_at = testnet_readiness_started_at
         self._ingress_policy = ingress_policy
+        self._committed_paper_market_batch: dict[int, tuple[str, RuntimeIngressItem]] = {}
         if testnet_context is not None:
             if type(testnet_context) is not TestnetRuntimeContextV1:
                 raise TypeError("Testnet runtime requires its explicit typed run context")
@@ -16146,6 +16147,7 @@ class SQLiteModeIsolatedRuntime:
         committed_at: DomainTime,
         _connection: sqlite3.Connection | None = None,
         _testnet_market_authorized: bool = False,
+        _admitted_paper_market_items: dict[int, tuple[str, RuntimeIngressItem]] | None = None,
     ) -> IngressAdmissionReceipt:
         if item.kind in {
             IngressItemKind.MARKET_EVENT,
@@ -16396,11 +16398,14 @@ class SQLiteModeIsolatedRuntime:
             )
             if owns_connection:
                 connection.commit()
+            ingress_sequence = int(cast(int, cursor.lastrowid))
+            if _admitted_paper_market_items is not None and item.kind is IngressItemKind.MARKET_EVENT:
+                _admitted_paper_market_items[ingress_sequence] = (item_json, item)
             return IngressAdmissionReceipt(
                 schema_version="runtime-ingress-admission-receipt/v1",
                 admitted=True,
                 duplicate=False,
-                ingress_sequence=int(cast(int, cursor.lastrowid)),
+                ingress_sequence=ingress_sequence,
                 item_id=item.item_id,
                 committed_at=committed_at,
                 backpressure=snapshot,
@@ -16440,16 +16445,22 @@ class SQLiteModeIsolatedRuntime:
         try:
             connection.execute("BEGIN IMMEDIATE")
             receipts: list[IngressAdmissionReceipt] = []
+            paper_market_items: dict[int, tuple[str, RuntimeIngressItem]] | None = (
+                {} if self._seed.environment == "ENGINEERING_PAPER" else None
+            )
             for item in items:
                 receipt = self.admit_transport_observation(
                     item,
                     committed_at=clock(),
                     _connection=connection,
+                    _admitted_paper_market_items=paper_market_items,
                 )
                 receipts.append(receipt)
                 if not receipt.admitted and not receipt.duplicate:
                     break
             connection.commit()
+            if paper_market_items is not None:
+                self._committed_paper_market_batch = paper_market_items
             return tuple(receipts)
         except Exception:
             connection.rollback()
@@ -16487,7 +16498,19 @@ class SQLiteModeIsolatedRuntime:
                     connection.commit()
                 return None
             ingress_sequence = int(row[0])
-            item = _decode_ingress_item(json.loads(row[1]))
+            item_json = row[1]
+            admitted = self._committed_paper_market_batch.get(ingress_sequence)
+            # The persisted row remains authoritative, including after a
+            # concurrent writer, a restart, or a mutation of a cached object.
+            reused_admission = (
+                admitted is not None
+                and admitted[0] == item_json
+                and _json(_encode_ingress_item(admitted[1])) == item_json
+            )
+            item = (
+                admitted[1] if admitted is not None and reused_admission
+                else _decode_ingress_item(json.loads(item_json))
+            )
             if item.item_id != row[2]:
                 raise ValueError("runtime ingress item identity mismatch")
             if _paper_safety_batch_history is not None and self._engineering_profile is not None:
@@ -17118,7 +17141,8 @@ class SQLiteModeIsolatedRuntime:
                 (
                     entry.processing_sequence,
                     entry.ingress_sequence,
-                    _json(_encode_ingress_item(entry.item)),
+                    item_json if reused_admission and entry.item is item
+                    else _json(_encode_ingress_item(entry.item)),
                     _json(entry.transition_payload)
                     if entry.transition_payload is not None
                     else None,
