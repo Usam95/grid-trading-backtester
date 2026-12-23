@@ -17,6 +17,12 @@ Use the existing public connector and authoritative runtime journals. Add bounde
 
 ## Implementation record
 
+The [offline writer benchmark](../../../analysis-reports/ticket180-capture-burst.md)
+verified exact recovery with one, two and five concurrent gzip writers on
+the 06a1831e recorder. Five writers processed 2,560 replicated observations
+at 9,252 records/s. The p99 completion time was 95.306 ms for this burst.
+This measures local compression and sealing only.
+
 ### Integration checkpoint on the fe7dc481 baseline
 
 Integrated the existing capture worktree's source changes with the newer
