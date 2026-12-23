@@ -619,6 +619,7 @@ class TestnetCampaignGridIO:
         self._rest, self._clock, self._pump, self._bootstrap = rest, clock, pump, bootstrap
         self._monotonic = monotonic
         self._event_sink = event_sink or (lambda _event: True)
+        self.observe_input: Callable[[str, str, object, DomainTime], None] | None = None
         self.generation = ""
         self.problem: str | None = "market_warmup"
         self._pump_terminated = False
@@ -694,6 +695,8 @@ class TestnetCampaignGridIO:
                 return
             if record is None:
                 break
+            if self.observe_input is not None:
+                self.observe_input(self.profile.symbol, "pump", record, self._clock())
             if isinstance(record, BinanceGenerationStarted):
                 self.generation = record.generation.source_identity
                 self.problem = "pending_candle_continuity"
@@ -775,6 +778,10 @@ class TestnetCampaignGridIO:
         if self._pending is not None and self._pending.done():
             try:
                 generation, request_started, rows = self._pending.result()
+                if self.observe_input is not None:
+                    observed = self._clock()
+                    for row in rows:
+                        self.observe_input(self.profile.symbol, "rest_window", row, observed)
                 settle_after = (
                     self._last_stream_kline_monotonic + self._settle_seconds
                     if self._last_stream_kline_monotonic is not None
@@ -1181,12 +1188,15 @@ class TestnetCampaignIO:
             raise TypeError("Testnet REST client does not implement the campaign read contract")
         self.rest: _CampaignRestApi = rest
         self.clock_evidence = None
+        self.observe_safety = None
+        self._clock_observations = []
         self.clock_problem: str | None = None
         self._clock_future: Future | None = None
         self._next_clock_check = monotonic() + _CLOCK_CHECK_SECONDS
         if self.clock_discipline is not None:
             sent_at = self.clock()
             time_receipt = self.rest.server_time()
+            self._clock_observations.append((sent_at, time_receipt))
             self.clock_evidence = _observed_testnet_clock_evidence(
                 discovery=SimpleNamespace(server_time_response=time_receipt),
                 request_started_at=sent_at,
@@ -1341,6 +1351,20 @@ class TestnetCampaignIO:
     def private_observed_at(self) -> DomainTime | None:
         return self.private.observed_at
 
+    def bind_capture(self, capture) -> None:
+        self.observe_safety = capture.record_safety
+        self._drain_clock_observations()
+        for symbol, receipt in self.exchange_info_evidence.items():
+            self.observe_safety(receipt, symbol=symbol)
+        for grid in self.grids.values():
+            grid.observe_input = capture.record_input
+
+    def _drain_clock_observations(self):
+        if self.observe_safety is not None:
+            for sent, receipt in self._clock_observations:
+                self.observe_safety(receipt, sent_at=sent)
+        self._clock_observations.clear()
+
     def poll(self) -> None:
         now = self._monotonic()
         if self._clock_future is not None and self._clock_future.done():
@@ -1351,6 +1375,7 @@ class TestnetCampaignIO:
                 self.clock_evidence = None
                 self.clock_problem = f"clock_refresh:{type(error).__name__}"
             self._clock_future = None
+            self._drain_clock_observations()
         if (
             self.clock_discipline is not None
             and self._clock_future is None
@@ -1368,7 +1393,9 @@ class TestnetCampaignIO:
             self._next_clock_check = now + _CLOCK_CHECK_SECONDS
             discipline = self.clock_discipline
             self._clock_future = _start_testnet_read_task(
-                lambda: _read_testnet_clock_evidence(discipline, self.rest, self.clock)
+                lambda: _read_testnet_clock_evidence(
+                    discipline, self.rest, self.clock, observations=self._clock_observations
+                )
             )
         for grid in self.grids.values():
             grid.poll()

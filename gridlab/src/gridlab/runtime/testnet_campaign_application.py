@@ -2010,6 +2010,9 @@ class CampaignApplication:
                     reason=type(exc).__name__,
                 )
                 return
+            capture = getattr(self, "campaign_capture", None)
+            if capture is not None:
+                _record_capture(self, capture.record_safety, receipt, symbol=pinned.symbol)
             refreshed = venue_rules_from_exchange_info(
                 receipt.body,
                 symbol=pinned.symbol,
@@ -3661,6 +3664,7 @@ def run_campaign(
         )
         if campaign_capture is not None:
             application.campaign_capture = campaign_capture
+            io.bind_capture(campaign_capture)
         application.private_geometry = stage in _PRIVATE_PREVIOUS
         application.private_identity = stage, campaign_id, owner
         if stage == "t07final":

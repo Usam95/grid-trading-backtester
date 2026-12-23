@@ -14,6 +14,39 @@ from gridlab.runtime.testnet_campaign_ingress import TestnetPrivateObservation a
 NOW = DomainTime(datetime(2026, 12, 23, 12, tzinfo=timezone.utc))
 
 
+def test_campaign_replays_consumed_pump_inputs_in_grid_order(tmp_path):
+    from types import SimpleNamespace
+    from test_ticket180_paired_capture import _records
+    from gridlab.runtime.testnet_campaign_venue import TestnetCampaignGridIO as Grid
+
+    class Waiting(capture.CampaignCapture):
+        def _capture(self, symbol):
+            self.stop.wait(5)
+            return {"public_coverage_complete": False}
+
+    symbols = ("BTCUSDT", "ETHUSDT")
+    root = tmp_path / "capture"
+    with Waiting(root, public.BinancePublicMarketDataEnvironment.TESTNET,
+                 symbols, clock=lambda: NOW) as recorder:
+        for symbol in symbols:
+            stream = iter(_records(symbol))
+            grid = Grid(SimpleNamespace(symbol=symbol), None, rest=None, clock=lambda: NOW,
+                        pump=SimpleNamespace(poll=lambda **_: next(stream, None)),
+                        bootstrap=None, monotonic=lambda: -1)
+            grid.observe_input = recorder.record_input
+            grid.poll()
+            assert grid.generation == "generation-1"
+    rows = [json.loads(line) for line in verified_lines(root / "strategy-inputs")]
+    assert [row["position"] for row in rows] == [1, 2, 3, 4]
+    assert [row["symbol"] for row in rows] == [s for s in symbols for _ in range(2)]
+    for row in rows[1::2]:
+        body = capture.decode_payload("public_market", row["payload"])
+        assert body["generation_identity"] == "generation-1"
+        assert json.loads(body["source_payload"])["data"]["s"] == row["symbol"]
+        assert row["observed_at"] == NOW.identity_payload()
+        assert row["source"] == "pump"
+
+
 def test_large_public_budget_requires_explicit_opt_in(tmp_path):
     args = (tmp_path / "capture", public.BinancePublicMarketDataEnvironment.TESTNET, ("BTCUSDT",))
     default = capture.CampaignCapture(*args, clock=lambda: NOW)
@@ -24,6 +57,68 @@ def test_large_public_budget_requires_explicit_opt_in(tmp_path):
     with pytest.raises(ValueError, match="budget"):
         capture.CampaignCapture(*args, clock=lambda: NOW,
                                 max_public_bytes=capture.MAX_PUBLIC_CAMPAIGN_BYTES + 1)
+
+
+@pytest.mark.parametrize("fault", ["wrong_grid", "budget", "transport"])
+def test_input_capture_failure_stops_campaign_without_persisting_fault(tmp_path, fault):
+    from test_ticket180_paired_capture import _records
+
+    class Waiting(capture.CampaignCapture):
+        def _capture(self, symbol):
+            self.stop.wait(5)
+            return {"public_coverage_complete": False}
+
+    root = tmp_path / "capture"
+    instance = Waiting(
+        root, public.BinancePublicMarketDataEnvironment.TESTNET, ("BTCUSDT", "ETHUSDT"),
+        clock=lambda: NOW, max_public_bytes=100 if fault == "budget" else 65536,
+    )
+    _, event = _records("ETHUSDT" if fault == "wrong_grid" else "BTCUSDT")
+    with pytest.raises(RuntimeError, match="capture failed"):
+        with instance:
+            instance.record_input("BTCUSDT", "pump", object() if fault == "transport" else event, NOW)
+            assert instance.stop.is_set()
+            assert instance.failed.is_set()
+    manifest = json.loads((root / "strategy-inputs" / "segments.json").read_text())
+    assert not manifest["complete"]
+    assert manifest["positions"] == 0
+
+
+@pytest.mark.parametrize("bad", [None, "signed", "wrong_symbol", "duplicate", "mismatch"])
+def test_public_safety_capture_is_route_and_body_bound(tmp_path, bad):
+    from gridlab.runtime.testnet_private_api import TestnetRestEvidence
+
+    class Waiting(capture.CampaignCapture):
+        def _capture(self, symbol):
+            self.stop.wait(5)
+            return {"public_coverage_complete": False}
+
+    root = tmp_path / "capture"
+    instance = Waiting(root, public.BinancePublicMarketDataEnvironment.TESTNET,
+                       ("BTCUSDT",), clock=lambda: NOW)
+    body = {"symbols": [{"symbol": "ETHUSDT" if bad == "wrong_symbol" else "BTCUSDT"}]}
+    raw = json.dumps(body)
+    if bad == "duplicate":
+        raw = '{"symbols":[],' + raw[1:]
+    receipt = TestnetRestEvidence(
+        "GET", "/api/v3/account" if bad == "signed" else "/api/v3/exchangeInfo",
+        {} if bad == "mismatch" else body, raw, NOW, 200,
+    )
+    if bad:
+        with pytest.raises(RuntimeError, match="capture failed"):
+            with instance:
+                instance.record_safety(receipt, symbol="BTCUSDT")
+                assert instance.failed.is_set()
+        return
+    with instance:
+        instance.record_safety(receipt, symbol="BTCUSDT")
+        instance.record_safety(TestnetRestEvidence(
+            "GET", "/api/v3/time", {"serverTime": 123}, '{"serverTime":123}', NOW, 200,
+        ), sent_at=NOW)
+    rules, clock = [json.loads(line) for line in verified_lines(root / "strategy-inputs")]
+    assert rules["payload"]["raw"] == raw
+    assert clock["payload"]["sent_at"] == NOW.identity_payload()
+    assert clock["position"] == 2
 
 
 def test_worker_failure_stops_peers_and_seals_incomplete(tmp_path):

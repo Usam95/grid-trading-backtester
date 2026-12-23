@@ -189,3 +189,34 @@ Ruff and diff checks passed. Offline validation of the local
 76 SOL and 33 XRP aggregate IDs. BTC and ETH have incomplete manifests.
 Quiet incidents exclude complete coverage on each remaining symbol.
 No authenticated Testnet order was submitted.
+
+### Answer — Original worktree audit and Testnet strategy inputs
+
+Compared the working files under `.tools/worktrees/ticket-180-paired-capture`
+at 6eb331c2, including six tracked modifications and the two untracked
+hourly Python files, with main at de834891. All original capture functions,
+methods and tests are represented. The v2 writer extends the original v1
+format. The three commits after 5f22d4a5 do not have identical patch IDs
+on main. The integration incorporated their behavior with later safeguards.
+The original checkout still holds five JSONL files (including 18 Paper
+ingress rows and one settlement) and two multi-symbol capture directories.
+They remain historical, incomplete evidence.
+
+When Testnet campaign capture is enabled, the hourly strategy-inputs
+journal records poll order before quote admission, REST windows before
+overlap decisions, clock observations and exact public rule responses.
+Startup and refresh use existing receipts. Only successful public GET
+responses on the two allowlisted routes are eligible. The aggregate
+public byte cap splits equally between this journal and parallel public
+recorders. A write failure latches the existing campaign failure signal.
+
+The campaign capture, venue, application and recorder isolation modules
+passed 73 cases before adding the safety receipt hooks. Afterward the
+capture module passed 14 cases and three targeted clock, rule and startup
+tests passed. These sets overlap. Tests used offline inputs. They preserve
+the delivery order of a newer quote followed by a delayed older quote
+while the newer one remains selected. Cross-grid data, a signed route,
+duplicate JSON keys, mismatched bodies and byte exhaustion fail closed.
+Pytest emitted collection warnings for imported Testnet classes.
+Paired warmup through reconciliation, sustained capacity and Azure
+measurements remain unverified.

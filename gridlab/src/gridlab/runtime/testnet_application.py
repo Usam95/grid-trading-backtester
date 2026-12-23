@@ -6642,6 +6642,8 @@ def _read_testnet_clock_evidence(
     discipline: ClockCalibration,
     rest_api: BinanceSpotTestnetRestApi,
     clock: Callable[[], DomainTime],
+    *,
+    observations: list | None = None,
 ):
     if discipline.refresh_due:
         from gridlab.runtime.testnet_private_api import TestnetRestEvidence
@@ -6649,14 +6651,19 @@ def _read_testnet_clock_evidence(
         sent, response, check = discipline.renew()
         if not isinstance(response, TestnetRestEvidence):
             raise TypeError("Testnet clock renewal requires REST evidence")
+        if observations is not None:
+            observations.append((sent, response))
         return _observed_testnet_clock_evidence(
             discovery=_ClockObservation(server_time_response=response),
             request_started_at=sent,
             validated_check=check,
         )
     sent = clock()
+    response = rest_api.server_time()
+    if observations is not None:
+        observations.append((sent, response))
     return _observed_testnet_clock_evidence(
-        discovery=_ClockObservation(server_time_response=rest_api.server_time()),
+        discovery=_ClockObservation(server_time_response=response),
         request_started_at=sent,
         clock_discipline=discipline,
     )

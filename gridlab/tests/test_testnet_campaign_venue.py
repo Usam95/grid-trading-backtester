@@ -426,6 +426,15 @@ def test_campaign_io_uses_one_shared_account_and_rules_read_without_per_symbol_t
         assert rest.calls == ["account", "openOrders", "exchangeInfo:BTCUSDT", "myTrades:BTCUSDT"]
         assert io.grids["btc"].rules.evidence.source.stream == "exchangeInfo:BTCUSDT"
         assert io.clock_evidence is None  # injected REST clients do not claim a calibration
+        from unittest.mock import Mock
+
+        recorder = Mock()
+        io.bind_capture(recorder)
+        recorder.record_safety.assert_called_once_with(
+            io.exchange_info_evidence["BTCUSDT"], symbol="BTCUSDT"
+        )
+        assert io.grids["btc"].observe_input is recorder.record_input
+        assert rest.calls == ["account", "openOrders", "exchangeInfo:BTCUSDT", "myTrades:BTCUSDT"]
     finally:
         io.close()
 
@@ -616,9 +625,15 @@ def test_campaign_grid_does_not_replace_a_new_quote_with_older_delayed_delivery(
     )
     grid.generation = "campaign-generation"
 
+    consumed = []
+    grid.observe_input = lambda *args: consumed.append(args)
     grid.poll()
 
     assert grid.last_quote_event is newer
+    assert consumed == [
+        ("BTCUSDT", "pump", newer, _at()),
+        ("BTCUSDT", "pump", delayed_older, _at()),
+    ]
     assert grid.market_feed_diagnostic["source_sequence"] == 20
 
 

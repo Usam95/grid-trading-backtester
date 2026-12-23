@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -142,6 +143,9 @@ class CampaignCapture:
         self._private = None
         self._private_position = 0
         self._private_bytes = 0
+        self._inputs = None
+        self._input_position = 0
+        self._input_bytes = 0
         self._pool = ThreadPoolExecutor(max_workers=len(symbols))
         self._workers = {}
 
@@ -149,6 +153,7 @@ class CampaignCapture:
         try:
             self.directory.mkdir(parents=False, exist_ok=False)
             if self.origin is public.BinancePublicMarketDataEnvironment.TESTNET:
+                self._inputs = HourlyCapture(self.directory / "strategy-inputs").__enter__()
                 self._private = HourlyCapture(
                     self.directory / "private-observations",
                     clock=lambda: self.clock().value,
@@ -159,6 +164,8 @@ class CampaignCapture:
         except BaseException:
             self.stop.set()
             self._pool.shutdown(wait=True, cancel_futures=True)
+            if self._inputs is not None:
+                self._inputs.__exit__(RuntimeError, None, None)
             if self._private is not None:
                 self._private.__exit__(RuntimeError)
                 self._private = None
@@ -183,6 +190,97 @@ class CampaignCapture:
             except Exception:
                 # The failed flag and stop signal remain set for the owner.
                 pass
+
+    def record_input(self, symbol, source, record, observed_at) -> None:
+        """Record actual grid consumption in poll order, including rejected inputs."""
+        from gridlab.runtime.paired_capture import _KINDS
+
+        if self.failed.is_set():
+            return
+        try:
+            if self._inputs is None or symbol not in self.symbols:
+                raise ValueError("unbound Testnet strategy stream")
+            if source not in ("pump", "rest_window"):
+                raise ValueError("unexpected Testnet strategy source")
+            kind = _KINDS[type(record)]
+            if source == "rest_window" and (
+                kind != "public_market" or record.closed_kline is None
+            ):
+                raise ValueError("invalid Testnet window")
+            if kind == "public_market" and record.symbol != symbol:
+                raise ValueError("cross-grid market input")
+            row = {
+                "schema": "testnet-strategy-input/v1",
+                "position": self._input_position + 1,
+                "symbol": symbol,
+                "observed_at": observed_at.identity_payload(),
+                "source": source,
+                "kind": kind,
+                "payload": encode_payload(kind, record),
+            }
+            self._append_input(row, observed_at)
+        except Exception:
+            # Preserve the campaign's authenticated cancellation and reconciliation path.
+            self._fail()
+
+    def _append_input(self, row, observed_at):
+        line = (json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n").encode()
+        if self._input_bytes + len(line) > self.max_public_bytes // 2:
+            raise ValueError("strategy input budget exhausted")
+        self._inputs.write(line, at=observed_at.value)
+        self._input_bytes += len(line)
+        self._input_position += 1
+
+    def record_safety(self, receipt, *, symbol=None, sent_at=None):
+        """Only exact public Testnet responses are eligible for the input journal."""
+        from gridlab.runtime.testnet_private_api import TestnetRestEvidence
+
+        def unique(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError("duplicate public response field")
+            return result
+
+        if self.failed.is_set():
+            return
+        try:
+            path = "/api/v3/time" if symbol is None else "/api/v3/exchangeInfo"
+            if (
+                self._inputs is None or type(receipt) is not TestnetRestEvidence
+                or receipt.method != "GET" or receipt.status_code != 200 or receipt.path != path
+            ):
+                raise ValueError("invalid public safety response")
+            raw = receipt.raw_payload
+            body = json.loads(raw, object_pairs_hook=unique)
+            if not isinstance(body, dict) or body != receipt.body:
+                raise ValueError("inconsistent public response")
+            _validate_private_payload(body)
+            if symbol is None:
+                if (
+                    set(body) != {"serverTime"} or type(body["serverTime"]) is not int
+                    or sent_at is None or sent_at.value > receipt.received_at.value
+                ):
+                    raise ValueError("invalid public clock sample")
+            elif (
+                symbol not in self.symbols or sent_at is not None
+                or [item["symbol"] for item in body["symbols"]] != [symbol]
+            ):
+                raise ValueError("invalid public rule scope")
+            self._append_input({
+                "schema": "testnet-strategy-input/v1",
+                "position": self._input_position + 1,
+                "symbol": symbol,
+                "observed_at": receipt.received_at.identity_payload(),
+                "source": "public_rest",
+                "kind": "clock" if symbol is None else "rules",
+                "payload": {
+                    "path": path, "raw": raw,
+                    "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+                    "sent_at": sent_at.identity_payload() if sent_at else None,
+                },
+            }, receipt.received_at)
+        except Exception:
+            self._fail()
 
     def record_private(self, observation) -> None:
         kind = "testnet_private_observation"
@@ -259,7 +357,7 @@ class CampaignCapture:
                 self.origin,
                 symbol,
                 records,
-                max_bytes=self.max_public_bytes // len(self.symbols),
+                max_bytes=self.max_public_bytes // (2 if self._inputs else 1) // len(self.symbols),
                 hourly=True,
                 utc_clock=(lambda: self.clock().value) if self.clock is not None else None,
             )
@@ -280,6 +378,15 @@ class CampaignCapture:
                     "public_coverage_complete": False,
                     "error_type": type(exc).__name__,
                 }
+        if self._inputs is not None:
+            try:
+                self._inputs.__exit__(
+                    RuntimeError if self.failed.is_set() else exc_type, exc_value, traceback
+                )
+            except Exception:
+                self._fail()
+            finally:
+                self._inputs = None
         try:
             if self._private is not None:
                 with self._private_lock:
