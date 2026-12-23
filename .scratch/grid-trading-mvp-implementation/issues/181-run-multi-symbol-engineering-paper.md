@@ -81,4 +81,33 @@ module passed all eight. The terminal stream module passed three and the
 overlap. Full-window coverage, pending-order reconciliation, paired
 manifest binding and stable simultaneous operation still block resolution.
 
+### Answer — Bounded five-grid recovery and coverage
+
+The original opening probe hit 3.3305 seconds of quote age. Isolated
+processes and bootstrap catch-up retain the three-second guard. Two
+90-second public-only probes completed at 7ba3c2b2 and 9f7de389 in
+`.scratch/t181-recovery-five` and `.scratch/t181-coverage-five`.
+Each grid acknowledged one simulated order in one attempt, cancelled it
+at STOP and reached FROZEN_READY with three posting batches and no fills.
+Two recoveries of copies from the first probe preserved 500 USDT and
+the posting counts. No authenticated orders were sent.
+
+The second probe recorded these trade freshness intervals in milliseconds.
+They exclude startup before runner observation and terminal settlement.
+
+| Symbol | Active | Paused | Unready |
+|---|---:|---:|---:|
+| BTCUSDT | 46310 | 4702 | 2051 |
+| ETHUSDT | 44594 | 5829 | 1858 |
+| BNBUSDT | 46542 | 7110 | 4988 |
+| SOLUSDT | 50953 | 1937 | 5141 |
+| XRPUSDT | 21738 | 30924 | 526 |
+
+All five sources reported quiet intervals. No full-window or simultaneous
+readiness claim follows. Ticket 181 pytest with the original opening
+journals passed 84 cases and fenced one spawned worker. Both worker cases
+passed in isolation in 7.67 seconds. Crash tests cover proven no effect,
+atomic rollback and refusal to release unknown dispatches. Paired capture
+and longer-duration qualification remain open.
+
 See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).
