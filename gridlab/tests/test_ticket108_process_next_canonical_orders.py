@@ -1753,6 +1753,9 @@ def test_paper_batch_writer_reuses_one_connection_across_durable_transactions(
     )
     connect = booted.runtime._connect
     opened = []
+    with closing(connect()) as connection:
+        expected_mode = connection.execute("PRAGMA journal_mode").fetchone()
+        expected_sync = connection.execute("PRAGMA synchronous").fetchone()
 
     def track_connection():
         connection = connect()
@@ -1786,8 +1789,8 @@ def test_paper_batch_writer_reuses_one_connection_across_durable_transactions(
                 "SELECT COUNT(*) FROM runtime_ingress WHERE processed = 0"
             ).fetchone() == (0,)
         (writer,) = opened
-        assert writer.execute("PRAGMA journal_mode").fetchone() == ("persist",)
-        assert writer.execute("PRAGMA synchronous").fetchone() == (2,)
+        assert writer.execute("PRAGMA journal_mode").fetchone() == expected_mode
+        assert writer.execute("PRAGMA synchronous").fetchone() == expected_sync
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
         writer.execute("SELECT 1")
     assert booted.ingress.admit(records[0], committed_at=at).duplicate

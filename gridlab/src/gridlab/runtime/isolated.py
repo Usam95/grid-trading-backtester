@@ -4123,16 +4123,12 @@ class SQLiteModeIsolatedRuntime:
 
     @contextmanager
     def paper_batch_writer(self) -> Iterator[None]:
-        """Keep the live Paper writer and rollback journal available between commits."""
+        """Reuse the live Paper writer while committing each batch independently."""
         if self._seed.environment != "ENGINEERING_PAPER":
             raise ValueError("the Paper batch writer requires Engineering Paper")
         if getattr(self._paper_io, "batch_writer", None) is not None:
             raise RuntimeError("the Paper batch writer is already active on this thread")
         with closing(self._connect()) as connection:
-            # PERSIST reuses the rollback journal file while keeping the same
-            # per-transaction rollback semantics and FULL synchronization.
-            connection.execute("PRAGMA journal_mode = PERSIST").fetchone()
-            connection.execute("PRAGMA synchronous = FULL")
             self._paper_io.batch_writer = connection
             try:
                 yield
