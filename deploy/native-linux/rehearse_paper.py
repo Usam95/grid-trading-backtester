@@ -10,9 +10,46 @@ from pathlib import Path
 import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 from uuid import uuid4
+
+
+def check_listener(root, state, run_id):
+    """Run the real listener and client with disposable paths and the current test UID."""
+    import pwd
+    import paper_cli
+
+    sock = state / "operator.sock"
+    paper_cli.SOCKET_PATH = str(sock)
+    paper_cli.SERVICE_USER = pwd.getpwuid(os.getuid()).pw_name
+    # Avoid installing a service account, system unit or persistent state on the host.
+    code = (
+        "import sys;from pathlib import Path;sys.dont_write_bytecode=True;"
+        "sys.path.insert(0,sys.argv[1]);import paper_service as app;"
+        "app.STATE=Path(sys.argv[2]);app.SOCKET=app.STATE/'operator.sock';app.main()"
+    )
+    process = subprocess.Popen([sys.executable, "-I", "-B", "-c", code, str(root), str(state)])
+    try:
+        deadline = time.monotonic() + 10
+        while not sock.is_socket():
+            if process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("operator listener failed to start")
+            time.sleep(0.05)
+        if sock.stat().st_mode & 0o777 != 0o660:
+            raise RuntimeError("unexpected operator socket mode")
+        status = paper_cli.exchange({"action": "status", "run_id": run_id})
+        if not status["ok"] or status["phase"] != "frozen":
+            raise RuntimeError("unexpected startup phase")
+        if paper_cli.exchange({"action":"status", "run_id":"unapproved"})["ok"]:
+            raise RuntimeError("unauthorized run visible")
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+    if process.returncode or sock.exists():
+        raise RuntimeError("unclean service shutdown")
 
 
 def run(root, probe):
@@ -38,6 +75,8 @@ def run(root, probe):
     run_id = next(iter(policy["runs"]))
     with tempfile.TemporaryDirectory() as work:
         state = Path(work)
+        check_listener(root, state, run_id)
+        check_listener(root, state, run_id)
         control = Controller(state, policy, identities)
         assert not control.active
 

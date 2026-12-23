@@ -10,11 +10,14 @@ import sys
 import time
 from uuid import uuid4
 
+# Spawned workers import this entrypoint before loading the installed runtime.
+if __name__ in ("__main__", "__mp_main__"):
+    sys.dont_write_bytecode = True
 
-def probe(root, state, run):
+
+def probe(root, state, run, two=False):
     if sys.platform != "linux" or os.getuid() == 0 or not sys.flags.isolated:
         raise RuntimeError("requires isolated, non-root Linux")
-    sys.dont_write_bytecode = True
     sys.path.insert(0, str(root))
     from paper_release import verify_release
     from paper_service import Controller, serve_one
@@ -40,15 +43,16 @@ def probe(root, state, run):
         return result
 
     call("status")
-    preview = call("preview", symbols=["BTCUSDT"], duration_seconds=90)
+    symbols = ["BTCUSDT", "ETHUSDT"] if two else ["BTCUSDT"]
+    preview = call("preview", symbols=symbols, duration_seconds=90)
     call("confirm", digest=preview["digest"])
     try:
         until = time.monotonic()+80
         while time.monotonic() < until and ctl.worker.is_alive():
             with ctl.lock:
                 if ctl.session:
-                    grid = ctl.session.runtimes["BTCUSDT"]
-                    if grid.runtime.projection().runtime_phase.value == "OPERATING":
+                    if all(ctl.session.runtimes[s].runtime.projection().runtime_phase.value
+                           == "OPERATING" for s in symbols):
                         break
             time.sleep(0.25)
         else:
@@ -61,6 +65,12 @@ def probe(root, state, run):
             raise RuntimeError("pause was not applied")
         if not call("health")["grids"]["BTCUSDT"]["paused"]:
             raise RuntimeError("pause was not reflected in the durable projection")
+        if two:
+            call("stop", grid="BTCUSDT", reason="independent STOP")
+            if not ctl.session.stops["BTCUSDT"].is_set() or ctl.session.stops["ETHUSDT"].is_set():
+                raise RuntimeError("grid STOP escaped its scope")
+            if call("health", grid="ETHUSDT")["grids"]["ETHUSDT"]["paused"]:
+                raise RuntimeError("independent grid unexpectedly paused")
     finally:
         if ctl.worker.is_alive():
             call("stop", reason="bounded rehearsal complete")
@@ -68,6 +78,8 @@ def probe(root, state, run):
     if call("status").get("outcome") != "closed":
         raise RuntimeError("Paper STOP failed")
     call("health")
+    if verify_release(root) != release:
+        raise RuntimeError("release changed during rehearsal")
 
 
 if __name__ == "__main__":
@@ -76,5 +88,6 @@ if __name__ == "__main__":
     parser.add_argument("state", type=Path)
     parser.add_argument("run")
     parser.add_argument("--confirm-local-paper", required=True, action="store_true")
+    parser.add_argument("--two", action="store_true")
     args = parser.parse_args()
-    probe(args.release.resolve(), args.state.resolve(), args.run)
+    probe(args.release.resolve(), args.state.resolve(), args.run, args.two)

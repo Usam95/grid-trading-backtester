@@ -79,6 +79,21 @@ def test_restart_invalidates_pending_confirmation(tmp_path, monkeypatch):
         new(tmp_path).request(1000, command("confirm", digest=result["digest"]))
 
 
+def test_incompatible_interrupted_release_is_fenced_before_opening_journals(tmp_path):
+    from contextlib import closing
+    import sqlite3
+
+    ctl = new(tmp_path)
+    with closing(sqlite3.connect(ctl.db)) as db, db:
+        db.execute("INSERT INTO launches VALUES(?,?,?,?,?)", (
+            "pilot", "sha256:"+"b"*64, ctl.identities["source_identity"],
+            "sha256:"+"c"*64, "starting",
+        ))
+    with pytest.raises(ValueError, match="incompatible frozen release"):
+        new(tmp_path)
+    assert not (tmp_path/"pilot").exists()
+
+
 def test_linux_peer_credentials_and_duplicate_keys(tmp_path):
     if not hasattr(socket, "SO_PEERCRED"):
         pytest.skip("Linux socket credentials")
