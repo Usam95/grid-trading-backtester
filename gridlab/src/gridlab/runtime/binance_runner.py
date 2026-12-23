@@ -111,6 +111,12 @@ class BinanceRunnerResult:
     trade_freshness_recoveries: int = 0
 
 
+@dataclass(slots=True)
+class BinanceTradeFreshnessCounters:
+    pauses: int = 0
+    recoveries: int = 0
+
+
 class BinanceOperatingInterval:
     """Monotonic operating interval, ended before connector shutdown and recovery."""
 
@@ -230,6 +236,7 @@ class BinancePublicRuntimeRunner:
         start_after_initial_baseline: Callable[[DomainTime], None] | None = None,
         max_startup_seconds: float = 90.0,
         operating_interval: BinanceOperatingInterval | None = None,
+        freshness_counters: BinanceTradeFreshnessCounters | None = None,
     ) -> BinanceRunnerResult:
         if operator_start_confirmed is not True:
             raise ValueError("explicit operator start confirmation is required")
@@ -334,15 +341,14 @@ class BinancePublicRuntimeRunner:
         safety_refresh: Future[tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1]] | None = None
         last_processed_trade: DomainTime | None = None
         trade_freshness_paused = False
-        trade_freshness_pauses = 0
-        trade_freshness_recoveries = 0
+        counters = freshness_counters or BinanceTradeFreshnessCounters()
 
         def pause_for_trade_freshness() -> None:
-            nonlocal trade_freshness_paused, trade_freshness_pauses
+            nonlocal trade_freshness_paused
             if trade_freshness_paused:
                 return
             trade_freshness_paused = True
-            trade_freshness_pauses += 1
+            counters.pauses += 1
             if interval.started_at is not None:
                 # The wall-time watchdog keeps running, but a paused run cannot
                 # certify the requested uninterrupted operating duration.
@@ -363,7 +369,7 @@ class BinancePublicRuntimeRunner:
             return True
 
         def note_processed_trade(entry) -> None:
-            nonlocal last_processed_trade, trade_freshness_paused, trade_freshness_recoveries
+            nonlocal last_processed_trade, trade_freshness_paused
             if market_policy is None:
                 return
             item = getattr(entry, "item", None)
@@ -378,7 +384,7 @@ class BinancePublicRuntimeRunner:
                 <= market_policy.max_last_reconciled_aggregate_age_seconds
             ):
                 trade_freshness_paused = False
-                trade_freshness_recoveries += 1
+                counters.recoveries += 1
 
         def enabled(projection) -> bool:
             return (
@@ -595,6 +601,12 @@ class BinancePublicRuntimeRunner:
             nonlocal observations_admitted, ingress_items_processed, market_batch_opened_at
             if not pending_market_records:
                 return
+            if market_policy is not None and (stop_event.is_set() or time_budget_expired.is_set()):
+                # These observations are still volatile. A shutdown must
+                # not start a new admission or process stale buffered data.
+                pending_market_records.clear()
+                market_batch_opened_at = None
+                return
             batch = tuple(pending_market_records)
             pending_market_records.clear()
             market_batch_opened_at = None
@@ -805,6 +817,9 @@ class BinancePublicRuntimeRunner:
                 except StopIteration:
                     flush_market_observations()
                     break
+                if market_policy is not None and stop_event.is_set():
+                    stop_reason = stopping_reason()
+                    break
                 records_seen += 1
                 if (
                     market_policy is not None
@@ -975,8 +990,8 @@ class BinancePublicRuntimeRunner:
             start_confirmed=started_from_frozen,
             generation=active_generation,
             pre_evidence_records_discarded=pre_evidence_records_discarded,
-            trade_freshness_pauses=trade_freshness_pauses,
-            trade_freshness_recoveries=trade_freshness_recoveries,
+            trade_freshness_pauses=counters.pauses,
+            trade_freshness_recoveries=counters.recoveries,
         )
 
 

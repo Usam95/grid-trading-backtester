@@ -21,7 +21,10 @@ from gridlab.runtime.binance_public import (
 )
 from gridlab.runtime.isolated import RuntimePhase
 from gridlab.runtime.market_data import MarketAggregateTrade, MarketDataGeneration, MarketIncident
-from gridlab.runtime.binance_runner import BinancePublicRuntimeRunner
+from gridlab.runtime.binance_runner import (
+    BinancePublicRuntimeRunner,
+    BinanceTradeFreshnessCounters,
+)
 from gridlab.runtime.paper import PaperModeAdapter
 from gridlab.runtime.paper_launch import _market_policy
 
@@ -446,7 +449,10 @@ def test_runner_explicitly_dispatches_and_processes_one_local_paper_acknowledgem
     )  # market drain and acknowledgement drain, including empty polls
 
 
-def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(monkeypatch):
+@pytest.mark.parametrize("fail_after_recovery", [False, True])
+def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
+    monkeypatch, fail_after_recovery
+):
     monkeypatch.setattr("gridlab.runtime.binance_runner.MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE", 1)
     current_generation = generation()
     initial = aggregate_record(current_generation)
@@ -490,17 +496,46 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(monkeyp
                     initial.observation, aggregate_trade=trade, response_received_at=now
                 ),
             )
+            if fail_after_recovery:
+                raise RuntimeError("connector failed after recovery")
 
     runner = BinancePublicRuntimeRunner(
         connector=Connector(), ingress=Ingress(), runtime=Runtime(), clock=lambda: now,
         paper_adapter=PaperModeAdapter(), paper_market_policy=_market_policy(),
     )
-    result = runner.run(
+    counters = BinanceTradeFreshnessCounters()
+    options = dict(
         operator_start_confirmed=True, stop_event=threading.Event(), max_records=10, max_seconds=1,
+        freshness_counters=counters,
     )
+    if fail_after_recovery:
+        with pytest.raises(RuntimeError, match="connector failed after recovery"):
+            runner.run(**options)
+    else:
+        result = runner.run(**options)
+        assert result.trade_freshness_pauses == 1
+        assert result.trade_freshness_recoveries == 1
     assert dispatch_times == [NOW, now]
-    assert result.trade_freshness_pauses == 1
-    assert result.trade_freshness_recoveries == 1
+    assert counters.pauses == counters.recoveries == 1
+
+
+def test_paper_shutdown_does_not_flush_unadmitted_market_batch():
+    current_generation = generation()
+    stop_event = threading.Event()
+    ingress = FakeIngress()
+
+    class Connector:
+        def records(self, **_):
+            yield BinanceGenerationStarted(current_generation)
+            yield aggregate_record(current_generation)
+            stop_event.set()
+
+    result = BinancePublicRuntimeRunner(
+        connector=Connector(), ingress=ingress, runtime=FakeRuntime(),
+        clock=lambda: NOW, paper_adapter=PaperModeAdapter(), paper_market_policy=_market_policy(),
+    ).run(operator_start_confirmed=True, stop_event=stop_event, max_records=10, max_seconds=1)
+    assert result.stop_reason == "operator_stop"
+    assert result.observations_admitted == 0
 
 
 def test_paper_start_confirms_before_a_later_market_row_advances_the_seed():
