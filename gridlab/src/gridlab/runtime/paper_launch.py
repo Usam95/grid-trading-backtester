@@ -122,6 +122,9 @@ DEFAULT_SHAKEDOWN_SECONDS = 30 * 60
 MAX_SHAKEDOWN_SECONDS = 30 * 60
 MIN_SHAKEDOWN_SECONDS = 60
 MAX_RUN_RECORDS = 500_000
+# Source counts validated wire events too, including those never admitted
+# by the runner. Allow 500 records/s over 30 minutes plus startup headroom.
+MAX_SOURCE_RECORDS = 1_000_000
 MAX_LIVE_KLINE_HANDOFF_SECONDS = 90
 MAX_INITIAL_BASELINE_START_SECONDS = 90
 MAX_INITIAL_KLINE_RESPONSE_BYTES = 64 * 1024
@@ -708,7 +711,7 @@ def launch_local_engineering_paper(
                 stop_event=stop_event,
                 max_records=MAX_BUFFERED_MARKET_FRAMES,
                 max_bytes=MAX_BUFFERED_MARKET_BYTES,
-                max_source_records=MAX_RUN_RECORDS,
+                max_source_records=MAX_SOURCE_RECORDS,
             )
         )
         assert initial_candle_history is not None
@@ -1761,6 +1764,7 @@ def _collect_run_evidence(
             ),
             "maximum_duration_seconds": MAX_SHAKEDOWN_SECONDS,
             "maximum_runtime_records": MAX_RUN_RECORDS,
+            "maximum_source_records": MAX_SOURCE_RECORDS,
             "maximum_reconnects": 0,
             "safety_source_refresh_interval_seconds": PAPER_SAFETY_REFRESH_SECONDS,
             "runner_stop_reason": runner_result.stop_reason if runner_result else None,
@@ -1900,6 +1904,7 @@ def _startup_failure_report(
         "operation": {
             "requested_duration_seconds": requested_duration_seconds,
             "maximum_runtime_records": MAX_RUN_RECORDS,
+            "maximum_source_records": MAX_SOURCE_RECORDS,
             "maximum_live_kline_handoff_seconds": MAX_LIVE_KLINE_HANDOFF_SECONDS,
             "maximum_reconnects": 0,
             "runtime_initialized": False,
