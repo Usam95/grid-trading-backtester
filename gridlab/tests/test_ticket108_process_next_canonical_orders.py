@@ -1661,6 +1661,8 @@ def test_paper_fifo_and_backpressure_use_pending_ingress_index(tmp_path):
 
 
 def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, monkeypatch):
+    from gridlab.runtime import isolated
+
     original_ingress_policy = ingress_policy
     monkeypatch.setitem(
         globals(), "ingress_policy",
@@ -1679,8 +1681,18 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
     assert all(
         receipt.admitted for receipt in booted.ingress.admit_batch(records, clock=lambda: at)
     )
+    decode_intent = isolated._decode_intent
+    decoded_intents = 0
+
+    def count_decode(payload):
+        nonlocal decoded_intents
+        decoded_intents += 1
+        return decode_intent(payload)
+
+    monkeypatch.setattr(isolated, "_decode_intent", count_decode)
     entries = booted.runtime.process_next_batch(max_items=48, clock=lambda: at)
 
+    assert decoded_intents < len(entries)
     assert tuple(entry.item.aggregate_trade_observation for entry in entries) == records
     assert all(not entry.projection.dispatch_interlock_active for entry in entries)
     assert tuple(booted.runtime.pending_ingress()) == ()
@@ -1699,6 +1711,38 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
     assert restored.process_market_event(records[0]) == ()
     assert restored.snapshot() == snapshot
     assert booted.ingress.admit(records[0], committed_at=at).duplicate
+
+
+def test_batch_revalidates_changed_outbox_rows(tmp_path, monkeypatch):
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    for aggregate_id in range(24, 26):
+        record = _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="200",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        assert booted.ingress.admit(record, committed_at=at).admitted
+    before = booted.runtime.projection()
+    process = booted.runtime.process_next
+
+    def corrupt_outbox_after_first_trade(**kwargs):
+        entry = process(**kwargs)
+        if entry.processing_sequence == before.processing_sequence + 1:
+            kwargs["_paper_safety_batch_history"].connection.execute(
+                "UPDATE runtime_outbox SET intent_json = '{}'"
+            )
+        return entry
+
+    monkeypatch.setattr(booted.runtime, "process_next", corrupt_outbox_after_first_trade)
+    with pytest.raises((KeyError, ValueError)):
+        booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+    assert booted.runtime.projection() == before
+    assert len(booted.runtime.pending_ingress()) == 2
+    monkeypatch.setattr(booted.runtime, "process_next", process)
+    assert len(booted.runtime.process_next_batch(max_items=2, clock=lambda: at)) == 2
 
 
 def test_batch_mutated_cached_projection_is_reconstructed_from_storage(tmp_path, monkeypatch):

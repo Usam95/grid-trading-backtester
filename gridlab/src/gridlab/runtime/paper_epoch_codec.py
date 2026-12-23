@@ -57,6 +57,7 @@ _DATACLASSES = {
     )
 }
 _ENUMS = {cls.__name__: cls for cls in (AdaptationState, DecisionIntent, EvidenceQuality, Spacing)}
+_FIELD_NAMES = {cls: tuple(field.name for field in fields(cls)) for cls in _DATACLASSES.values()}
 _FORMAT = "grid-plan-epoch-json/v1"
 
 
@@ -89,11 +90,22 @@ def decode_grid_plan_epoch(payload: Mapping[str, object]) -> GridPlanEpoch:
 
 
 def _encode(value: Any) -> Any:
+    value_type = type(value)
+    if value is None or value_type in (str, bool, int):
+        return value
+    names = _FIELD_NAMES.get(value_type)
+    if names is not None:
+        return {
+            "$type": value_type.__name__,
+            "fields": {name: _encode(getattr(value, name)) for name in names},
+        }
+    if value_type is tuple:
+        return {"$tuple": [_encode(item) for item in value]}
     if isinstance(value, Enum):
-        if type(value).__name__ not in _ENUMS:
+        if value_type.__name__ not in _ENUMS:
             raise TypeError("unregistered epoch enum")
-        return {"$enum": type(value).__name__, "value": value.value}
-    if value is None or isinstance(value, (str, bool, int)):
+        return {"$enum": value_type.__name__, "value": value.value}
+    if isinstance(value, (str, bool, int)):
         return value
     if isinstance(value, float):
         raise TypeError("epoch JSON cannot contain binary floats")
@@ -107,13 +119,7 @@ def _encode(value: Any) -> Any:
             raise TypeError("epoch datetimes must be timezone-aware")
         return {"$datetime": value.isoformat().replace("+00:00", "Z")}
     if is_dataclass(value) and not isinstance(value, type):
-        name = type(value).__name__
-        if _DATACLASSES.get(name) is not type(value):
-            raise TypeError("unregistered epoch dataclass")
-        return {
-            "$type": name,
-            "fields": {field.name: _encode(getattr(value, field.name)) for field in fields(value)},
-        }
+        raise TypeError("unregistered epoch dataclass")
     if isinstance(value, Mapping):
         if any(not isinstance(key, str) for key in value):
             raise TypeError("epoch JSON mapping keys must be strings")
@@ -122,7 +128,7 @@ def _encode(value: Any) -> Any:
         return {"$tuple": [_encode(item) for item in value]}
     if isinstance(value, list):
         return [_encode(item) for item in value]
-    raise TypeError(f"unsupported epoch JSON value {type(value).__name__}")
+    raise TypeError(f"unsupported epoch JSON value {value_type.__name__}")
 
 
 def _decode(value: Any) -> Any:
