@@ -99,7 +99,10 @@ def freshness(path, now):
         result = {}
         for key, raw in zip(("quote_age_ms", "trade_age_ms"), row or (None, None)):
             stamp = json.loads(raw)["event"]["event_time"] if raw else None
-            result[key] = int((now-datetime.fromisoformat(stamp)).total_seconds()*1000) if stamp else None
+            result[key.removesuffix("_age_ms")+"_at"] = stamp
+            event = datetime.fromisoformat(stamp) if stamp else None
+            result[key] = ((now-event)//timedelta(milliseconds=1)
+                           if now is not None and event is not None and now >= event else None)
         return result
 
 
@@ -110,6 +113,7 @@ class Controller:
         self.state, self.policy, self.now = state, validate_policy(policy), now
         self.identities = {key:release[key] for key in ("source_identity", "build_identity")}
         self.pending = self.session = self.active = self.worker = None
+        self.market_clock = None
         self.lock = threading.RLock()
         self.stops = {}
         self.db = state / "commands.sqlite3"
@@ -228,11 +232,12 @@ class Controller:
             if symbol in self.stops:
                 continue
             grid = self.session.runtimes[symbol]
-            now = DomainTime(self.now())
+            remaining = expiry - self.now()
+            now = self.market_clock.now()
             key = request["request_id"]+"-"+symbol
             command = OperatorCommandRequest(
                 "operator-command-request/v1", OperatorCommandKind.PAUSE, f"linux-uid:{uid}",
-                "ENGINEERING_PAPER", grid.seed.run_id, key, key, now, DomainTime(expiry),
+                "ENGINEERING_PAPER", grid.seed.run_id, key, key, now, DomainTime(now.value + remaining),
             )
             receipt = grid.runtime.admit_operator_command(command, admitted_at=now)
             receipts[symbol] = receipt.lifecycle.value
@@ -251,6 +256,7 @@ class Controller:
                     self.identities["build_identity"], "starting"))
         db.commit()
         self.active, self.symbols, self.stops = run, symbols, {}
+        self.market_clock = prepared.clock
 
         def ready(session):
             with self.lock:
@@ -289,7 +295,8 @@ class Controller:
                     (req["action"] in ("stop","pause") or not json.loads(result)["ok"])
                 ]
         if active:
-            reply["phase"] = "running" if self.session else "starting"
+            reply.pop("outcome", None)
+            reply["phase"] = "supervised" if self.session else "starting"
             if None in self.stops or grid in self.stops:
                 reply["phase"] = "stop_requested"
         if action == "health":
@@ -298,7 +305,13 @@ class Controller:
                 path = self.state/run
                 journal = path/"runtime"/(symbol+".sqlite3")
                 if journal.is_file():
-                    info = freshness(journal, self.now())
+                    observed = self.market_clock.now().value if active and self.market_clock else None
+                    info = freshness(journal, observed)
+                    if active and self.session and symbol in self.session.runtimes:
+                        projection = self.session.runtimes[symbol].runtime.projection()
+                        info["runtime_phase"] = projection.runtime_phase.value
+                        info["paused"] = projection.operator_paused
+                        info["dispatch_interlock"] = projection.dispatch_interlock_active
                     manifest = path/symbol/"segments.json"
                     info["sealed"] = bool(manifest.exists() and json.loads(manifest.read_text())["complete"])
                     reply["grids"][symbol] = info

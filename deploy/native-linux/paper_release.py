@@ -212,12 +212,14 @@ def verify_release(root: Path) -> dict:
     python = root / "python"
     if python.is_symlink():
         raise ValueError("linked release venv")
+    if python.is_symlink():
+        raise ValueError("linked release venv")
     if python.exists():
         config = _read(python / "pyvenv.cfg").decode().lower()
         if "include-system-site-packages = false" not in config:
             raise ValueError("unsafe release venv")
         for site in python.glob("lib/python*/site-packages"):
-            if any(site.iterdir()):
+            if site.is_symlink() or any(site.iterdir()):
                 raise ValueError("unexpected venv packages")
     return {"source_identity": manifest["source_identity"], "build_identity": manifest["build_identity"]}
 

@@ -90,3 +90,21 @@ def test_linux_peer_credentials_and_duplicate_keys(tmp_path):
         assert service.peer_uid(server) == os.getuid()
         service.serve_one(server, ctl)
         assert not json.loads(client.recv(1024))["ok"]
+
+
+def test_health_uses_calibrated_time_only_and_retains_source_timestamp(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    db_path = tmp_path / "market.sqlite3"
+    stamp = NOW.isoformat()
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("CREATE TABLE paper_current_evidence(singleton,depth_ingress,aggregate_ingress)")
+        db.execute("INSERT INTO paper_current_evidence VALUES(1,1,NULL)")
+        db.execute("CREATE TABLE runtime_journal(ingress_sequence,item_json)")
+        db.execute("INSERT INTO runtime_journal VALUES(1,?)",
+                   (json.dumps({"event":{"event_time":stamp}}),))
+    for now in (None, NOW-timedelta(seconds=32)):
+        frozen = service.freshness(db_path, now)
+        assert frozen["quote_age_ms"] is None and frozen["quote_at"] == stamp
+    assert service.freshness(db_path, NOW+timedelta(milliseconds=700))["quote_age_ms"] == 700

@@ -22,6 +22,8 @@ def test_paper_service_is_isolated_and_starts_without_run_arguments():
     assert service["NoNewPrivileges"] == "yes"
     assert service["ProtectSystem"] == "strict"
     assert service["ProtectHome"] == "yes"
+    assert service["IPAddressDeny"] == "169.254.169.254/32"
+    assert "-/var/lib/gridlab" in service["InaccessiblePaths"].split()
     assert service["CapabilityBoundingSet"] == ""
     assert set(service["RestrictAddressFamilies"].split()) == {"AF_UNIX", "AF_INET", "AF_INET6"}
     assert service["MemoryMax"] == "1G"
