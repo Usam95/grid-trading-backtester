@@ -1,0 +1,50 @@
+[Unit]
+Description=Engineering Paper runtime (frozen on restart)
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+Type=exec
+User=gridlab-paper
+Group=gridlab-paper-ops
+WorkingDirectory=/opt/gridlab-paper/current
+StateDirectory=gridlab-paper
+StateDirectoryMode=0700
+RuntimeDirectory=gridlab-paper
+RuntimeDirectoryMode=0750
+Environment=HOME=/var/lib/gridlab-paper TZ=UTC LANG=C.UTF-8
+UMask=0007
+ExecStart=/opt/gridlab-paper/current/python/bin/python3 -I /opt/gridlab-paper/current/paper_service.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/gridlab-paper /run/gridlab-paper
+InaccessiblePaths=-/etc/gridlab/private -/opt/gridlab
+MemoryMax=1G
+CPUQuota=100%
+TasksMax=64
+LimitNOFILE=1024
+LimitCORE=0
+KillSignal=SIGTERM
+TimeoutStopSec=180s
+Restart=on-failure
+RestartSec=15s
+StandardOutput=journal
+StandardError=journal
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=100
+
+[Install]
+WantedBy=multi-user.target

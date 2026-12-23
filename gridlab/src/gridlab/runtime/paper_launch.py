@@ -1181,7 +1181,7 @@ def _parse_initial_kline_history(
     )
 
 
-def _confirm_paper_start(runtime, seed, at: DomainTime, clock) -> None:
+def _confirm_paper_start(runtime, seed, at: DomainTime, clock, *, operator_id=None) -> None:
     assert runtime is not None and seed is not None
     request_id = uuid.uuid4().hex
     request_time = at
@@ -1189,7 +1189,7 @@ def _confirm_paper_start(runtime, seed, at: DomainTime, clock) -> None:
         OperatorCommandRequest(
             schema_version="operator-command-request/v1",
             kind=OperatorCommandKind.START,
-            operator_id=f"local-cli:{getpass.getuser()}",
+            operator_id=operator_id or f"local-cli:{getpass.getuser()}",
             environment="ENGINEERING_PAPER",
             run_id=seed.run_id,
             idempotency_key=f"engineering-paper-start-{request_id}",

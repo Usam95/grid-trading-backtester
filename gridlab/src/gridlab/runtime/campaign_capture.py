@@ -16,7 +16,6 @@ from gridlab.runtime import binance_public as public
 from gridlab.runtime.isolated import _decode_ingress_item
 from gridlab.runtime.hourly_capture import HourlyCapture
 from gridlab.runtime.paired_replay_codec import decode_payload, encode_payload
-from gridlab.runtime.testnet_campaign_settlement import _decode_execution
 
 MAX_SYMBOLS = 5
 MAX_CAPTURE_BYTES = 64 * 1024 * 1024
@@ -68,6 +67,8 @@ def export_journal(database: Path, output: Path, *, testnet: bool, hourly: bool 
             recorded_at = _journal_time(row[-1])
             source = json.loads(row[0])
             if testnet:
+                from gridlab.runtime.testnet_campaign_settlement import _decode_execution
+
                 # The typed settlement projection excludes raw signed request
                 # material and retains exact economic and account identities.
                 kind = "testnet_settlement_input"

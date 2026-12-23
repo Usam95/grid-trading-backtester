@@ -28,7 +28,9 @@ def _run_grid(session, prepared, history, recorder):
 
     def start(at):
         with guard():
-            launch._confirm_paper_start(runtime, grid.seed, at, clock)
+            launch._confirm_paper_start(
+                runtime, grid.seed, at, clock, operator_id=getattr(session, "operator_id", None)
+            )
 
     try:
         with campaign_safety_transport() as safety_transport, campaign_stream(

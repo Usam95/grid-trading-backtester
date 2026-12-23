@@ -27,9 +27,6 @@ from gridlab.runtime.contracts import CommandDispatchObservation
 from gridlab.runtime.isolated import (
     OperatorCommandRequest, RuntimeIngressItem, RuntimeJournalEntry, _encode_ingress_item,
 )
-from gridlab.runtime.testnet import TestnetExecutionReport
-from gridlab.runtime.testnet_campaign_ingress import TestnetPrivateObservation
-from gridlab.runtime.testnet_campaign_settlement import TestnetExecution
 
 _TYPES = {
     "public_market": BinancePublicMarketEvent,
@@ -46,10 +43,23 @@ _TYPES = {
     "operator_request": OperatorCommandRequest,
     "runtime_decision": RuntimeJournalEntry,
     "dispatch_outcome": CommandDispatchObservation,
-    "testnet_execution": TestnetExecutionReport,
-    "testnet_settlement_input": TestnetExecution,
-    "testnet_private_observation": TestnetPrivateObservation,
 }
+
+
+def _producer_type(kind: str):
+    if kind == "testnet_execution":
+        from gridlab.runtime.testnet import TestnetExecutionReport
+
+        return TestnetExecutionReport
+    if kind == "testnet_settlement_input":
+        from gridlab.runtime.testnet_campaign_settlement import TestnetExecution
+
+        return TestnetExecution
+    if kind == "testnet_private_observation":
+        from gridlab.runtime.testnet_campaign_ingress import TestnetPrivateObservation
+
+        return TestnetPrivateObservation
+    return _TYPES.get(kind)
 
 
 def _wire(value: Any) -> Any:
@@ -77,7 +87,7 @@ def _wire(value: Any) -> Any:
 
 def encode_payload(kind: str, record: object) -> dict[str, Any]:
     """Encode an allowlisted producer record without retaining a transport object."""
-    expected = _TYPES.get(kind)
+    expected = _producer_type(kind)
     if expected is None or type(record) is not expected:
         raise ValueError("unsupported replay payload kind or producer type")
     body = _wire(record)
@@ -89,7 +99,7 @@ def encode_payload(kind: str, record: object) -> dict[str, Any]:
 def decode_payload(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Verify wire identity and return normalized JSON for offline consumption."""
     schema = f"paired-{kind.replace('_', '-')}/v1"
-    if kind not in _TYPES or payload.get("schema") != schema:
+    if _producer_type(kind) is None or payload.get("schema") != schema:
         raise ValueError("unsupported replay payload codec")
     body = payload.get("body")
     if not isinstance(body, dict):

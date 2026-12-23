@@ -1,0 +1,92 @@
+import json
+import socket
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+import paper_service as service
+
+NOW = datetime(2026, 12, 23, tzinfo=timezone.utc)
+POLICY = {"schema": "paper-operators/v1", "runs": {
+    "pilot": {"account_uids": [1000], "grid_uids": {"ETHUSDT": [1001]}}
+}}
+
+
+def command(action, **fields):
+    return dict(action=action, request_id=str(uuid4()), run_id="pilot",
+                expires_at=(NOW+timedelta(seconds=30)).isoformat(), **fields)
+
+
+def new(tmp_path):
+    return service.Controller(tmp_path, POLICY, {"source_identity": "sha256:" + "1"*64,
+                              "build_identity": "sha256:" + "2"*64}, now=lambda: NOW)
+
+
+def test_scope_expiry_and_unauthenticated_fields(tmp_path):
+    ctl = new(tmp_path)
+    for uid, request in (
+        (1001, command("stop", reason="halt")),
+        (1001, command("stop", grid="BTCUSDT", reason="halt")),
+        (1002, {"action":"status", "run_id":"pilot"}),
+        (1000, dict(command("stop", reason="halt"), operator_id="root")),
+        (1000, dict(command("pause", reason="halt"), expires_at=NOW.isoformat())),
+        (1000, dict(command("stop", reason="halt"), run_id="../pilot")),
+        (1000, command("preview", symbols=["BTCUSDT"]*2, duration_seconds=10)),
+    ):
+        with pytest.raises((ValueError, PermissionError)):
+            ctl.request(uid, request)
+    assert ctl.request(1001, {"action":"status", "run_id":"pilot", "grid":"ETHUSDT"})["phase"] == "frozen"
+
+
+def test_confirmation_replay_restart_and_scoped_stop(tmp_path, monkeypatch):
+    ctl = new(tmp_path)
+    digest = "f"*64
+    preview = SimpleNamespace(digest="sha256:"+digest)
+    monkeypatch.setattr(ctl, "prepare", lambda req: SimpleNamespace(preview=preview))
+    calls = []
+    monkeypatch.setattr(ctl, "launch", lambda *args: calls.append(args))
+    req = command("preview", symbols=["ETHUSDT","BTCUSDT"], duration_seconds=90)
+    result = ctl.request(1000, req)
+    assert ctl.request(1000, req) == result
+    assert len(result["digest"]) == 64
+    with pytest.raises(ValueError):
+        ctl.request(1000, dict(req, duration_seconds=80))
+    wrong = command("confirm", digest="0"*64)
+    with pytest.raises(ValueError):
+        ctl.request(1000, wrong)
+    confirm = command("confirm", digest=result["digest"])
+    assert ctl.request(1000, confirm)["ok"]
+    assert ctl.request(1000, confirm)["ok"] and len(calls) == 1
+    stops = []
+    ctl.active, ctl.symbols = "pilot", ["BTCUSDT", "ETHUSDT"]
+    ctl.session = SimpleNamespace(stop=lambda symbol, reason: stops.append((symbol, reason)))
+    stop = command("stop", grid="ETHUSDT", reason="operator")
+    ctl.request(1001, stop)
+    ctl.request(1001, stop)
+    assert stops == [("ETHUSDT","operator")]
+    assert new(tmp_path).request(1000, {"action":"status", "run_id":"pilot"})["phase"] == "frozen"
+    assert len(calls) == 1
+
+
+def test_restart_invalidates_pending_confirmation(tmp_path, monkeypatch):
+    ctl = new(tmp_path)
+    prepared = SimpleNamespace(preview=SimpleNamespace(digest="sha256:"+"e"*64))
+    monkeypatch.setattr(ctl, "prepare", lambda req: prepared)
+    result = ctl.request(1000, command("preview", symbols=["ETHUSDT"], duration_seconds=90))
+    with pytest.raises(ValueError):
+        new(tmp_path).request(1000, command("confirm", digest=result["digest"]))
+
+
+def test_linux_peer_credentials_and_duplicate_keys(tmp_path):
+    if not hasattr(socket, "SO_PEERCRED"):
+        pytest.skip("Linux socket credentials")
+    import os
+    ctl = new(tmp_path)
+    client, server = socket.socketpair()
+    with client, server:
+        client.sendall(b'{"action":"status","action":"health","run_id":"pilot"}\n')
+        assert service.peer_uid(server) == os.getuid()
+        service.serve_one(server, ctl)
+        assert not json.loads(client.recv(1024))["ok"]

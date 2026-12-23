@@ -32,9 +32,10 @@ class WorkerResult:
     trade_freshness_pauses: int
 
 
-def _initialize_worker(stops):
-    global _worker_stops
+def _initialize_worker(stops, operator_id=None):
+    global _worker_stops, _operator_id
     _worker_stops = stops
+    _operator_id = operator_id
 
 
 def _attach(directory, prepared, binding, runs, deadline, symbol, stops):
@@ -70,6 +71,7 @@ def _worker(directory, prepared, binding, runs, deadline, history, manifest=None
 def _run_owned_grid(directory, prepared, binding, runs, deadline, history, manifest=None):
     symbol = history.symbol
     session = _attach(directory, prepared, binding, runs, deadline, symbol, _worker_stops)
+    session.operator_id = _operator_id
     with capture_writer(
         directory.parent / symbol,
         "production_public",
@@ -103,7 +105,7 @@ def _run_owned_grid(directory, prepared, binding, runs, deadline, history, manif
 
 def run_isolated_campaign(
     directory, prepared, *, confirmation, source_identity, build_identity,
-    pairing=None, paired_confirmation=None,
+    pairing=None, paired_confirmation=None, on_ready=None, operator_id=None,
 ):
     from gridlab.runtime.paper_campaign_manifest import prepare_paired_manifest
     from gridlab.runtime.paper_campaign_preflight import (
@@ -136,6 +138,8 @@ def run_isolated_campaign(
         now=prepared.clock.now(),
     )
     with writer_lease(directory, "coordinator"):
+        session.on_ready = on_ready
+        session.operator_id = operator_id
         if manifest is not None:
             try:
                 paper = manifest["runs"]["ENGINEERING_PAPER"]
@@ -156,11 +160,13 @@ def _supervise(ctx, session, prepared, manifest=None):
     timer = Timer(max(0, session.remaining()), session.stop, kwargs={"reason": "deadline"})
     timer.start()
     try:
+        if session.on_ready is not None:
+            session.on_ready(session)
         with ProcessPoolExecutor(
             max_workers=len(session.stops),
             mp_context=ctx,
             initializer=_initialize_worker,
-            initargs=(session.stops,),
+            initargs=(session.stops, session.operator_id),
         ) as pool:
             jobs = {
                 h.symbol: pool.submit(
