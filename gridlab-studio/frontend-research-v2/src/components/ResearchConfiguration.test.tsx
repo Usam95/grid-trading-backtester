@@ -114,6 +114,21 @@ describe("ResearchConfiguration", () => {
     await waitFor(() => expect(screen.queryByText("Configuration valid")).toBeNull());
   });
 
+  it("filters the draft by active Search eligibility without losing edits", async () => {
+    const configPort = port();
+    vi.mocked(configPort.loadConfigurationCatalogue).mockResolvedValue(conditionalCatalogue);
+    render(<ResearchConfiguration port={configPort} project={project} onProjectChange={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Parameter explorer" }));
+    fireEvent.change(screen.getByLabelText("Search eligibility"), { target: { value: "Search eligible" } });
+    expect(screen.queryByLabelText("range_atr_multiplier")).toBeNull();
+    fireEvent.change(screen.getByLabelText("range_policy"), { target: { value: "atr" } });
+    expect(screen.queryByLabelText("range_lookback_bars")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Find a parameter"), { target: { value: "multiplier" } });
+    fireEvent.change(screen.getByLabelText("range_atr_multiplier"), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guided" }));
+    expect((screen.getByLabelText("range_atr_multiplier") as HTMLInputElement).value).toBe("3");
+  });
+
   it("hides inactive Guided controls and keeps them explained and disabled in Advanced", async () => {
     const configPort = port();
     vi.mocked(configPort.loadConfigurationCatalogue).mockResolvedValue(conditionalCatalogue);

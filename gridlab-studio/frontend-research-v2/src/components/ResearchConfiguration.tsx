@@ -71,6 +71,38 @@ function fieldIsActive(field: ResearchConfigurationField, values: Record<string,
   });
 }
 
+function eligibility(field: ResearchConfigurationField, active: boolean) {
+  if (!active) return "Inactive";
+  if (field.fixed) return "Fixed";
+  return field.search_eligible ? "Search eligible" : "Manual only";
+}
+
+const indicatorHelp: Record<string, string> = {
+  fast_ema_period: "How many bars the faster exponential moving average uses. Shorter periods track price changes sooner.",
+  slow_ema_period: "The slower moving average provides a longer-term reference for the fast average.",
+  ema_slope_lookback: "How far back to compare the moving average to tell whether it is rising or falling.",
+  rsi_period: "How many bars the relative strength index (RSI) uses to measure momentum.",
+  rsi_trend_up_threshold: "The RSI level used to recognize upward momentum.",
+  rsi_trend_down_threshold: "The RSI level used to recognize downward momentum.",
+  adx_period: "How many bars the average directional index (ADX) uses to measure trend strength in either direction.",
+  adx_trend_enter_threshold: "How strong a trend must be before the classifier can enter a trending state.",
+  adx_trend_exit_threshold: "A lower exit threshold helps avoid switching states when trend strength fluctuates near entry.",
+  atr_period: "How many bars go into average true range (ATR), a measure of typical price movement.",
+  volatility_window: "How much recent history to use when comparing current volatility with past volatility.",
+  high_volatility_enter_percentile: "How unusual volatility must be to enter high volatility. For example, 0.8 means the 80th percentile.",
+  high_volatility_exit_percentile: "The percentile below which the market can leave the high-volatility state.",
+  high_volatility_atr_pct_threshold: "An optional check on typical price movement relative to price. A fraction of 0.01 means 1%.",
+};
+
+function explanation(field: ResearchConfigurationField) {
+  const prefix = "grid.regime.indicators.";
+  if (field.path.startsWith(prefix)) return indicatorHelp[field.path.slice(prefix.length)] ?? field.purpose;
+  if (field.path === "grid.spacing") return "Arithmetic uses equal price gaps. Geometric uses equal percentage gaps. ATR uses typical price movement.";
+  if (field.path === "grid.levels") return "Number of price levels including both boundaries. More levels in the same range leave less room between trades to cover fees.";
+  if (field.value_type === "action_set") return "Choose what the grid may do in this market state. Reduce-only sells can decrease existing base holdings.";
+  return field.purpose;
+}
+
 export function ResearchConfiguration({
   port,
   project,
@@ -86,7 +118,10 @@ export function ResearchConfiguration({
 }) {
   const [catalogue, setCatalogue] = useState<ResearchConfigurationCatalogue>();
   const [values, setValues] = useState<Record<string, unknown>>({});
-  const [mode, setMode] = useState<"guided" | "advanced">("guided");
+  const [mode, setMode] = useState<"guided" | "advanced" | "explorer">("guided");
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("");
+  const [status, setStatus] = useState("");
   const [review, setReview] = useState<ResearchConfigurationReview>();
   const [current, setCurrent] = useState<ResearchConfigurationReview>();
   const [loading, setLoading] = useState(true);
@@ -119,11 +154,20 @@ export function ResearchConfiguration({
 
   useEffect(() => { void load(); }, [load]);
 
+  const eligibleCount = catalogue?.fields.filter(field => eligibility(field, fieldIsActive(field, values)) === "Search eligible").length;
   const visibleFields = useMemo(() => {
     if (!catalogue) return [];
+    if (mode === "explorer") {
+      const term = query.trim().toLowerCase();
+      return catalogue.fields.filter(field =>
+        (!category || category === field.group) &&
+        (!status || status === eligibility(field, fieldIsActive(field, values))) &&
+        [field.name, field.path, explanation(field), field.group].some(text => text.toLowerCase().includes(term))
+      );
+    }
     if (mode === "advanced") return catalogue.fields;
     return catalogue.fields.filter((field) => (field.fixed || GUIDED_PATHS.has(field.path)) && fieldIsActive(field, values));
-  }, [catalogue, mode, values]);
+  }, [catalogue, mode, values, category, query, status]);
 
   const inactiveFields = useMemo(() => {
     if (!catalogue) return [];
@@ -141,6 +185,7 @@ export function ResearchConfiguration({
       const firstError = reviewed.errors?.[0];
       if (!reviewed.valid && firstError) {
         const fieldId = `config-${firstError.field.replaceAll(".", "-")}`;
+        if (mode === "explorer") setMode("advanced");
         requestAnimationFrame(() => document.getElementById(fieldId)?.focus());
       }
     } catch (reason) {
@@ -185,6 +230,7 @@ export function ResearchConfiguration({
       <div className="config-mode" role="group" aria-label="Configuration presentation">
         <button type="button" className={`button ${mode === "guided" ? "button--primary" : "button--ghost"}`} aria-pressed={mode === "guided"} onClick={() => setMode("guided")}>Guided</button>
         <button type="button" className={`button ${mode === "advanced" ? "button--primary" : "button--ghost"}`} aria-pressed={mode === "advanced"} onClick={() => setMode("advanced")}>Advanced</button>
+        <button type="button" className={`button ${mode === "explorer" ? "button--primary" : "button--ghost"}`} aria-pressed={mode === "explorer"} onClick={() => setMode("explorer")}>Parameter explorer</button>
       </div>
     </div>
 
@@ -192,13 +238,31 @@ export function ResearchConfiguration({
       <div className="config-main">
         <div className="config-banner" role="note"><strong>Spot regime-aware strategy</strong><span>One active grid · one symbol · no leverage or shorting. Venue and data identity stay backend-owned.</span></div>
         {mode === "guided" && <p className="config-hint">Guided shows {visibleFields.filter((field) => !field.fixed).length} essential controls with safe starting values. Advanced reveals all {catalogue.fields.length} catalogue fields.</p>}
-        <p className="config-activity" role="status" aria-live="polite" aria-atomic="true">
+        {mode === "explorer" ? <section className="card parameter-explorer" aria-label="Parameter filters">
+          <strong>{eligibleCount} of {catalogue.fields.length} parameters are Search eligible in this draft</strong>
+          <p>Search can vary eligible settings after you save. Manual values stay constant. The backend sets fixed values. Inactive settings depend on other choices.</p>
+          <div className="parameter-filters">
+            <label>Find a parameter<input type="search" placeholder="Try spacing or RSI" value={query} onChange={event => setQuery(event.target.value)} /></label>
+            <label>Category<select value={category} onChange={event => setCategory(event.target.value)}>
+              <option value="">All categories</option>
+              {catalogue.groups.map(group => <option key={group.name}>{group.name}</option>)}
+            </select></label>
+            <label>Search eligibility<select value={status} onChange={event => setStatus(event.target.value)}>
+              <option value="">All parameters</option>
+              <option>Search eligible</option><option>Manual only</option><option>Fixed</option><option>Inactive</option>
+            </select></label>
+          </div>
+          <div className="config-mode">
+            <span role="status">{visibleFields.length ? `Showing ${visibleFields.length} of ${catalogue.fields.length}` : "No matching parameters"}</span>
+            <button type="button" className="button button--ghost" onClick={() => { setQuery(""); setStatus(""); setCategory(""); }}>Clear filters</button>
+          </div>
+        </section> : <p className="config-activity" role="status" aria-live="polite" aria-atomic="true">
           {inactiveFields.length === 0
             ? "All displayed controls are active for the current choices."
             : mode === "guided"
               ? `${inactiveFields.length} inactive control${inactiveFields.length === 1 ? "" : "s"} hidden based on the current choices. Advanced keeps them visible with explanations.`
               : `${inactiveFields.length} inactive control${inactiveFields.length === 1 ? "" : "s"} shown disabled with explanations.`}
-        </p>
+        </p>}
         {catalogue.groups.map((group) => {
           const fields = group.fields.filter((field) => visibleFields.some((visible) => visible.path === field.path));
           if (!fields.length) return null;
@@ -251,11 +315,11 @@ function ConfigField({ field, value, active, error, onChange }: { field: Researc
   const isActionSet = Array.isArray(shownValue) && allowedValues.length > 0;
   return <div className={`config-field${field.fixed ? " is-fixed" : ""}${!active ? " is-inactive" : ""}`}>
     <div className="config-field__label"><label htmlFor={id}>{field.name}</label>{field.fixed && <span className="badge">Backend-owned</span>}</div>
-    <p id={helpId} className="config-field__purpose">{field.purpose}</p>
+    <p id={helpId} className="config-field__purpose">{explanation(field)}</p>
     {isBoolean ? <input id={id} type="checkbox" checked={Boolean(shownValue)} disabled={!editable} aria-invalid={Boolean(error)} aria-describedby={describedBy} onChange={(event) => onChange(event.currentTarget.checked)} /> : isActionSet ? <fieldset id={id} className="config-action-set" aria-describedby={describedBy} aria-invalid={Boolean(error)} tabIndex={-1} disabled={!editable}><legend className="sr-only">Allowed actions for {field.name}</legend>{allowedValues.map((option) => { const action = String(option); const checked = (shownValue as unknown[]).map(String).includes(action); return <label key={action}><input type="checkbox" checked={checked} disabled={!editable} onChange={(event) => { const next = (shownValue as unknown[]).map(String).filter((item) => item !== action); if (event.currentTarget.checked) next.push(action); onChange(next); }} />{actionLabel(action)}</label>; })}</fieldset> : isEnum ? <select id={id} value={String(shownValue ?? "")} disabled={!editable} aria-invalid={Boolean(error)} aria-describedby={describedBy} onChange={(event) => onChange(event.currentTarget.value)}>{allowedValues.map((option) => <option key={String(option)} value={String(option)}>{String(option)}</option>)}</select> : <input id={id} type="number" inputMode="decimal" value={shownValue === undefined || shownValue === null ? "" : String(shownValue)} disabled={!editable} aria-invalid={Boolean(error)} aria-describedby={describedBy} onChange={(event) => { const raw = event.currentTarget.value; onChange(raw === "" ? "" : Number(raw)); }} />}
     {error && <p id={errorId} className="config-field__error">{error.message} {error.action}</p>}
     {!active && <p id={inactiveId} className="config-field__inactive">Inactive: {field.inactive_reason ?? "The current controlling choices do not use this field."}</p>}
-    <div className="config-field__meta"><span>{field.unit} · {field.legal_range}</span><span>{!active ? "Not search eligible while inactive" : field.search_eligible ? "Search eligible" : "Fixed"}</span></div>
+    <div className="config-field__meta"><span>{field.unit} · {field.legal_range}</span><span className="badge">{eligibility(field, active)}</span></div>
     <details className="config-field__details"><summary>Why this value matters</summary><dl><div><dt>Default</dt><dd>{displayValue(field.default_value)} · {field.default_source} ({field.default_version})</dd></div><div><dt>Interactions</dt><dd>{interactions.length ? interactions.join(", ") : "None reported"}</dd></div>{field.increase_consequence && <div><dt>Increase</dt><dd>{field.increase_consequence}</dd></div>}{field.decrease_consequence && <div><dt>Decrease</dt><dd>{field.decrease_consequence}</dd></div>}</dl></details>
   </div>;
 }

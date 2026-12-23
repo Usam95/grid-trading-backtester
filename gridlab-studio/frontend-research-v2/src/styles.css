@@ -1313,7 +1313,48 @@ select:focus {
   border: 0;
 }
 
+.parameter-explorer {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 18px;
+}
+
+.parameter-explorer p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.parameter-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 12px;
+}
+
+.parameter-filters label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.parameter-filters :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px;
+  font: inherit;
+  font-weight: 400;
+}
+
+.parameter-explorer .config-mode {
+  align-items: center;
+  justify-content: space-between;
+}
+
 .config-field__meta {
+  flex-wrap: wrap;
   grid-column: 1 / -1;
   display: flex;
   justify-content: space-between;

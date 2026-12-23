@@ -280,6 +280,17 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
   await expect(page.getByLabel("Range lookback")).toBeVisible();
   await expect(page.getByLabel("Range ATR multiplier")).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: /inactive controls hidden/ })).toBeVisible();
+  await page.getByRole("button", { name: "Parameter explorer" }).click();
+  await page.getByLabel("Search eligibility").selectOption({ label: "Manual only" });
+  await expect(page.getByLabel("Buy fee asset")).toBeVisible();
+  await expect(page.getByLabel("Range lookback")).toHaveCount(0);
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await page.getByRole("combobox", { name: "Category" }).selectOption({ label: "Regime classifier" });
+  await page.getByLabel("Find a parameter").fill("momentum");
+  await expect(page.getByLabel("RSI period", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: "Guided" }).click();
   await page.getByLabel("Range policy").selectOption("atr");
   await expect(page.getByLabel("Range lookback")).toHaveCount(0);
   await expect(page.getByLabel("Range ATR multiplier")).toBeVisible();
