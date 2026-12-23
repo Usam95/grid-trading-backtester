@@ -1822,21 +1822,22 @@ class RuntimeIngressItem:
                             "REST provenance requires a REST-identified aggregate event"
                         )
                     observation = aggregate_record.observation
+                    payload = self.event.payload
                     if (
                         aggregate_record.generation != self.market_data_generation
                         or aggregate_record.policy_identity
-                        != self.event.payload.get("market_data_policy_identity")
+                        != payload.get("market_data_policy_identity")
                         or observation.aggregate_trade != self.market_event
                         or observation.request_identity
-                        != self.event.payload.get("rest_request_identity")
-                        or observation.page_identity != self.event.payload.get("rest_page_identity")
-                        or observation.page_position != self.event.payload.get("rest_page_position")
+                        != payload.get("rest_request_identity")
+                        or observation.page_identity != payload.get("rest_page_identity")
+                        or observation.page_position != payload.get("rest_page_position")
                         or observation.source_row_payload
-                        != self.event.payload.get("source_payload")
+                        != payload.get("source_payload")
                         or observation.source_row_payload_sha256
-                        != self.event.payload.get("source_payload_sha256")
+                        != payload.get("source_payload_sha256")
                         or observation.page_source_payload_sha256
-                        != self.event.payload.get("rest_page_payload_sha256")
+                        != payload.get("rest_page_payload_sha256")
                     ):
                         raise ValueError(
                             "aggregate-trade REST provenance conflicts with ingress event"
@@ -2049,7 +2050,7 @@ def testnet_managed_order_id_for_exact_intent(exact: ExactOrderIntent) -> str:
     )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class ManagedCommandIntent:
     schema_version: str
     environment: str
@@ -2176,7 +2177,7 @@ class ManagedCommandIntent:
         ):
             raise ValueError("canonical online order conflicts with exact strategy intent")
 
-    @property
+    @cached_property
     def command_id(self) -> str:
         if self.schema_version == "runtime-command-intent/v1":
             return content_identity(

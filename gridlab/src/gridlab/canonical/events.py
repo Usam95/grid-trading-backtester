@@ -78,10 +78,8 @@ class CanonicalEvent:
     ) -> CanonicalEvent:
         if any(not isinstance(key, str) for key in payload):
             raise TypeError("canonical event payload keys must be strings")
-        payload_items = tuple(
-            (str(key), _freeze_payload(value))
-            for key, value in sorted(payload.items(), key=lambda item: str(item[0]))
-        )
+        # The constructor sorts and freezes these values exactly once.
+        payload_items = tuple((str(key), value) for key, value in payload.items())
         return cls(
             schema=schema,
             source=source,
@@ -136,6 +134,8 @@ class CanonicalEvent:
 
 
 def _freeze_payload(value: Any) -> Any:
+    if value is None or type(value) in (str, bool, int):
+        return value
     _validate_payload_keys(value)
     material = identity_payload(value)
     if isinstance(material, Mapping):
