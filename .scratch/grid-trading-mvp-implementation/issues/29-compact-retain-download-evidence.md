@@ -6,6 +6,29 @@
 
 **Status:** claimed
 
+## Local diagnostic rotation checkpoint
+
+Added `gridlab.runtime.diagnostic_buffer.LocalDiagnosticBuffer` for a dedicated
+single-writer directory. It rotates on size or elapsed time, validates JSONL
+framing and gzip round trips, and removes only eligible closed diagnostic
+segments. A caller-supplied hold predicate protects selected files. Raw segments
+remain on failed validation or compression. Diagnostic records do not supply
+trading authority.
+
+The diagnostic buffer tests cover time/size rotation, holds, unrelated files, incomplete raw frames,
+non-diagnostic input, and repeated writes at protected capacity. Capacity is
+reserved before writes and compression.
+
+`gridlab.runtime.diagnostic_retention` adds typed bounded observation retention
+for 120-day metrics and 30-day collected diagnostics and a five-minute raw-depth
+buffer with checksum, sequence/range checks and explicit overflow. Focused
+verification with `python -m pytest gridlab/tests/test_ticket29_diagnostic_buffer.py gridlab/tests/test_ticket29_diagnostic_retention.py -q`
+passed twelve tests, including held late arrivals, bounded gzip expansion and
+discontinuity after expiry. These are local seams.
+Collector/runtime wiring, integrated logging-health reporting, incident sealing
+and durable authenticated hold integration remain unverified. The open criterion
+remains unchecked and no broader qualification or deletion authority is claimed.
+
 ## Retention checkpoint (2026-12-23)
 
 The archive now rejects deadlines inconsistent with the class and UTC start.
