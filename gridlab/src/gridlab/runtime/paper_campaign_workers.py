@@ -1,0 +1,132 @@
+"""Spawn one local process per journal, retaining a common durable STOP fence."""
+
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+import multiprocessing
+from multiprocessing.reduction import ForkingPickler
+from threading import Timer
+import time
+from types import MappingProxyType
+
+from gridlab.runtime.paired_capture import capture_writer
+from gridlab.runtime.paper_campaign_runner import _run_grid
+from gridlab.runtime.paper_campaign_runtime import recover_grid_runtime
+from gridlab.runtime.paper_campaign_session import PaperRuntimeSession
+
+
+def _immutable(mapping):
+    return MappingProxyType(mapping)
+
+
+def _reduce_proxy(mapping):
+    return _immutable, (dict(mapping),)
+
+
+@dataclass(frozen=True)
+class WorkerResult:
+    stop_reason: str
+    start_confirmed: bool
+    paper_dispatches: int
+    records_seen: int
+    trade_freshness_pauses: int
+
+
+def _initialize_worker(stops):
+    global _worker_stops
+    _worker_stops = stops
+
+
+def _attach(directory, prepared, binding, runs, deadline, symbol, stops):
+    session = PaperRuntimeSession(directory, prepared.preview, clock=time.monotonic)
+    if binding[0] != prepared.preview.digest or set(runs) != set(session.stops):
+        raise ValueError("Paper worker binding mismatch")
+    session._deadline = deadline
+    session._binding = binding
+    session._run_ids = runs
+    session.stops = stops
+    if session.remaining() <= 0 or stops[symbol].is_set():
+        raise RuntimeError("Paper worker fenced")
+    grid = recover_grid_runtime(
+        directory / (symbol + ".sqlite3"),
+        preview=prepared.preview,
+        symbol=symbol,
+        source_identity=binding[1],
+        build_identity=binding[2],
+        recovered_at=prepared.clock.now(),
+    )
+    if grid.seed.run_id != runs[symbol] or grid.runtime.command_states():
+        raise ValueError("Paper worker requires unused matching grant")
+    session.runtimes[symbol] = grid
+    session._started = True
+    return session
+
+
+def _worker(directory, prepared, binding, runs, deadline, history):
+    symbol = history.symbol
+    session = _attach(directory, prepared, binding, runs, deadline, symbol, _worker_stops)
+    with capture_writer(
+        directory.parent / symbol,
+        "production_public",
+        symbol,
+        hourly=True,
+        utc_clock=lambda: prepared.clock.now().value,
+    ) as write:
+
+        def record(key, value):
+            if key != symbol:
+                raise ValueError("Paper recording symbol mismatch")
+            write(value)
+
+        result = _run_grid(session, prepared, history, record)
+        return WorkerResult(
+            result.stop_reason,
+            result.start_confirmed,
+            result.paper_dispatches,
+            result.records_seen,
+            result.trade_freshness_pauses,
+        )
+
+
+def run_isolated_campaign(directory, prepared, *, confirmation, source_identity, build_identity):
+    preview = prepared.preview
+    for history, warmup in zip(prepared.histories, preview.warmups, strict=True):
+        if history.symbol != warmup.symbol or history.candles != warmup.candles:
+            raise ValueError("Paper history binding changed")
+    ctx = multiprocessing.get_context("spawn")
+    ForkingPickler.register(MappingProxyType, _reduce_proxy)
+    session = PaperRuntimeSession.create(
+        directory,
+        preview,
+        confirmation=confirmation,
+        source_identity=source_identity,
+        build_identity=build_identity,
+        now=prepared.clock.now(),
+    )
+    session.stops = {symbol: ctx.Event() for symbol in session.stops}
+    timer = Timer(max(0, session.remaining()), session.stop, kwargs={"reason": "deadline"})
+    timer.start()
+    try:
+        with ProcessPoolExecutor(
+            max_workers=len(session.stops),
+            mp_context=ctx,
+            initializer=_initialize_worker,
+            initargs=(session.stops,),
+        ) as pool:
+            jobs = {
+                h.symbol: pool.submit(
+                    _worker,
+                    directory,
+                    prepared,
+                    session._binding,
+                    session._run_ids,
+                    session._deadline,
+                    h,
+                )
+                for h in prepared.histories
+            }
+            return {key: job.result() for key, job in jobs.items()}
+    finally:
+        timer.cancel()
+        session.stop(reason="campaign_exit")
+        timer.join()
+        session.reconcile_stop(prepared.clock.now)
