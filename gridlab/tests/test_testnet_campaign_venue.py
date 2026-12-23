@@ -434,6 +434,13 @@ def test_campaign_io_uses_one_shared_account_and_rules_read_without_per_symbol_t
             io.exchange_info_evidence["BTCUSDT"], symbol="BTCUSDT"
         )
         assert io.grids["btc"].observe_input is recorder.record_input
+        assert io.last_clock_samples == ()
+        sample = (io.clock(), Mock())
+        io._clock_observations.append(sample)
+        io._drain_clock_observations()
+        assert io.last_clock_samples == (sample,)
+        assert not io._clock_observations
+        recorder.record_safety.assert_called_with(sample[1], sent_at=sample[0])
         assert rest.calls == ["account", "openOrders", "exchangeInfo:BTCUSDT", "myTrades:BTCUSDT"]
     finally:
         io.close()

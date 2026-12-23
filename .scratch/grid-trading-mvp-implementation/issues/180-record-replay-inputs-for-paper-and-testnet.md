@@ -238,3 +238,30 @@ six Testnet WebSocket aggregates against REST, recording 12 and 32 pages
 respectively. Both missed KLINE and Testnet also reported quiet aggregate
 intervals. These were unauthenticated checks with no orders. Neither proves
 continuous coverage, terminal reconciliation or pilot capacity.
+
+### Answer — per-grid STOP, opening evidence and terminal journals (partial)
+
+The Paper producer now stops every grant on recording error before queued
+events drain. Startup and seal failures signal all workers. After account
+STOP and successful reconciliation, Paper exports each ordered ingress
+journal and pins the run, generation, stopped grant, balances and SQLite
+table digests. Testnet records the preview inputs before confirmation and
+verifies the settlement export against its shared journal. A journal
+watermark does not certify market coverage. Neither path grants authority.
+
+All Ticket 180 modules plus Ticket 181 manifest and workers, Testnet
+campaign venue and application, and Ticket 169 campaign runner passed
+141 tests with eight warnings. Ruff passed for the changed Python files.
+The recorded two-grid Testnet case recovered exactly one execution after
+partial fill, duplicate overlap, cancellation and STOP. No signed request
+was made. The five stored Paper journals yielded 2,890 matching exported
+rows and all five stopped-grant checks passed.
+
+On Windows 11 / Python 3.12.10, running the capture_burst_probe module
+with --symbols 5 --records-per-symbol 256 verified 1,280 synthetic records
+in 0.3603 seconds including drain and seal. Buffered-write latency in ms
+was 78.06 median, 124.62 p95 and 139.02 maximum. The 2,673,383 raw bytes
+produced 254,359 gzip bytes and 257,444 bytes with manifests. These local
+measurements cannot qualify the Azure budget. Full paired runtime continuity
+and pilot measurements remain open. Terminal export and watermark limits
+are diagnostic bounds, not a sustained collection envelope.

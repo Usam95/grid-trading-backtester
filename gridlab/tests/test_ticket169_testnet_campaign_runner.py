@@ -720,6 +720,23 @@ def test_pinned_two_grid_preview_dispatch_private_fill_and_rest_overlap(
         )
         closed = runner.reconcile_overlap(closing_overlap, cutoff=closing_at)
         assert not closed.checkpoint.unexplained_native_differences
+        if deadline is None:
+            import json
+            from gridlab.runtime.campaign_capture import seal_testnet_journal
+            from gridlab.runtime.hourly_capture import verified_lines
+            from gridlab.runtime.paired_replay_codec import decode_payload
+            from gridlab.runtime.testnet_campaign_settlement import _decode_execution
+
+            capture = tmp_path / "terminal-capture"
+            capture.mkdir()
+            seal_testnet_journal(path, capture, campaign_id, generation_id)
+            report = json.loads((capture / "terminal.json").read_text())
+            assert report["watermark"]["complete"], report["watermark"]["issues"]
+            rows = [json.loads(line) for line in verified_lines(capture / "settlements")]
+            assert report["rows"] == len(rows) == 1
+            event = decode_payload(rows[0]["kind"], rows[0]["payload"])
+            assert _decode_execution(event) == observation.execution
+            assert "fixture-secret" not in json.dumps(rows)
         persisted = SQLiteTestnetObservationStore(
             path,
             account_scope_id=runner.account_scope_id,

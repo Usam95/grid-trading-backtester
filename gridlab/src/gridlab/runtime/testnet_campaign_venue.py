@@ -1190,6 +1190,7 @@ class TestnetCampaignIO:
         self.clock_evidence = None
         self.observe_safety = None
         self._clock_observations = []
+        self.last_clock_samples = ()
         self.clock_problem: str | None = None
         self._clock_future: Future | None = None
         self._next_clock_check = monotonic() + _CLOCK_CHECK_SECONDS
@@ -1361,6 +1362,7 @@ class TestnetCampaignIO:
 
     def _drain_clock_observations(self):
         if self.observe_safety is not None:
+            self.last_clock_samples = tuple(self._clock_observations)
             for sent, receipt in self._clock_observations:
                 self.observe_safety(receipt, sent_at=sent)
         self._clock_observations.clear()

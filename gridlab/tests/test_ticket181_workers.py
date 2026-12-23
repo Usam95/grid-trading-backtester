@@ -35,6 +35,43 @@ def test_runner_propagates_stop_to_process_event():
     assert stop.is_set()
 
 
+def test_recording_failure_fences_peer_before_buffer_unwinds(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    prepared = prepare_paper_campaign(
+        "campaign", {s: Decimal(75) for s in SYMBOLS[:2]}, **options(PublicFixture())
+    )
+    session = PaperRuntimeSession.create(
+        tmp_path / "run", prepared.preview, confirmation=prepared.preview.digest,
+        source_identity=content_identity("source/v1", "test"),
+        build_identity=content_identity("build/v1", "test"), now=prepared.preview.decision_time,
+    )
+    history = prepared.histories[0]
+    peer = next(key for key in session.stops if key != history.symbol)
+
+    @contextmanager
+    def broken(*args, **kwargs):
+        def write(value):
+            raise OSError("disk full")
+        yield write
+
+    def run(session, prepared, history, record):
+        with pytest.raises(OSError, match="disk full"):
+            record(history.symbol, object())
+        assert all(event.is_set() for event in session.stops.values())
+        with pytest.raises(RuntimeError, match="fenced"), session.dispatch_guard(peer):
+            pytest.fail("peer dispatch after capture fault")
+        raise RuntimeError("buffer unwound")
+
+    monkeypatch.setattr(workers, "_worker_stops", session.stops, raising=False)
+    monkeypatch.setattr(workers, "_operator_id", None, raising=False)
+    monkeypatch.setattr(workers, "_attach", lambda *args: session)
+    monkeypatch.setattr(workers, "capture_writer", broken)
+    monkeypatch.setattr(workers, "_run_grid", run)
+    with pytest.raises(RuntimeError, match="buffer unwound"):
+        workers._run_owned_grid(session.directory, prepared, None, None, None, history)
+
+
 def test_spawn_binds_grant_and_respects_parent_stop(tmp_path):
     prepared = prepare_paper_campaign(
         "campaign", {s: Decimal(75) for s in SYMBOLS[:2]}, **options(PublicFixture())

@@ -64,8 +64,15 @@ def _attach(directory, prepared, binding, runs, deadline, symbol, stops):
 
 
 def _worker(directory, prepared, binding, runs, deadline, history, manifest=None):
-    with writer_lease(directory, history.symbol):
-        return _run_owned_grid(directory, prepared, binding, runs, deadline, history, manifest)
+    try:
+        with writer_lease(directory, history.symbol):
+            return _run_owned_grid(directory, prepared, binding, runs, deadline, history, manifest)
+    except BaseException:
+        # Includes writer startup and sealing faults. Never wait for the
+        # coordinator to join a different worker before fencing dispatch.
+        for event in _worker_stops.values():
+            event.set()
+        raise
 
 
 def _run_owned_grid(directory, prepared, binding, runs, deadline, history, manifest=None):
@@ -82,9 +89,15 @@ def _run_owned_grid(directory, prepared, binding, runs, deadline, history, manif
     ) as write:
 
         def record(key, value):
-            if key != symbol:
-                raise ValueError("Paper recording symbol mismatch")
-            write(value)
+            try:
+                if key != symbol:
+                    raise ValueError("Paper recording symbol mismatch")
+                write(value)
+            except BaseException:
+                # The producer may still have queued records. Fence every
+                # grant before the consumer observes the delayed exception.
+                session.stop(reason="market_capture_failed")
+                raise
 
         # A parent process exit must not extend a worker's campaign window.
         watchdog = Timer(max(0, session.remaining()), session.stops[symbol].set)
@@ -202,4 +215,28 @@ def _supervise(ctx, session, prepared, manifest=None):
         timer.cancel()
         session.stop(reason="campaign_exit")
         timer.join()
-        session.reconcile_stop(prepared.clock.now)
+        _seal_terminal(session, prepared)
+
+
+def _seal_terminal(session, prepared):
+    from gridlab.runtime.campaign_capture import export_terminal_journal
+    from gridlab.runtime.paper_launch import _write_json_atomically
+
+    holdings = session.reconcile_stop(prepared.clock.now)
+    root = session.directory / "ingress"
+    root.mkdir(exist_ok=False)
+    journals = {}
+    for plan in prepared.preview.plans:
+        symbol = plan.symbol
+        journals[symbol] = export_terminal_journal(
+            session.directory / (symbol + ".sqlite3"), root / symbol,
+            mode="paper", campaign_id=session._run_ids[symbol],
+            generation_id=plan.generation_identity, control_path=session.path,
+        )
+    _write_json_atomically(session.directory / "terminal.json", {
+        "schema": "paper-terminal-journals/v1", "preview_digest": prepared.preview.digest,
+        "holdings": {asset: str(amount) for asset, amount in holdings.items()},
+        "journals": journals,
+    })
+    if not all(report["watermark"]["complete"] for report in journals.values()):
+        raise RuntimeError("Paper terminal journal evidence incomplete")

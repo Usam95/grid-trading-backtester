@@ -2096,6 +2096,7 @@ class CampaignApplication:
         from gridlab.runtime.testnet_campaign_strategy import initial_campaign_safety
 
         proposals = []
+        allocations = {}
         checkpoint = self._require_checkpoint()
         policy = _verified_fee_policy(self.last_account, private=self.private_geometry)
         self.authorized_fee_policy = policy
@@ -2112,6 +2113,7 @@ class CampaignApplication:
                 self.runner.generation_id,
                 profile.grid_id,
             )
+            allocations[profile.grid_id] = allocation
             evaluation = initial_campaign_safety(
                 profile,
                 market,
@@ -2172,7 +2174,7 @@ class CampaignApplication:
             if pending is not None and pending["direction"] is None:
                 self.status["predecessor"] = signal
             proposals.append(proposal)
-        return self.runner.preview_initial_orders(
+        plan = self.runner.preview_initial_orders(
             proposals,
             at=at,
             expires_at=DomainTime(
@@ -2182,6 +2184,27 @@ class CampaignApplication:
                 )
             ),
         )
+
+        if getattr(self, "campaign_capture", None) is not None:
+            self._capture_preview(plan, markets, allocations, checkpoint)
+        return plan
+
+    def _capture_preview(self, plan, markets, allocations, checkpoint):
+        from gridlab.runtime.testnet_opening_capture import write_testnet_opening_capture
+
+        def persist():
+            write_testnet_opening_capture(
+                self.campaign_capture.directory / "opening", plan=plan,
+                manifest=self.runner.manifest, markets=markets, allocations=allocations,
+                checkpoint=checkpoint, clock_evidence=self.io.clock_evidence,
+                rule_sources=self.io.exchange_info_evidence,
+                public_bars={grid.profile.symbol: grid.bars for grid in self.io.grids.values()},
+                clock_samples=self.io.last_clock_samples,
+            )
+
+        _record_capture(self, persist)
+        if getattr(self, "_capture_fault", False):
+            raise CampaignBlocked("capture failure prevents opening preview")
 
     def confirm(self, plan, seconds: int):
         preview = {
@@ -3883,7 +3906,7 @@ def main(argv: list[str] | None = None) -> int:
                 from gridlab.runtime.binance_safety_source import (
                     BinanceSafetySourceCollector, UrllibBinanceSafetyRestTransport,
                 )
-                from gridlab.runtime.campaign_capture import CampaignCapture, export_journal
+                from gridlab.runtime.campaign_capture import CampaignCapture, seal_testnet_journal
                 from gridlab.runtime.paper_clock import calibrate_paper_clock
                 from gridlab.runtime.paper_launch import _safety_source_policy
 
@@ -3898,6 +3921,7 @@ def main(argv: list[str] | None = None) -> int:
                     tuple(grid.symbol for grid in manifest.grids), clock=capture_clock.now,
                 ))
             io = compose_testnet_campaign_io(profiles=manifest.grids, credential=credential, **options)
+            campaign_id = uuid4().hex if args.command == "run" else None
             try:
                 if args.command == "reconcile":
                     clean = recover_for_closeout(directory, io, application_factory=CampaignApplication)
@@ -3905,7 +3929,7 @@ def main(argv: list[str] | None = None) -> int:
                     clean = run_campaign(
                         stage=args.stage,
                         manifest=manifest,
-                        campaign_id=uuid4().hex,
+                        campaign_id=campaign_id,
                         directory=directory,
                         seconds=seconds,
                         source_revision=args.source_revision,
@@ -3918,7 +3942,9 @@ def main(argv: list[str] | None = None) -> int:
                 io.close()
                 database = directory / "campaign.sqlite3"
                 if capture_directory is not None and database.is_file():
-                    export_journal(database, capture_directory / "settlements", testnet=True, hourly=True)
+                    seal_testnet_journal(
+                        database, capture_directory, campaign_id, io.generation.generation_id
+                    )
         if campaign_capture is not None and campaign_capture.failed.is_set():
             raise CampaignBlocked("capture failure at campaign shutdown")
     except (Exception, KeyboardInterrupt) as exc:

@@ -51,3 +51,23 @@ def test_recording_exception_does_not_interrupt_private_reconciliation():
     _record_capture(app, Mock(side_effect=ValueError("encoding failed")), observation)
     assert observation.reconciliation_required == "authenticated_balance_delta_requires_full_snapshot"
     assert app.shared_hold("now") == "capture_failed"
+
+
+def test_opening_failure_refuses_preview_and_requests_stop(tmp_path, monkeypatch):
+    from gridlab.runtime import testnet_opening_capture
+
+    app = application()
+    app.campaign_capture.directory = tmp_path
+    app.runner.manifest = object()
+    app.io.grids = {"grid": SimpleNamespace(bars=("bar",), profile=SimpleNamespace(symbol="BTCUSDT"))}
+    app.io.clock_evidence = object()
+    app.io.last_clock_samples = ("sample",)
+    app.io.exchange_info_evidence = {"BTCUSDT": object()}
+    writer = Mock(side_effect=OSError("disk full"))
+    monkeypatch.setattr(testnet_opening_capture, "write_testnet_opening_capture", writer)
+    with pytest.raises(CampaignBlocked, match="opening"):
+        app._capture_preview("plan", "markets", "allocations", "checkpoint")
+    assert writer.call_args.kwargs["public_bars"] == {"BTCUSDT": ("bar",)}
+    assert writer.call_args.kwargs["clock_samples"] == ("sample",)
+    app.runner.admission.request_stop.assert_called_once_with(grid_id=None, requested_at="clock")
+    assert app.shared_hold("now") == "capture_failed"

@@ -108,6 +108,36 @@ def export_journal(database: Path, output: Path, *, testnet: bool, hourly: bool 
     return count
 
 
+def export_terminal_journal(database, output, *, mode, campaign_id, generation_id, control_path=None):
+    """Bind the hourly export to a quiescent journal, independently of market coverage."""
+    from gridlab.runtime.capture_watermarks import record_watermarks, verify_watermarks
+
+    watermark = record_watermarks(
+        database, mode=mode, campaign_id=campaign_id, generation_id=generation_id,
+        control_path=control_path,
+    )
+    rows = export_journal(database, output, testnet=mode == "testnet", hourly=True)
+    verify_watermarks(database, watermark, control_path=control_path)
+    table = "testnet_campaign_executions" if mode == "testnet" else "runtime_journal"
+    if rows != watermark["tables"][table]["rows"]:
+        raise ValueError("terminal journal row count changed")
+    return {
+        "watermark": watermark, "rows": rows,
+        "segments_sha256": hashlib.sha256((output / "segments.json").read_bytes()).hexdigest(),
+    }
+
+
+def seal_testnet_journal(database, directory, campaign_id, generation_id):
+    report = export_terminal_journal(
+        database, directory / "settlements", mode="testnet",
+        campaign_id=campaign_id, generation_id=generation_id,
+    )
+    with (directory / "terminal.json").open("x", encoding="utf-8") as file:
+        json.dump(report, file, sort_keys=True, indent=2)
+    if not report["watermark"]["complete"]:
+        raise RuntimeError("Testnet terminal journal evidence incomplete")
+
+
 class CampaignCapture:
     """Supervise isolated public connector workers for one campaign."""
 

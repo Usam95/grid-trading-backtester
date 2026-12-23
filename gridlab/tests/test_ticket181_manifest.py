@@ -59,6 +59,7 @@ def test_paired_workers_bind_confirmed_preview_before_start(tmp_path, count, mon
             g["symbol"]: g["runtime_run_id"] for g in manifest["runs"]["ENGINEERING_PAPER"]["grids"]
         }
         session.stop(reason="test")
+        workers._seal_terminal(session, prepared)
         return manifest
 
     monkeypatch.setattr(workers, "_supervise", supervised)
@@ -66,6 +67,14 @@ def test_paired_workers_bind_confirmed_preview_before_start(tmp_path, count, mon
     from gridlab.runtime.paper_opening_capture import verify_opening_capture
     assert verify_opening_capture(output/"opening", prepared)["preview_digest"] == prepared.preview.digest
     assert json.loads((output / "paired-binding.json").read_text())["manifest_identity"] == digest
+    terminal = json.loads((output / "terminal.json").read_text())
+    assert terminal["holdings"] == {"USDT": str(prepared.preview.preflight.capital)}
+    for binding in paper["grids"]:
+        evidence = terminal["journals"][binding["symbol"]]
+        assert evidence["watermark"]["campaign_id"] == binding["runtime_run_id"]
+        assert evidence["watermark"]["generation_id"] == binding["market_generation_id"]
+        assert evidence["watermark"]["terminal_boundary_observed"]
+        assert evidence["rows"] == evidence["watermark"]["tables"]["runtime_journal"]["rows"]
 
 
 def test_manifest_binds_real_paper_plan_and_preserves_supplied_testnet():
