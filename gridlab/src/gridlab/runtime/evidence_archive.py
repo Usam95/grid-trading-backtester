@@ -13,12 +13,18 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
+import re
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Any, Mapping, Sequence, cast
+
+if TYPE_CHECKING:
+    from gridlab.runtime.evidence_offload import ReplayPublication
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -48,7 +54,8 @@ def _sha256(data: bytes) -> str:
 
 
 def _sha256_file(path: Path) -> str:
-    return _sha256(path.read_bytes())
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def retention_deadline(
@@ -123,10 +130,14 @@ class EvidenceArtifact:
     retention_deadline: datetime | None
     causal_completeness: bool
     manifest_dependency_identity: str | None = None
+    raw_checksum_sha256: str | None = None
+    replay_required: bool = False
 
     def __post_init__(self) -> None:
         if self.schema_version != "evidence-artifact/v1":
             raise ValueError("unsupported evidence artifact schema")
+        if type(self.replay_required) is not bool:
+            raise ValueError("explicit replay requirement expected")
         for name, value in (
             ("artifact_id", self.artifact_id),
             ("content_identity", self.content_identity),
@@ -309,6 +320,35 @@ def _schema_identity(schema: pa.Schema) -> str:
     )
 
 
+def _unique_fields(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("duplicate fields in raw records")
+    return row
+
+
+def _verify_raw_rows(path: Path, records: list[dict[str, Any]]) -> None:
+    with path.open("rb") as source:
+        for expected in records:
+            line = source.readline()
+            if not line.endswith(b"\n"):
+                raise ValueError("incomplete raw records")
+            row = json.loads(line, object_pairs_hook=_unique_fields)
+            if _canonical_json(row) != _canonical_json(expected):
+                raise ValueError("raw records differ from supplied compaction rows")
+        if source.read(1):
+            raise ValueError("unexpected additional raw records")
+
+
+def _verify_replacement(raw: Path, parquet: Path, artifact: EvidenceArtifact) -> None:
+    if raw.is_symlink() or parquet.is_symlink() or not parquet.is_file():
+        raise ValueError("invalid evidence replacement paths")
+    if _sha256_file(raw) != artifact.raw_checksum_sha256:
+        raise ValueError("raw evidence checksum mismatch")
+    if _sha256_file(parquet) != artifact.checksum_sha256:
+        raise ValueError("Parquet replacement checksum mismatch")
+
+
 def compact_lossless_parquet(
     raw_path: Path,
     parquet_path: Path,
@@ -324,6 +364,7 @@ def compact_lossless_parquet(
     open_references: Sequence[str] = (),
     manifest_dependency_identity: str | None = None,
     requested_by: str = "system",
+    replay_required: bool = False,
 ) -> CompactionResult:
     """Convert closed raw evidence to typed Parquet only after verification."""
 
@@ -332,9 +373,15 @@ def compact_lossless_parquet(
     if raw_checksum != expected_raw_checksum_sha256:
         raise ValueError("raw evidence checksum mismatch")
     ordered, sequence_sha256 = _normalize_records(records, schema)
+    _verify_raw_rows(raw_path, ordered)
+    if raw_path.is_symlink() or parquet_path.is_symlink() or parquet_path.exists():
+        raise ValueError("evidence compaction requires a fresh replacement path")
     parquet_path.parent.mkdir(parents=True, exist_ok=True)
     table = pa.Table.from_pylist(ordered, schema=schema)
-    pq.write_table(table, parquet_path, compression="zstd", use_dictionary=False, version="2.6")
+    with parquet_path.open("xb") as target:
+        pq.write_table(table, target, compression="zstd", use_dictionary=False, version="2.6")
+        target.flush()
+        os.fsync(target.fileno())
     read_back = pq.read_table(parquet_path)
     if read_back.schema != schema:
         raise ValueError("evidence compaction schema mismatch")
@@ -353,6 +400,7 @@ def compact_lossless_parquet(
             "records": row_identities,
             "manifest_dependency_identity": manifest_dependency_identity,
             "retention_class": retention_class.value,
+            **({"replay_required": True} if replay_required else {}),
         },
     )
     deadline = retention_deadline(retention_class, started_at)
@@ -371,6 +419,8 @@ def compact_lossless_parquet(
         retention_deadline=deadline,
         causal_completeness=not bool(open_references),
         manifest_dependency_identity=manifest_dependency_identity,
+        raw_checksum_sha256=raw_checksum,
+        replay_required=replay_required,
     )
     request_time = requested_at or started_at
     plan = plan_deletion(
@@ -383,6 +433,7 @@ def compact_lossless_parquet(
     )
     raw_deleted = False
     if plan.eligible:
+        _verify_replacement(raw_path, parquet_path, artifact)
         raw_path.unlink(missing_ok=True)
         raw_deleted = True
     return CompactionResult(
@@ -411,6 +462,7 @@ def delete_compacted_evidence(
     active_migration: bool = False,
     active_restore: bool = False,
     provider_delete_confirmed: bool = False,
+    replay_publication: ReplayPublication | None = None,
 ) -> CompactionResult:
     plan = plan_deletion(
         artifact,
@@ -425,15 +477,17 @@ def delete_compacted_evidence(
         active_migration=active_migration,
         active_restore=active_restore,
         provider_delete_confirmed=provider_delete_confirmed,
+        replay_publication=replay_publication,
     )
     raw_deleted = False
-    if plan.eligible:
-        raw_deleted = raw_path.exists()
-        raw_path.unlink(missing_ok=True)
+    if plan.eligible and raw_path.exists():
+        _verify_replacement(raw_path, raw_path.with_suffix(".parquet"), artifact)
+        raw_path.unlink()
+        raw_deleted = True
     return CompactionResult(
         schema_version="evidence-compaction-result/v1",
         artifact=artifact,
-        raw_checksum_sha256=artifact.checksum_sha256,
+        raw_checksum_sha256=artifact.raw_checksum_sha256 or "",
         raw_deleted=raw_deleted,
         raw_path=raw_path,
         parquet_path=raw_path.with_suffix(".parquet"),
@@ -455,9 +509,17 @@ def plan_deletion(
     active_migration: bool = False,
     active_restore: bool = False,
     provider_delete_confirmed: bool = False,
+    replay_publication: ReplayPublication | None = None,
 ) -> EvidenceDeletionPlan:
     _now(requested_at)
     blocked_reasons: list[str] = []
+    if artifact.replay_required:
+        from gridlab.runtime.evidence_offload import ReplayPublication
+
+        if type(replay_publication) is not ReplayPublication:
+            blocked_reasons.append("verified replay publication required")
+        else:
+            blocked_reasons.extend(replay_publication.blockers(artifact, requested_at))
     if artifact.retention_deadline is None:
         blocked_reasons.append("system-life retention")
     elif requested_at < artifact.retention_deadline:
@@ -560,6 +622,21 @@ def build_evidence_bundle(
     cached_at: datetime | None = None,
 ) -> EvidenceBundleManifest:
     _now(created_at)
+    if not dependencies or len({d.content_identity for d in dependencies}) != len(dependencies):
+        raise ValueError("bundle requires unique dependencies")
+    materialized = {}
+    for dep in dependencies:
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", dep.content_identity):
+            raise ValueError("invalid bundle content identity")
+        if completeness == "complete" and (not dep.causal_complete or not dep.materialized):
+            raise ValueError("complete bundle requires materialized causal dependencies")
+        if dep.materialized:
+            materialized[dep.content_identity[7:] + ".parquet"] = dep
+    if files.keys() != materialized.keys():
+        raise ValueError("bundle files differ from declared dependencies")
+    for name, dep in materialized.items():
+        if len(files[name]) != dep.byte_length or _sha256(files[name]) != dep.checksum_sha256:
+            raise ValueError("bundle dependency checksum mismatch")
     payload = _bundle_manifest_payload(
         bundle_kind=bundle_kind,
         source_authority=source_authority,
@@ -575,11 +652,10 @@ def build_evidence_bundle(
     bundle_id = f"sha256:{_sha256(_canonical_json(payload))}"
     payload["bundle_id"] = bundle_id
     bundle_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(bundle_path, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json", _canonical_json(payload))
         for name, data in files.items():
             archive.writestr(name, data)
-    with zipfile.ZipFile(bundle_path, "a", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("bundle-manifest.json", _canonical_json(payload))
     return EvidenceBundleManifest(
         schema_version="evidence-bundle-manifest/v1",
@@ -609,31 +685,67 @@ def admit_evidence_bundle(
     try:
         with zipfile.ZipFile(bundle_path, "r") as archive:
             try:
-                manifest = json.loads(archive.read("bundle-manifest.json").decode("utf-8"))
+                for member in ("manifest.json", "bundle-manifest.json"):
+                    if archive.getinfo(member).file_size > 16 * 1024 * 1024:
+                        raise ValueError("oversized bundle manifest")
+                manifest = json.loads(archive.read("bundle-manifest.json"), object_pairs_hook=_unique_fields)
             except KeyError as exc:
                 raise ValueError("bundle manifest is missing") from exc
             if expected_checksum_sha256 != _sha256_file(bundle_path):
                 raise ValueError("bundle checksum mismatch")
+            names = archive.namelist()
+            if len(names) != len(set(names)) or archive.read("manifest.json") != archive.read("bundle-manifest.json"):
+                raise ValueError("ambiguous bundle manifest or duplicate entries")
             if (
                 f"sha256:{_sha256(_canonical_json({key: value for key, value in manifest.items() if key != 'bundle_id'}))}"
                 != manifest["bundle_id"]
             ):
                 raise ValueError("bundle identity mismatch")
-            for dependency in manifest.get("dependencies", []):
+            expected_names = {"manifest.json", "bundle-manifest.json"}
+            identities = set()
+            if manifest.get("schema_version") != "evidence-bundle-manifest/v1" or not manifest.get("dependencies"):
+                raise ValueError("unsupported or empty bundle manifest")
+            for dependency in manifest["dependencies"]:
+                identity = dependency["content_identity"]
+                if identity in identities or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
+                    raise ValueError("invalid or duplicate bundle dependency")
+                identities.add(identity)
+                if manifest["completeness"] == "complete" and (
+                    dependency["materialized"] is not True or dependency["causal_complete"] is not True
+                ):
+                    raise ValueError("incomplete dependency in complete bundle")
                 if dependency.get("materialized"):
                     name = dependency["content_identity"].removeprefix("sha256:") + ".parquet"
+                    expected_names.add(name)
                     try:
-                        data = archive.read(name)
+                        length = archive.getinfo(name).file_size
+                        with archive.open(name) as member:
+                            digest = hashlib.file_digest(member, "sha256").hexdigest()
                     except KeyError as exc:
                         raise ValueError(f"bundle dependency missing: {name}") from exc
-                    if _sha256(data) != dependency["checksum_sha256"]:
+                    if length != dependency["byte_length"] or digest != dependency["checksum_sha256"]:
                         raise ValueError(f"bundle dependency checksum mismatch: {name}")
+            if set(names) != expected_names:
+                raise ValueError("undeclared bundle members")
     except zipfile.BadZipFile as exc:
         raise ValueError("bundle manifest is missing") from exc
     bundle_id = manifest["bundle_id"]
     cache_root.mkdir(parents=True, exist_ok=True)
-    cached_path = cache_root / f"{bundle_id}.zip"
-    cached_path.write_bytes(bundle_path.read_bytes())
+    cached_path = cache_root / (bundle_id.removeprefix("sha256:") + ".zip")
+    # Stage and recheck the actual copied bytes before exposing the cache entry.
+    with tempfile.NamedTemporaryFile(dir=cache_root, delete=False) as staged:
+        staged_path = Path(staged.name)
+    try:
+        with bundle_path.open("rb") as source, staged_path.open("wb") as target:
+            while block := source.read(1024 * 1024):
+                target.write(block)
+            target.flush()
+            os.fsync(target.fileno())
+        if _sha256_file(staged_path) != expected_checksum_sha256:
+            raise ValueError("staged bundle checksum mismatch")
+        staged_path.replace(cached_path)
+    finally:
+        staged_path.unlink(missing_ok=True)
     return EvidenceCacheEntry(
         schema_version="evidence-cache-entry/v1",
         bundle_id=bundle_id,

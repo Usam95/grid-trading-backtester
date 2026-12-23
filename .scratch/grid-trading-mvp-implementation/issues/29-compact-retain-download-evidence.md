@@ -6,6 +6,26 @@
 
 **Status:** claimed
 
+## Answer — Local retention and offload verification checkpoint
+
+On the af6bdbd1 baseline the five Ticket 29 test modules and
+`gridlab/tests/test_ticket23_runtime_health.py` passed 55 cases. Ruff passed
+on the changed Python files. The optional diagnostic sink runs on a bounded
+queue with failure and drop counts. Tests cover elapsed expiry, merged
+incident windows, exact depth bytes, incomplete windows and altered manifests.
+
+Compaction now compares ordered JSONL rows with the actual raw source, checks
+both files again at expiry and refuses replacement path reuse. Three
+regressions failed before those protections. Replay-required artifacts
+retain their raw copy pending verified object versions, successful reader
+checks, catalogue acknowledgement and backup coverage. The offload test
+uses a separate local directory as the remote fixture. Bundle admission
+checks the member inventory and staged bytes before atomic cache replacement.
+
+The local retention criterion is verified. Full Studio download workflow,
+deployment wiring and remote provider behavior remain unverified. Keep
+the ticket claimed pending integration. Ticket 182 owns remote publication.
+
 ## Local diagnostic rotation checkpoint
 
 Added `gridlab.runtime.diagnostic_buffer.LocalDiagnosticBuffer` for a dedicated
@@ -44,7 +64,7 @@ Define bounded retention for logs, metrics and raw market data. Ticket 182 requi
 - [x] Compaction preserves every required type, value, count, identity, sequence, ordering, and manifest dependency and performs reader/checksum verification before raw replacement deletion.
 - [x] Journal/authoritative, promotion, one-year diagnostic, metrics, collected-log, local-buffer, and temporary evidence receive their exact retention classes and clocks.
 - [x] Content-identity references, open runs/incidents/reconciliations, activation/promotion authority, migrations/restores, and authenticated holds prevent premature expiry.
-- [ ] Local JSONL, collected diagnostics, metrics, and raw diff-depth obey their accepted bounded retention without becoming canonical authorities.
+- [x] Local JSONL, collected diagnostics, metrics, and raw diff-depth obey their accepted bounded retention without becoming canonical authorities.
 - [x] Deletion is planned, idempotent, audited with non-sensitive tombstones, and tracks provider-recoverable versus confirmed-expired state.
 - [x] Evidence bundles include exact content identities, checksums, source authority, schemas, retention/hold status, and causal completeness.
 - [x] Downloads verify before admission to the local cache; offline views identify cached source/time and never rewrite cloud authority.

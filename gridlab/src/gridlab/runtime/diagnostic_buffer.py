@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from gridlab.runtime.health import DiagnosticRecord, IncidentSeverity
+from gridlab.runtime.health import DiagnosticRecord, IncidentSeverity, redact_diagnostic_payload
 
 UTC = timezone.utc
 _SEGMENT = re.compile(r"diagnostic-(\d{8}T\d{12}Z)-([a-zA-Z0-9_]+)-(\d{8})\.jsonl(?:\.gz)?$")
@@ -72,9 +72,12 @@ class LocalDiagnosticBuffer:
 
         if not isinstance(record, DiagnosticRecord):
             raise TypeError("local diagnostic buffer accepts diagnostic records only")
+        body = asdict(record)
+        # Free-form messages can contain accidental credential-shaped values.
+        body["message"] = redact_diagnostic_payload({"message": record.message})["message"]
         data = (
             json.dumps(
-                asdict(record),
+                body,
                 default=lambda v: v.value if hasattr(v, "value") else str(v),
                 separators=(",", ":"),
                 ensure_ascii=False,
@@ -97,6 +100,13 @@ class LocalDiagnosticBuffer:
         if self.active is None:
             self._open(now)
         assert self.active is not None
+        # A failed write can leave a partial frame. Preserve it for inspection
+        # and refuse further appends instead of silently joining JSON records.
+        with self.active.open("rb") as stream:
+            if stream.seek(0, 2):
+                stream.seek(-1, 2)
+                if stream.read(1) != b"\n":
+                    raise ValueError("incomplete active diagnostic frame")
         with self.active.open("ab") as stream:
             stream.write(data)
             if record.severity in (IncidentSeverity.WARNING, IncidentSeverity.CRITICAL):

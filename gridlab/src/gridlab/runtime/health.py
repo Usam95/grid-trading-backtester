@@ -32,6 +32,8 @@ from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
 import re
+from queue import Empty, Full, Queue
+from threading import Event, Lock, Thread
 from typing import Any, Mapping, Protocol
 
 from gridlab.canonical._identity import content_identity
@@ -807,6 +809,21 @@ class DiagnosticRetentionPolicy:
             raise ValueError("diagnostic retention bounds must be positive")
 
 
+class DiagnosticSink(Protocol):
+    def append(self, record: DiagnosticRecord) -> None: ...
+
+    def close(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticSinkHealth:
+    configured: bool
+    write_failures: int
+    consecutive_failures: int
+    last_error_type: str | None
+    dropped_records: int
+
+
 class DiagnosticRing:
     """A bounded local diagnostic-rotation buffer.
 
@@ -816,23 +833,89 @@ class DiagnosticRing:
     retention profile rather than growing without bound.
     """
 
-    def __init__(self, policy: DiagnosticRetentionPolicy) -> None:
+    def __init__(self, policy: DiagnosticRetentionPolicy, *, sink: DiagnosticSink | None = None) -> None:
         self._policy = policy
         self._records: deque[DiagnosticRecord] = deque()
+        self._sink = sink
+        self._lock = Lock()
+        self._write_failures = 0
+        self._consecutive_failures = 0
+        self._last_error_type: str | None = None
+        self._dropped_records = 0
+        self._queue: Queue[DiagnosticRecord] = Queue(maxsize=policy.max_records)
+        self._closing = Event()
+        self._worker = Thread(target=self._deliver, args=(sink,), daemon=True) if sink is not None else None
+        if self._worker is not None:
+            self._worker.start()
 
     @staticmethod
     def _label(record: DiagnosticRecord) -> tuple[str, str]:
         return (record.dimension.value, record.incident_id or "")
 
     def append(self, record: DiagnosticRecord) -> None:
-        self._records.append(record)
-        while len(self._records) > self._policy.max_records:
-            self._records.popleft()
-        while self._distinct_label_count() > self._policy.max_distinct_label_combinations:
-            self._records.popleft()
+        if not isinstance(record, DiagnosticRecord):
+            raise TypeError("diagnostic ring accepts diagnostic records only")
+        with self._lock:
+            self._records.append(record)
+            while len(self._records) > self._policy.max_records:
+                self._records.popleft()
+            while self._distinct_label_count() > self._policy.max_distinct_label_combinations:
+                self._records.popleft()
+            if self._sink is not None:
+                try:
+                    self._queue.put_nowait(record)
+                except Full:
+                    self._dropped_records = min(2**63 - 1, self._dropped_records + 1)
+
+    def _deliver(self, sink: DiagnosticSink) -> None:
+        # Disk I/O never runs on the producer's execution path.
+        while not self._closing.is_set() or not self._queue.empty():
+            try:
+                record = self._queue.get(timeout=0.05)
+            except Empty:
+                continue
+            try:
+                sink.append(record)
+            except Exception as exc:
+                with self._lock:
+                    self._sink_failure(exc)
+            else:
+                with self._lock:
+                    self._consecutive_failures = 0
+                    self._last_error_type = None
+            finally:
+                self._queue.task_done()
+        try:
+            sink.close()
+        except Exception as exc:
+            with self._lock:
+                self._sink_failure(exc)
+
+    def _sink_failure(self, exc: Exception) -> None:
+        # Bound counters and retain only the exception class, never its message.
+        ceiling = 2**63 - 1
+        self._write_failures = min(ceiling, self._write_failures + 1)
+        self._consecutive_failures = min(ceiling, self._consecutive_failures + 1)
+        self._last_error_type = type(exc).__name__
+
+    def sink_health(self) -> DiagnosticSinkHealth:
+        """Observability only. This snapshot cannot authorize execution."""
+        with self._lock:
+            return DiagnosticSinkHealth(self._sink is not None, self._write_failures,
+                                        self._consecutive_failures, self._last_error_type,
+                                        self._dropped_records)
+
+    def close_sink(self) -> None:
+        with self._lock:
+            self._closing.set()
+            self._sink = None
+            worker = self._worker
+        if worker is not None:
+            worker.join(timeout=1)
 
     def _distinct_label_count(self) -> int:
         return len({self._label(record) for record in self._records})
 
     def records(self) -> tuple[DiagnosticRecord, ...]:
-        return tuple(self._records)
+        with self._lock:
+            return tuple(self._records)
