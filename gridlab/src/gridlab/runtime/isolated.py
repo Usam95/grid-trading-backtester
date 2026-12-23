@@ -3596,6 +3596,7 @@ class _PaperSafetyBatchHistory:
     simulator_version: _PaperSimulatorVersion | None = None
     simulator_candidate: EngineeringPaperSnapshotStore | None = None
     decoded_ingress: dict[str, RuntimeIngressItem] = field(default_factory=dict)
+    validated_outbox_rows: list[tuple[str]] | None = None
     allocation_snapshot: tuple[tuple[str, str], AllocationProjection] | None = None
 
     def allocation(self, journal: SQLiteAllocationJournal) -> AllocationProjection:
@@ -5261,13 +5262,20 @@ class SQLiteModeIsolatedRuntime:
         ):
             refuse("engineering_paper_current_safety_non_paper_command", "runtime_command_state")
         outbox_rows = connection.execute("SELECT intent_json FROM runtime_outbox").fetchall()
-        for (intent_json,) in outbox_rows:
-            outbox_intent = _decode_intent(json.loads(str(intent_json)))
-            if (
-                outbox_intent.environment != "ENGINEERING_PAPER"
-                or outbox_intent.schema_version != "runtime-command-intent/v2"
-            ):
-                refuse("engineering_paper_current_safety_non_paper_command", "runtime_outbox_state")
+        if batch_history is None or outbox_rows != batch_history.validated_outbox_rows:
+            for (intent_json,) in outbox_rows:
+                outbox_intent = _decode_intent(json.loads(str(intent_json)))
+                if (
+                    outbox_intent.environment != "ENGINEERING_PAPER"
+                    or outbox_intent.schema_version != "runtime-command-intent/v2"
+                ):
+                    refuse(
+                        "engineering_paper_current_safety_non_paper_command", "runtime_outbox_state"
+                    )
+            # Compare the complete persisted rows on each decision. A change
+            # within the transaction must still pass the full intent checks.
+            if batch_history is not None:
+                batch_history.validated_outbox_rows = outbox_rows
         if any(
             command.intent.command_kind is CommandIntentKind.BOOTSTRAP_BUY
             and command.lifecycle
