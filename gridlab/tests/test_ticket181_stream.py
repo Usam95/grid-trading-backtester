@@ -49,6 +49,27 @@ def test_stream_uses_one_production_connector_and_records_before_buffer(monkeypa
     assert closed == [True]
 
 
+def test_stop_records_tail_without_delivering_it(monkeypatch):
+    stop = threading.Event()
+    seen = []
+
+    class Connector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def records(self, **kwargs):
+            stop.set()
+            yield "pending"
+            yield "terminal"
+
+    monkeypatch.setattr(stream, "BinancePublicMarketDataConnector", Connector)
+    grid = SimpleNamespace(symbol="ETHUSDT", generation_identity="eth",
+                           configuration=SimpleNamespace(symbol="ETHUSDT"))
+    with stream.campaign_stream(grid, lambda: NOW, stop, lambda s, r: seen.append(r)) as (_, items):
+        assert list(items) == []
+    assert seen == ["pending", "terminal"]
+
+
 def test_recorder_failure_prevents_delivery_and_closes_transport(monkeypatch):
     closed = []
 

@@ -48,9 +48,14 @@ def campaign_stream(grid: PaperGridPlan, clock, stop_event, recorder):
         def recorded():
             source = connector.records(stop_event=stop_event, max_reconnects=0)
             try:
-                for record in source:
+                for position, record in enumerate(source, 1):
+                    if position > MAX_SOURCE_RECORDS:
+                        raise RuntimeError("Paper capture exceeded source record budget")
                     recorder(grid.symbol, record)
-                    yield record
+                    # Preserve the connector's terminal generation evidence even
+                    # after STOP, without forwarding further economic inputs.
+                    if not stop_event.is_set():
+                        yield record
             finally:
                 close = getattr(source, "close", None)
                 if callable(close):
