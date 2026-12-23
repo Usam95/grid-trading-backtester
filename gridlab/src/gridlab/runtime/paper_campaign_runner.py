@@ -111,4 +111,4 @@ def run_campaign(directory, prepared, *, confirmation, source_identity, build_id
         timer.cancel()
         session.stop(reason="campaign_exit")
         timer.join()
-        session.holdings()
+        session.reconcile_stop(prepared.clock.now)

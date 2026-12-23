@@ -265,7 +265,9 @@ class BinancePublicRuntimeRunner:
     ) -> BinanceRunnerResult:
         if operator_start_confirmed is not True:
             raise ValueError("explicit operator start confirmation is required")
-        if not isinstance(stop_event, threading.Event):
+        from multiprocessing.synchronize import Event as ProcessEvent
+
+        if not isinstance(stop_event, (threading.Event, ProcessEvent)):
             raise TypeError("an operator-controlled stop event is required")
         if type(max_records) is not int or max_records <= 0:
             raise ValueError("max_records must be a positive integer")

@@ -28,6 +28,7 @@ class PaperRuntimeSession:
         self._lock = RLock()
         self.stops = {p.symbol: Event() for p in preview.plans}
         self.runtimes = {}
+        self._run_ids = {}
         self._started = False
 
     def remaining(self):
@@ -97,6 +98,7 @@ class PaperRuntimeSession:
                     now=preview.decision_time,
                 )
                 session.runtimes[g.symbol] = grid
+                session._run_ids[g.symbol] = grid.seed.run_id
                 with session._transaction() as db:
                     db.execute(
                         "UPDATE grants SET run_id=? WHERE symbol=?", (grid.seed.run_id, g.symbol)
@@ -160,6 +162,37 @@ class PaperRuntimeSession:
                     totals[target.base_asset] = base
             return totals
 
+    def reconcile_stop(self, clock):
+        """Only after all writers exit, settle locally proven orders and audit the journals."""
+        from gridlab.runtime.paper_campaign_reconciliation import compare_paper_runtime_journal
+
+        with self._transaction() as db:
+            if db.execute("SELECT phase FROM campaign").fetchone() != ("stopped",):
+                raise ValueError("account STOP is required before settlement")
+            rows = db.execute("SELECT symbol,run_id,stopped FROM grants").fetchall()
+            if {s: run for s, run, stopped in rows if stopped == 1} != self._run_ids:
+                raise ValueError("Paper STOP grant binding mismatch")
+        self.holdings()
+        errors = []
+        for symbol, grid in self.runtimes.items():
+            try:
+                grid.runtime.recover(recovered_at=clock())
+                grid.runtime.settle_frozen_paper_stop(stopped_at=clock())
+                path = (self.directory / (symbol + ".sqlite3")).resolve()
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                    db.execute("BEGIN")
+                    comparison = compare_paper_runtime_journal(
+                        db, symbol=symbol, run_id=grid.seed.run_id
+                    )
+                if not comparison.reconciled:
+                    raise ValueError(f"unresolved Paper orders {comparison}")
+            except Exception as exc:
+                exc.add_note(f"Paper grid {symbol}")
+                errors.append(exc)
+        if errors:
+            raise ExceptionGroup("Paper STOP reconciliation incomplete", errors)
+        return self.holdings()
+
     def stop(self, symbol=None, *, reason="operator"):
         if symbol is not None and symbol not in self.stops:
             raise ValueError("unknown Paper grid")
@@ -191,9 +224,11 @@ class PaperRuntimeSession:
                     key not in self._grants
                     or phase != "ready"
                     or (key == symbol and stopped != 0)
-                    or run != self.runtimes[key].seed.run_id
+                    or run != self._run_ids[key]
                     or (grid_id, amount) != self._grants[key]
                     for key, phase, stopped, run, grid_id, amount in rows
                 ):
+                    raise RuntimeError("Paper dispatch fenced")
+                if self.stops[symbol].is_set() or self.remaining() <= 0:
                     raise RuntimeError("Paper dispatch fenced")
                 yield

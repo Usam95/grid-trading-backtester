@@ -6858,6 +6858,67 @@ class SQLiteModeIsolatedRuntime:
             return False
         return True
 
+    def settle_frozen_paper_stop(self, *, stopped_at: DomainTime) -> tuple[str, ...]:
+        """Settle proven, unpaired Paper orders after a durable dispatch fence.
+
+        Snapshot cancellation, ledger release and outbox changes share one
+        SQLite commit. Unknown effects and paired obligations stay frozen.
+        """
+        if self._seed.environment != "ENGINEERING_PAPER" or self._allocation_journal is None:
+            raise ValueError("Paper allocation required")
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = self._projection(connection)
+            epoch = prior.engineering_paper_active_epoch
+            if (prior.runtime_phase is not RuntimePhase.FROZEN_READY
+                    or not prior.dispatch_interlock_active or epoch is None
+                    or connection.execute("SELECT 1 FROM runtime_ingress WHERE processed=0").fetchone()):
+                raise ValueError("drained frozen Paper runtime required")
+            if any(c.lifecycle in {
+                CommandLifecycle.DISPATCHING, CommandLifecycle.OUTCOME_UNKNOWN,
+                CommandLifecycle.RECONCILING, CommandLifecycle.UNRESOLVED,
+            } for c in prior.command_states):
+                raise ValueError("ambiguous Paper effects require reconciliation")
+            allocation = self._allocation_journal._projection(connection)
+            event_id = content_identity("engineering-paper-frozen-stop/v1", {
+                "run": prior.run_id, "prior": prior.fingerprint,
+                "allocation": allocation.fingerprint, "at": stopped_at,
+            })
+            changed, _, batches, _ = self._cancel_eligible_paper_transition_orders(
+                connection, allocation=allocation, active_epoch=epoch, projection=prior,
+                transition_id=event_id, event_id=event_id, cancelled_at=stopped_at,
+            )
+            if not changed:
+                return ()
+            replacements = {}
+            for command in changed:
+                original = next(c for c in prior.command_states if c.command_id == command.command_id)
+                replacement = replace(command, last_reason=command.last_reason.replace(
+                    "paper_epoch_transition_", "paper_frozen_stop_"
+                ))
+                row = connection.execute(
+                    "UPDATE runtime_outbox SET lifecycle=?, venue_order_state=?, last_reason=?, "
+                    "last_event_id=? WHERE command_id=? AND lifecycle=? AND dispatch_attempts=? "
+                    "AND venue_order_id IS ? AND venue_order_state IS ? AND intent_json=?",
+                    (replacement.lifecycle.value,
+                     replacement.venue_order_state.value if replacement.venue_order_state else None,
+                     replacement.last_reason, event_id, original.command_id,
+                     original.lifecycle.value, original.dispatch_attempts, original.venue_order_id,
+                     original.venue_order_state.value if original.venue_order_state else None,
+                     _json(_encode_intent(original.intent))),
+                )
+                if row.rowcount != 1:
+                    raise ValueError("Paper STOP outbox binding mismatch")
+                replacements[command.command_id] = replacement
+            commands = tuple(replacements.get(c.command_id, c) for c in prior.command_states)
+            self._write_projection(connection, replace(
+                prior, command_states=commands,
+                replay_fingerprint=content_identity("engineering-paper-stop-settlement/v1", {
+                    "event": event_id, "batches": batches, "commands": tuple(replacements),
+                }),
+            ))
+            return tuple(replacements)
+
     def _cancel_eligible_paper_transition_orders(
         self,
         connection: sqlite3.Connection,
@@ -6866,7 +6927,7 @@ class SQLiteModeIsolatedRuntime:
         active_epoch: GridPlanEpoch,
         projection: RuntimeProjection,
         transition_id: str,
-        item: RuntimeIngressItem,
+        event_id: str,
         cancelled_at: DomainTime,
     ) -> tuple[tuple[ManagedCommandState, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
         """Cancel only proven open, unpaired Paper orders and settle in SQLite."""
@@ -6983,7 +7044,7 @@ class SQLiteModeIsolatedRuntime:
                     command,
                     lifecycle=CommandLifecycle.PROVEN_NO_EFFECT,
                     last_reason="paper_epoch_transition_suppressed_before_dispatch",
-                    last_event_id=item.event.event_id,
+                    last_event_id=event_id,
                 )
                 changed_commands.append(changed)
                 command_by_order[order.order_id] = changed
@@ -7054,7 +7115,7 @@ class SQLiteModeIsolatedRuntime:
                 lifecycle=CommandLifecycle.RESOLVED_ACCEPTED,
                 venue_order_state=VenueOrderState.CANCELLED,
                 last_reason="paper_epoch_transition_cancelled_and_settled",
-                last_event_id=item.event.event_id,
+                last_event_id=event_id,
             )
             changed_commands.append(changed)
             command_by_order[order.order_id] = changed
@@ -7084,7 +7145,7 @@ class SQLiteModeIsolatedRuntime:
                 command,
                 lifecycle=CommandLifecycle.PROVEN_NO_EFFECT,
                 last_reason="paper_epoch_transition_suppressed_before_dispatch",
-                last_event_id=item.event.event_id,
+                last_event_id=event_id,
             )
             if not any(item.command_id == command.command_id for item in changed_commands):
                 changed_commands.append(changed)
@@ -7974,7 +8035,7 @@ class SQLiteModeIsolatedRuntime:
                 active_epoch=active_epoch,
                 projection=entry.projection,
                 transition_id=transition_id,
-                item=item,
+                event_id=item.event.event_id,
                 cancelled_at=committed_at,
             )
             connection.execute("RELEASE paper_epoch_transition_cancellation")

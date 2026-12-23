@@ -1,7 +1,6 @@
 """Short production-public Engineering Paper diagnostics with local simulation only."""
 
 import argparse
-from contextlib import ExitStack
 from decimal import Decimal
 from pathlib import Path
 import platform
@@ -10,10 +9,10 @@ import uuid
 
 from gridlab.canonical._identity import content_identity
 from gridlab.runtime import paper_launch as launch
-from gridlab.runtime.paired_capture import capture_writer, verify_capture
+from gridlab.runtime.paired_capture import verify_capture
 from gridlab.runtime.paper_campaign_history import prepare_paper_campaign
 from gridlab.runtime.paper_campaign_preflight import PaperCampaignBudgets
-from gridlab.runtime.paper_campaign_runner import run_campaign
+from gridlab.runtime.paper_campaign_workers import run_isolated_campaign
 
 
 def main():
@@ -53,27 +52,13 @@ def main():
             "histories": {h.symbol: h.source_identity for h in prepared.histories},
         },
     )
-    with ExitStack() as stack:
-        writers = {
-            s: stack.enter_context(
-                capture_writer(
-                    args.directory / s,
-                    "production_public",
-                    s,
-                    hourly=True,
-                    utc_clock=lambda: prepared.clock.now().value,
-                )
-            )
-            for s in symbols
-        }
-        results = run_campaign(
-            args.directory / "runtime",
-            prepared,
-            confirmation=prepared.preview.digest,
-            source_identity=source,
-            build_identity=build,
-            recorder=lambda s, r: writers[s](r),
-        )
+    results = run_isolated_campaign(
+        args.directory / "runtime",
+        prepared,
+        confirmation=prepared.preview.digest,
+        source_identity=source,
+        build_identity=build,
+    )
     for symbol, result in results.items():
         print(
             symbol,
