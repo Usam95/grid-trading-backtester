@@ -42,7 +42,8 @@ from gridlab.runtime.market_data import MarketDataGeneration
 from gridlab.runtime.paper import PaperModeAdapter
 
 
-_PAPER_MARKET_BATCH_MAX_WAIT_SECONDS = 0.050
+# Let nearby depth and trade observations share a durable admission commit.
+_PAPER_MARKET_BATCH_MAX_WAIT_SECONDS = 0.100
 
 
 class _Connector(Protocol):
