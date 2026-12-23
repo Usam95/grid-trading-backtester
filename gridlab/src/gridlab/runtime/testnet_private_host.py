@@ -36,7 +36,7 @@ def reference_clock():
     offsets = [
         _sample(origin) for origin in ("https://www.microsoft.com", "https://www.google.com")
     ]
-    if abs(offsets[0] - offsets[1]) > 1.25 or max(map(abs, offsets)) > 30:
+    if abs(offsets[0] - offsets[1]) > 1.25 or max(map(abs, offsets)) > 60:
         raise RuntimeError("invalid or inconsistent UTC references")
     delta = timedelta(seconds=sum(offsets) / 2)
     print(

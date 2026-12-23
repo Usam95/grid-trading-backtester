@@ -9,6 +9,19 @@ def test_independent_clock(monkeypatch):
     assert abs((clock().value - datetime.now(timezone.utc)).total_seconds() - 5.4) < .1
 
 
+def test_independent_clock_accepts_bounded_offset_above_30_seconds(monkeypatch):
+    monkeypatch.setattr(host, "_sample", lambda url: 31.0 if "microsoft" in url else 31.4)
+    clock = host.reference_clock()
+    assert abs((clock().value - datetime.now(timezone.utc)).total_seconds() - 31.2) < .1
+
+
+@pytest.mark.parametrize("offset", [60.1, -60.1])
+def test_independent_clock_rejects_offsets_outside_new_bound(monkeypatch, offset):
+    monkeypatch.setattr(host, "_sample", lambda url: offset)
+    with pytest.raises(RuntimeError):
+        host.reference_clock()
+
+
 @pytest.mark.parametrize("offset", [7, 100, -100])
 def test_bad_clock(monkeypatch, offset):
     monkeypatch.setattr(host, "_sample", lambda url: 5 if "microsoft" in url else offset)
