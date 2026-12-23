@@ -4574,7 +4574,13 @@ class _BinanceGenerationObservationPipeline:
         *,
         check_depth_freshness: bool = True,
     ) -> tuple[BinanceConnectorRecord, ...]:
-        records = list(self._complete_rest_request(wait=False))
+        # A quiet notice queued by the previous frame predates any trade
+        # released by this tick. Deliver it before the recovery evidence.
+        records: list[BinanceConnectorRecord] = []
+        if self._quiet_notice is not None:
+            records.append(self._quiet_notice)
+            self._quiet_notice = None
+        records.extend(self._complete_rest_request(wait=False))
         if self._failure is None:
             self._check_aggregate_freshness()
             if check_depth_freshness:
