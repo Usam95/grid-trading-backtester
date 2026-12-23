@@ -43,6 +43,7 @@ def campaign_stream(grid: PaperGridPlan, clock, stop_event, recorder):
             aggregate_trade_rest_transport=transport,
             wall_clock=clock,
             generation_identity_factory=lambda: grid.generation_identity,
+            bootstrap_observer=lambda record: recorder(grid.symbol, record),
         )
 
         def recorded():

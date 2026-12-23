@@ -4538,6 +4538,7 @@ class _BinanceGenerationObservationPipeline:
         rest_executor: ThreadPoolExecutor,
         wall_clock: Callable[[], DomainTime],
         monotonic_clock: Callable[[], float],
+        bootstrap_observer: Callable[[BinanceAggregateTradeObservationRecord], None] | None = None,
     ) -> None:
         policy = config.aggregate_trade_reconciliation_policy
         if policy is None:
@@ -4548,6 +4549,7 @@ class _BinanceGenerationObservationPipeline:
         self._wall_clock = wall_clock
         self._monotonic = monotonic_clock
         self._rest_executor = rest_executor
+        self._bootstrap_observer = bootstrap_observer
         self._reconciler = BinanceAggregateTradeReconciler(
             symbol=config.symbol,
             policy=policy,
@@ -4780,11 +4782,28 @@ class _BinanceGenerationObservationPipeline:
         if request.disposition is BinanceAggregateTradeRestPollDisposition.INTERVAL_NOT_ELAPSED:
             return ()
 
+        bootstrap_before = self._reconciler._bootstrap_started
         outcome = self._poller.apply_request(request)
         if outcome.rest_page is None or outcome.reconciliation is None:
             raise RuntimeError("completed aggregate-trade REST request has no reconciliation")
         self._rest_page_attempted = True
         self._check_aggregate_snapshot(outcome.reconciliation.snapshot)
+        if (
+            self._bootstrap_observer is not None
+            and not bootstrap_before
+            and self._reconciler._bootstrap_started
+            and self._failure is None
+        ):
+            # Capture only the bounded, fresh tail of the validated latest page.
+            # These records never enter the canonical reconciliation output.
+            now = self._wall_clock().value
+            for observation in outcome.rest_page.observations[-128:]:
+                age = (now - observation.aggregate_trade.trade_time.value).total_seconds()
+                if -self.policy.max_exchange_future_skew_seconds <= age <= self.policy.max_aggregate_event_age_seconds:
+                    self._bootstrap_observer(BinanceAggregateTradeObservationRecord(
+                        generation=self.generation, policy_identity=self.policy.identity,
+                        observation=observation,
+                    ))
         records: list[BinanceConnectorRecord] = [
             BinanceAggregateTradeObservationRecord(
                 generation=self.generation,
@@ -4906,6 +4925,7 @@ class BinancePublicMarketDataConnector:
         sleeper: Callable[[float], None] | None = None,
         generation_identity_factory: Callable[[], str] | None = None,
         diagnostic_observer: Callable[[Mapping[str, int | str]], None] | None = None,
+        bootstrap_observer: Callable[[BinanceAggregateTradeObservationRecord], None] | None = None,
     ) -> None:
         self.config = config
         self._websocket_transport = websocket_transport or WebsocketsBinancePublicTransport()
@@ -4922,6 +4942,7 @@ class BinancePublicMarketDataConnector:
         self._monotonic = monotonic_clock or time.monotonic
         self._sleep = sleeper or time.sleep
         self._diagnostic_observer = diagnostic_observer
+        self._bootstrap_observer = bootstrap_observer
         if generation_identity_factory is not None:
             self._generation_identity_factory = generation_identity_factory
         elif config.market_data_environment is BinancePublicMarketDataEnvironment.TESTNET:
@@ -5143,6 +5164,7 @@ class BinancePublicMarketDataConnector:
                                 rest_executor=rest_executor,
                                 wall_clock=self._wall_clock,
                                 monotonic_clock=self._monotonic,
+                                bootstrap_observer=self._bootstrap_observer,
                             )
                             observation_generation_identity = (
                                 active_start.generation.source_identity
