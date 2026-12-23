@@ -22,6 +22,8 @@ from gridlab.canonical.values import ExactDecimal
 from gridlab.runtime.binance_public import (
     BinanceAggregateTradeObservationRecord,
     BinanceAggregateTradeRestObservation,
+    _aggregate_trade_rest_page_identity,
+    _aggregate_trade_rest_request_identity,
 )
 from gridlab.runtime.binance_safety_source import (
     BinanceExchangeInfoEvidenceV1,
@@ -2692,24 +2694,18 @@ def _validate_aggregate_trade_rest_observation(
     value: BinanceAggregateTradeRestObservation,
 ) -> None:
     trade = value.aggregate_trade
-    expected_request = content_identity(
-        "binance-aggregate-trade-rest-request/v1",
-        {
-            "endpoint": value.endpoint,
-            "symbol": trade.symbol,
-            "requested_from_id": value.requested_from_id,
-            "limit": value.limit,
-            "request_started_at": value.request_started_at,
-        },
+    expected_request = _aggregate_trade_rest_request_identity(
+        endpoint=value.endpoint,
+        symbol=trade.symbol,
+        requested_from_id=value.requested_from_id,
+        limit=value.limit,
+        request_started_at=value.request_started_at,
     )
-    expected_page = content_identity(
-        "binance-aggregate-trade-rest-page/v1",
-        {
-            "request_identity": expected_request,
-            "response_received_at": value.response_received_at,
-            "request_duration_seconds": value.request_duration_seconds,
-            "source_payload_sha256": value.page_source_payload_sha256,
-        },
+    expected_page = _aggregate_trade_rest_page_identity(
+        request_identity=expected_request,
+        response_received_at=value.response_received_at,
+        request_duration_seconds=value.request_duration_seconds,
+        source_payload_sha256=value.page_source_payload_sha256,
     )
     try:
         row = json.loads(value.source_row_payload)

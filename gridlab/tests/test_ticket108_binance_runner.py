@@ -341,7 +341,7 @@ def test_paper_keeps_book_tickers_out_of_the_durable_batch_boundary(monkeypatch,
     trade = aggregate_record(current_generation)
     records = [BinanceGenerationStarted(current_generation), trade, wire, trade, wire, trade]
     if urgent:
-        records.extend([trade] * 14)
+        records.extend([trade] * 46)
     now = DomainTime(NOW.value + timedelta(seconds=2.1)) if urgent else NOW
     ingress = BatchFakeIngress()
     runtime = BatchFakeRuntime()
@@ -353,10 +353,10 @@ def test_paper_keeps_book_tickers_out_of_the_durable_batch_boundary(monkeypatch,
         paper_adapter=PaperModeAdapter(), paper_market_policy=_market_policy(),
     )
     result = runner.run(
-        operator_start_confirmed=True, stop_event=threading.Event(), max_records=25, max_seconds=1,
+        operator_start_confirmed=True, stop_event=threading.Event(), max_records=60, max_seconds=1,
     )
     assert result.records_seen == len(records)
-    assert ingress.batch_sizes == ([16, 1] if urgent else [3])
+    assert ingress.batch_sizes == ([48, 1] if urgent else [3])
     assert runtime.batch_sizes == ingress.batch_sizes
     assert result.paper_dispatches == 0
 
