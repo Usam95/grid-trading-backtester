@@ -922,7 +922,11 @@ class BinancePublicRuntimeRunner:
                             (self._clock().value - event_time.value).total_seconds()
                             >= maximum_age - _PAPER_MARKET_BATCH_PROCESSING_RESERVE_SECONDS
                         )
-                    if len(pending_market_records) >= market_batch_size or (
+                    # Preserve the first guarded dispatch opportunity. A later
+                    # row in the same batch can otherwise freeze an intent
+                    # before its simulator acknowledgement can be processed.
+                    opening_grid = self._paper_dispatch_guard is not None and not paper_dispatches
+                    if opening_grid or len(pending_market_records) >= market_batch_size or (
                         trade_freshness_paused
                         and isinstance(record, BinanceAggregateTradeObservationRecord)
                     ) or near_freshness_deadline:
