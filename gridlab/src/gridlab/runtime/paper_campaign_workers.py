@@ -112,6 +112,7 @@ def run_isolated_campaign(
         required_launch_budgets, validate_paper_campaign_budgets,
     )
     from gridlab.runtime.paper_launch import _write_json_atomically
+    from gridlab.runtime.paper_opening_capture import write_opening_capture
 
     preview = prepared.preview
     validate_paper_campaign_budgets(preview.budgets, required_launch_budgets(len(preview.plans)))
@@ -138,6 +139,11 @@ def run_isolated_campaign(
         now=prepared.clock.now(),
     )
     with writer_lease(directory, "coordinator"):
+        try:
+            write_opening_capture(directory / "opening", prepared)
+        except BaseException:
+            session.stop(reason="opening_capture_failed")
+            raise
         session.on_ready = on_ready
         session.operator_id = operator_id
         if manifest is not None:

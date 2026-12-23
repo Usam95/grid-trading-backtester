@@ -27,6 +27,8 @@ def test_validated_bootstrap_tail_is_capture_only(monkeypatch):
     pipeline._reconciler = SimpleNamespace(_bootstrap_started=False)
     captured = []
     pipeline._bootstrap_observer = captured.append
+    pages = []
+    pipeline._page_observer = lambda generation, page: pages.append((generation, page))
     pipeline._wall_clock = lambda: DomainTime(now)
     pipeline.generation = SimpleNamespace(source_identity="generation")
     pipeline.policy = SimpleNamespace(identity="policy", max_exchange_future_skew_seconds=1,
@@ -43,6 +45,7 @@ def test_validated_bootstrap_tail_is_capture_only(monkeypatch):
 
     pipeline._poller = SimpleNamespace(apply_request=apply)
     dispatched = pipeline._complete_rest_request(wait=True)
+    assert pages[0][0] == "generation" and pages[0][1].observations == observations
     assert [r.observation.aggregate_trade.aggregate_id for r in captured] == [251, 252, 253]
     assert all(r.generation is pipeline.generation and r.policy_identity == "policy" for r in captured)
     assert [r.observation.aggregate_trade.aggregate_id for r in dispatched] == [253]

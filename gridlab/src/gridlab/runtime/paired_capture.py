@@ -18,19 +18,22 @@ from datetime import datetime
 from pathlib import Path
 
 from gridlab.canonical.events import DomainTime
+from gridlab.canonical._identity import content_identity
 
 from gridlab.runtime import binance_public as public
+from gridlab.runtime.capture_intervals import CaptureIntervals
 from gridlab.runtime.binance_safety_source import (
     BinanceSafetySourceCollector,
     UrllibBinanceSafetyRestTransport,
 )
 from gridlab.runtime.paired_experiment import manifest_identity
 from gridlab.runtime.hourly_capture import HourlyCapture, MAX_MANIFEST_BYTES, verified_lines
-from gridlab.runtime.paired_replay_codec import decode_payload, encode_payload
+from gridlab.runtime.paired_replay_codec import CapturedRestPage, _wire, decode_payload, encode_payload
 from gridlab.runtime.paper_clock import calibrate_paper_clock
 from gridlab.runtime.paper_launch import _market_data_config, _market_policy, _safety_source_policy
 
 _KINDS = {
+    CapturedRestPage: "rest_page",
     public.BinancePublicMarketEvent: "public_market",
     public.BinanceDepthSnapshotRecord: "depth_snapshot",
     public.BinanceDepthDerivedBBOObservationRecord: "derived_bbo",
@@ -40,7 +43,7 @@ _KINDS = {
     public.BinanceConnectorIncident: "source_incident",
 }
 _REQUIRED = {
-    "source_open", "source_close", "depth_snapshot", "derived_bbo", "rest_aggregate",
+    "source_open", "source_close", "depth_snapshot", "derived_bbo", "rest_aggregate", "rest_page",
     "market:TRADE", "market:AGGREGATE_TRADE", "market:KLINE", "market:BBO", "market:DEPTH_DIFF",
 }
 _MAX_BYTES = 64 * 1024 * 1024
@@ -62,10 +65,18 @@ def _finite_json_float(value):
     return result
 
 
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate public capture field")
+    return result
+
+
 def _checked_source(raw: str, digest: str) -> dict:
     if hashlib.sha256(raw.encode()).hexdigest() != digest:
         raise ValueError("public source digest mismatch")
-    return json.loads(raw)
+    return json.loads(raw, object_pairs_hook=_unique_fields, parse_constant=_reject_json_constant,
+                      parse_float=_finite_json_float)
 
 
 class _DiskIndex:
@@ -144,6 +155,7 @@ def _experiment_binding(manifest: dict, origin: str, symbol: str) -> dict:
     return {
         "manifest_identity": identity, "experiment_id": manifest["experiment_id"],
         "run_id": run["run_id"], "grid_id": grids[0]["grid_id"],
+        "market_generation_id": grids[0]["market_generation_id"],
     }
 
 
@@ -189,6 +201,9 @@ def capture_writer(path, origin, symbol, *, max_bytes=_MAX_BYTES, manifest=None,
         def write(record):
             nonlocal position, remaining
             kind = _KINDS[type(record)]
+            if (manifest is not None and kind == "source_open"
+                    and record.generation.source_identity != header["binding"]["market_generation_id"]):
+                raise ValueError("source generation conflicts with paired manifest")
             position += 1
             remaining = _append(output, {
                 "position": position, "offset_us": (time.monotonic_ns() - started) // 1_000,
@@ -237,12 +252,13 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
             if path.is_dir() else iter(resources.enter_context(path.open("rb")))
         )
         header_bytes = next(source, b"")
-        header = json.loads(header_bytes, parse_constant=_reject_json_constant,
+        header = json.loads(header_bytes, object_pairs_hook=_unique_fields, parse_constant=_reject_json_constant,
                             parse_float=_finite_json_float)
         total_bytes = len(header_bytes)
         if header["schema"] != "paired-public-capture/v1":
             raise ValueError("unsupported public capture schema")
         origin = public.BinancePublicMarketDataEnvironment(header["origin"])
+        intervals = CaptureIntervals(header["symbol"], origin.value)
         config = replace(
             _market_data_config(_market_policy()), symbol=header["symbol"],
             raw_trade_stream_enabled=True, market_data_environment=origin,
@@ -256,6 +272,10 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
             else "binance-testnet-public"
         )
         generation = None
+        page_rows = _DiskIndex(db, "page") if db is not None else {}
+        binding = header.get("binding")
+        if binding and manifest is None:
+            issues.add("paired manifest not supplied for verification")
         generation_open = False
         finished = False
         position = 0
@@ -264,19 +284,23 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
             total_bytes += len(raw)
             if total_bytes > (MAX_HOURLY_STREAM_BYTES if path.is_dir() else _MAX_BYTES):
                 raise ValueError("capture exceeds supported byte budget")
-            row = json.loads(raw, parse_constant=_reject_json_constant, parse_float=_finite_json_float)
+            row = json.loads(raw, object_pairs_hook=_unique_fields,
+                             parse_constant=_reject_json_constant, parse_float=_finite_json_float)
             if finished:
                 raise ValueError("records follow the capture trailer")
             if "end_position" in row:
-                if row["end_position"] != position:
+                if type(row["end_position"]) is not int or row["end_position"] != position:
                     raise ValueError("capture trailer does not match record count")
                 finished = True
                 continue
             position += 1
-            if row["position"] != position or row["offset_us"] < offset:
+            if (type(row["position"]) is not int or type(row["offset_us"]) is not int
+                    or row["position"] != position or row["offset_us"] < offset):
                 raise ValueError("public capture sequence or clock regressed")
             offset = row["offset_us"]
             kind = row["kind"]
+            if kind not in _KINDS.values():
+                raise ValueError("nonpublic record in public capture")
             body = decode_payload(kind, row["payload"])
             nested_generation = body.get("generation", {})
             if kind == "source_open":
@@ -285,6 +309,12 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
                 if generation is not None:
                     issues.add("multiple generations require continuity review")
                 generation = nested_generation["source_identity"]
+                if binding and binding.get("market_generation_id") != generation:
+                    raise ValueError("source generation conflicts with paired manifest")
+                if nested_generation["endpoint"] != config.websocket_endpoint:
+                    raise ValueError("source endpoint conflicts with origin")
+                if manifest and datetime.fromisoformat(nested_generation["started_at"]) > datetime.fromisoformat(manifest["starts_at"]):
+                    issues.add("source opened after experiment start")
                 depth_cursor = None
                 generation_open = True
             record_generation = body.get("generation_identity", nested_generation.get("source_identity"))
@@ -326,8 +356,30 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
                 depth_cursor = snapshot["last_update_id"]
                 if body["bridge_status"] != "ACCEPT":
                     issues.add("depth snapshot bridge unverified")
+            elif kind == "rest_page":
+                page = public.parse_binance_aggregate_trade_rest_page(
+                    public.BinanceHttpResponse(200, {}, body["source_payload"].encode()),
+                    symbol=header["symbol"], requested_from_id=body["requested_from_id"],
+                    limit=body["limit"], request_started_at=DomainTime(datetime.fromisoformat(body["request_started_at"])),
+                    response_received_at=DomainTime(datetime.fromisoformat(body["response_received_at"])),
+                    request_duration_seconds=body["request_duration_seconds"],
+                    max_response_bytes=config.max_aggregate_trade_response_bytes,
+                    market_data_environment=origin,
+                )
+                if encode_payload(kind, CapturedRestPage(generation, page)) != row["payload"]:
+                    raise ValueError("REST page conflicts with retained source")
+                for item in page.observations:
+                    if db is None and len(page_rows) >= MAX_VERIFICATION_IDS:
+                        raise ValueError("REST page index exceeds supported budget")
+                    key = f"{generation}/{page.page_identity}/{item.page_position}"
+                    page_rows.setdefault(key, content_identity("rest-page-row/v1", _wire(item)))
             elif kind == "rest_aggregate":
                 observation = body["observation"]
+                key = f"{generation}/{observation['page_identity']}/{observation['page_position']}"
+                if key not in page_rows:
+                    issues.add("REST observation lacks source page")
+                elif page_rows.setdefault(key, None) != content_identity("rest-page-row/v1", observation):
+                    raise ValueError("REST observation conflicts with page position")
                 expected_endpoint = (
                     public.BINANCE_AGGREGATE_TRADES_REST_ENDPOINT
                     if origin is public.BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
@@ -349,8 +401,11 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
                 issues.add(body["incident"]["kind"])
             elif kind == "source_close":
                 generation_open = False
+                if manifest and datetime.fromisoformat(nested_generation["ended_at"]) < datetime.fromisoformat(manifest["ends_at"]):
+                    issues.add("source closed before experiment end")
                 if body["quality"] != "HEALTHY":
                     issues.add("degraded source generation")
+            intervals.observe(kind, body, position, offset)
             counts[kind] += 1
         if db is not None:
             matches, match_count, missing, individual_gap, rest_gap = _disk_summary(db)
@@ -374,8 +429,12 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
     if rest_gap:
         issues.add("REST aggregate ID gap")
     issues.update(f"missing {kind}" for kind in _REQUIRED - counts.keys())
+    diagnostics = intervals.report()
+    if diagnostics["incident_counts"].get("divergent_duplicate"):
+        issues.add("divergent duplicate evidence")
     return {
         "origin": origin.value, "symbol": header["symbol"], "counts": dict(counts),
+        "intervals": diagnostics,
         "issues": sorted(issues), "binding": header.get("binding"),
         "matching_aggregate_ids": matches[:MAX_REPORTED_MATCHES] if db is not None else matches,
         "matching_aggregate_count": match_count,
@@ -396,17 +455,26 @@ def _capture(args: argparse.Namespace, manifest: dict | None) -> None:
     )
     stop = threading.Event()
     timer = threading.Timer(args.seconds, stop.set)
-    connector = public.BinancePublicMarketDataConnector(config, wall_clock=clock.now)
-    records = connector.records(stop_event=stop, max_reconnects=0)
     timer.start()
     try:
-        capture_records(
-            args.path, origin, args.symbol, records, manifest=manifest, hourly=args.hourly,
+        with capture_writer(
+            args.path, origin, args.symbol, manifest=manifest, hourly=args.hourly,
             utc_clock=lambda: clock.now().value,
-        )
+        ) as write:
+            connector = public.BinancePublicMarketDataConnector(
+                config, wall_clock=clock.now,
+                page_observer=lambda generation, page: write(CapturedRestPage(generation, page)),
+                bootstrap_observer=write,
+                generation_identity_factory=(
+                    (lambda: _experiment_binding(manifest, origin.value, args.symbol)["market_generation_id"])
+                    if manifest else None
+                ),
+            )
+            with closing(connector.records(stop_event=stop, max_reconnects=0)) as records:
+                for record in records:
+                    write(record)
     finally:
         stop.set()
-        records.close()
         timer.cancel()
 
 

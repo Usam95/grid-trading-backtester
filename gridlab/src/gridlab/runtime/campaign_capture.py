@@ -336,7 +336,8 @@ class CampaignCapture:
     def _capture(self, symbol: str) -> dict:
         from dataclasses import replace
 
-        from gridlab.runtime.paired_capture import capture_records, verify_capture
+        from gridlab.runtime.paired_capture import capture_writer, verify_capture
+        from gridlab.runtime.paired_replay_codec import CapturedRestPage
         from gridlab.runtime.paper_launch import _market_data_config, _market_policy
 
         policy = _market_policy()
@@ -349,21 +350,20 @@ class CampaignCapture:
             raw_trade_stream_enabled=True,
             market_data_environment=self.origin,
         )
-        connector = self.connector_factory(config, wall_clock=self.clock)
         path = self.directory / symbol
-        records = connector.records(stop_event=self.stop, max_reconnects=0)
-        try:
-            capture_records(
-                path,
-                self.origin,
-                symbol,
-                records,
-                max_bytes=self.max_public_bytes // (2 if self._inputs else 1) // len(self.symbols),
-                hourly=True,
-                utc_clock=(lambda: self.clock().value) if self.clock is not None else None,
+        with capture_writer(
+            path, self.origin, symbol,
+            max_bytes=self.max_public_bytes // (2 if self._inputs else 1) // len(self.symbols),
+            hourly=True,
+            utc_clock=(lambda: self.clock().value) if self.clock is not None else None,
+        ) as write:
+            connector = self.connector_factory(
+                config, wall_clock=self.clock, bootstrap_observer=write,
+                page_observer=lambda generation, page: write(CapturedRestPage(generation, page)),
             )
-        finally:
-            records.close()
+            with closing(connector.records(stop_event=self.stop, max_reconnects=0)) as records:
+                for record in records:
+                    write(record)
         return verify_capture(path)
 
     def __exit__(self, exc_type, exc_value, traceback):
@@ -384,10 +384,18 @@ class CampaignCapture:
                 self._inputs.__exit__(
                     RuntimeError if self.failed.is_set() else exc_type, exc_value, traceback
                 )
-            except Exception:
+                from gridlab.runtime.strategy_capture_check import verify_strategy_inputs
+                strategy = verify_strategy_inputs(self.directory / "strategy-inputs", self.symbols)
+            except Exception as exc:
+                strategy = {"complete": False, "error_type": type(exc).__name__}
                 self._fail()
             finally:
                 self._inputs = None
+            try:
+                with (self.directory / "strategy-coverage.json").open("x", encoding="utf-8") as file:
+                    json.dump(strategy, file, sort_keys=True, indent=2)
+            except OSError:
+                self._fail()
         try:
             if self._private is not None:
                 with self._private_lock:

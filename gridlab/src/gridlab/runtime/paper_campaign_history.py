@@ -20,6 +20,7 @@ from gridlab.runtime.binance_public import (
     UrllibBinancePublicKlineRestTransport,
 )
 from gridlab.runtime.binance_safety_source import (
+    BinanceServerTimeEvidenceV1,
     BinanceSafetyRestTransport,
     BinanceSafetySourceCollector,
     UrllibBinanceSafetyRestTransport,
@@ -51,6 +52,7 @@ class PreparedPaperCampaign:
     preview: CampaignPreview
     clock: PaperClock
     histories: tuple[_InitialKlineHistory, ...]
+    clock_samples: tuple[BinanceServerTimeEvidenceV1, ...] = ()
 
 
 def prepare_paper_campaign(
@@ -112,7 +114,14 @@ def prepare_paper_campaign(
     raw_collector = BinanceSafetySourceCollector(
         transport=safety_transport, policy=policy, clock=wall_clock
     )
-    clock = calibrate_paper_clock(raw_collector.sample_server_time, monotonic=monotonic)
+    clock_samples = []
+
+    def sample_clock():
+        evidence = raw_collector.sample_server_time()
+        clock_samples.append(evidence)
+        return evidence
+
+    clock = calibrate_paper_clock(sample_clock, monotonic=monotonic)
     collector = BinanceSafetySourceCollector(
         transport=safety_transport,
         policy=policy,
@@ -148,7 +157,7 @@ def prepare_paper_campaign(
         for h in histories
     )
     preview = preview_campaign(campaign, grids, warmups, budgets, clock.now(), duration_ms)
-    return PreparedPaperCampaign(preview, clock, tuple(histories))
+    return PreparedPaperCampaign(preview, clock, tuple(histories), tuple(clock_samples))
 
 
 def fetch_campaign_history(

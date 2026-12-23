@@ -37,6 +37,11 @@ def test_campaign_replays_consumed_pump_inputs_in_grid_order(tmp_path):
             grid.poll()
             assert grid.generation == "generation-1"
     rows = [json.loads(line) for line in verified_lines(root / "strategy-inputs")]
+    report = json.loads((root / "strategy-coverage.json").read_text())
+    assert report["positions"] == 4 and not report["complete"]
+    for symbol in symbols:
+        assert report["symbols"][symbol]["counts"]["market:TRADE"] == 1
+        assert "missing_terminal_boundary" in report["symbols"][symbol]["issues"]
     assert [row["position"] for row in rows] == [1, 2, 3, 4]
     assert [row["symbol"] for row in rows] == [s for s in symbols for _ in range(2)]
     for row in rows[1::2]:

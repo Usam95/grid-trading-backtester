@@ -220,3 +220,21 @@ duplicate JSON keys, mismatched bodies and byte exhaustion fail closed.
 Pytest emitted collection warnings for imported Testnet classes.
 Paired warmup through reconciliation, sustained capacity and Azure
 measurements remain unverified.
+
+### Answer — opening records and source verification (partial)
+
+Paper records its actual warmup, clock samples and opening inputs before
+worker dispatch. Testnet writes a separate strategy-coverage.json after
+sealing the consumed stream. Both the parallel public source and consumed
+strategy stream must be checked. Missing observations remain incomplete.
+Public capture retains full aggregate REST pages and binds observations
+to the cursor, source row and generation. An older recording without these
+pages cannot establish this proof. Verification indexes use temporary disk.
+
+The Ticket 180 modules plus Ticket 181 manifest and stream and Ticket 108
+Binance public tests passed 213 cases. Ruff passed on the changed Python
+files. Separate 12-second WSL BTCUSDT probes matched 560 production and
+six Testnet WebSocket aggregates against REST, recording 12 and 32 pages
+respectively. Both missed KLINE and Testnet also reported quiet aggregate
+intervals. These were unauthenticated checks with no orders. Neither proves
+continuous coverage, terminal reconciliation or pilot capacity.

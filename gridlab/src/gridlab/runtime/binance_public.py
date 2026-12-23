@@ -4539,6 +4539,7 @@ class _BinanceGenerationObservationPipeline:
         wall_clock: Callable[[], DomainTime],
         monotonic_clock: Callable[[], float],
         bootstrap_observer: Callable[[BinanceAggregateTradeObservationRecord], None] | None = None,
+        page_observer: Callable[[str, BinanceAggregateTradeRestPage], None] | None = None,
     ) -> None:
         policy = config.aggregate_trade_reconciliation_policy
         if policy is None:
@@ -4550,6 +4551,7 @@ class _BinanceGenerationObservationPipeline:
         self._monotonic = monotonic_clock
         self._rest_executor = rest_executor
         self._bootstrap_observer = bootstrap_observer
+        self._page_observer = page_observer
         self._reconciler = BinanceAggregateTradeReconciler(
             symbol=config.symbol,
             policy=policy,
@@ -4787,6 +4789,8 @@ class _BinanceGenerationObservationPipeline:
         if outcome.rest_page is None or outcome.reconciliation is None:
             raise RuntimeError("completed aggregate-trade REST request has no reconciliation")
         self._rest_page_attempted = True
+        if self._page_observer is not None:
+            self._page_observer(self.generation.source_identity, outcome.rest_page)
         self._check_aggregate_snapshot(outcome.reconciliation.snapshot)
         if (
             self._bootstrap_observer is not None
@@ -4926,6 +4930,7 @@ class BinancePublicMarketDataConnector:
         generation_identity_factory: Callable[[], str] | None = None,
         diagnostic_observer: Callable[[Mapping[str, int | str]], None] | None = None,
         bootstrap_observer: Callable[[BinanceAggregateTradeObservationRecord], None] | None = None,
+        page_observer: Callable[[str, BinanceAggregateTradeRestPage], None] | None = None,
     ) -> None:
         self.config = config
         self._websocket_transport = websocket_transport or WebsocketsBinancePublicTransport()
@@ -4943,6 +4948,7 @@ class BinancePublicMarketDataConnector:
         self._sleep = sleeper or time.sleep
         self._diagnostic_observer = diagnostic_observer
         self._bootstrap_observer = bootstrap_observer
+        self._page_observer = page_observer
         if generation_identity_factory is not None:
             self._generation_identity_factory = generation_identity_factory
         elif config.market_data_environment is BinancePublicMarketDataEnvironment.TESTNET:
@@ -5165,6 +5171,7 @@ class BinancePublicMarketDataConnector:
                                 wall_clock=self._wall_clock,
                                 monotonic_clock=self._monotonic,
                                 bootstrap_observer=self._bootstrap_observer,
+                                page_observer=self._page_observer,
                             )
                             observation_generation_identity = (
                                 active_start.generation.source_identity

@@ -63,6 +63,8 @@ def test_paired_workers_bind_confirmed_preview_before_start(tmp_path, count, mon
 
     monkeypatch.setattr(workers, "_supervise", supervised)
     assert workers.run_isolated_campaign(output, prepared, **facts, **kwargs) == manifest
+    from gridlab.runtime.paper_opening_capture import verify_opening_capture
+    assert verify_opening_capture(output/"opening", prepared)["preview_digest"] == prepared.preview.digest
     assert json.loads((output / "paired-binding.json").read_text())["manifest_identity"] == digest
 
 

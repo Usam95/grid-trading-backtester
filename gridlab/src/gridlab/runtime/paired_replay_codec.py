@@ -5,13 +5,14 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping
-from dataclasses import fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from typing import Any
 
 from gridlab.canonical._identity import content_identity, identity_payload
 from gridlab.canonical.events import CanonicalEvent
 from gridlab.runtime.binance_public import (
     BinanceAggregateTradeObservationRecord,
+    BinanceAggregateTradeRestPage,
     BinanceConnectorIncident,
     BinanceDepthDerivedBBOObservationRecord,
     BinanceDepthSnapshotRecord,
@@ -28,7 +29,23 @@ from gridlab.runtime.isolated import (
     OperatorCommandRequest, RuntimeIngressItem, RuntimeJournalEntry, _encode_ingress_item,
 )
 
+@dataclass(frozen=True, slots=True)
+class CapturedRestPage:
+    generation_identity: str
+    page: BinanceAggregateTradeRestPage
+
+    def identity_payload(self):
+        # Row objects are reconstructed from the exact source bytes on verification.
+        return {
+            "generation_identity": self.generation_identity,
+            "page_identity": self.page.page_identity,
+            "request_identity": self.page.request_identity,
+            **{f.name: getattr(self.page, f.name) for f in fields(self.page) if f.name != "observations"},
+        }
+
+
 _TYPES = {
+    "rest_page": CapturedRestPage,
     "public_market": BinancePublicMarketEvent,
     "rest_aggregate": BinanceAggregateTradeObservationRecord,
     "depth_snapshot": BinanceDepthSnapshotRecord,

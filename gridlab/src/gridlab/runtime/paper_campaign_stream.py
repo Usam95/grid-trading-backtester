@@ -20,6 +20,7 @@ from gridlab.runtime.paper_launch import (
 from gridlab.runtime.paper_market_buffer import buffer_paper_market_records
 from gridlab.runtime.paper_campaign_plan import PaperGridPlan
 from gridlab.runtime.paper_campaign_preflight import CAMPAIGN_SNAPSHOT_ATTEMPTS
+from gridlab.runtime.paired_replay_codec import CapturedRestPage
 
 
 @contextmanager
@@ -46,6 +47,9 @@ def campaign_stream(grid: PaperGridPlan, clock, stop_event, recorder):
             wall_clock=clock,
             generation_identity_factory=lambda: grid.generation_identity,
             bootstrap_observer=lambda record: recorder(grid.symbol, record),
+            page_observer=lambda generation, page: recorder(
+                grid.symbol, CapturedRestPage(generation, page)
+            ),
         )
 
         def recorded():

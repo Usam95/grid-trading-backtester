@@ -145,7 +145,7 @@ def test_capture_rejects_cross_symbol_and_preserves_partial_file_on_budget_failu
     assert "capture ended without a complete terminal boundary" in verify_capture(partial)["issues"]
 
 
-def test_testnet_rest_observation_has_testnet_provenance():
+def test_testnet_rest_observation_has_testnet_provenance(tmp_path):
     generation = next(_records()).generation
     now = generation.started_at
     response = public.BinanceHttpResponse(200, {}, json.dumps([
@@ -162,15 +162,41 @@ def test_testnet_rest_observation_has_testnet_provenance():
     production_page = public.parse_binance_aggregate_trade_rest_page(response, **arguments)
     assert testnet_page.endpoint == public.BINANCE_TESTNET_AGGREGATE_TRADES_REST_ENDPOINT
     assert testnet_page.request_identity != production_page.request_identity
+    from gridlab.runtime.paired_replay_codec import CapturedRestPage
+
+    path = tmp_path / "rest"
+    record = public.BinanceAggregateTradeObservationRecord(
+        generation, "sha256:policy", testnet_page.observations[0],
+    )
+    origin = public.BinancePublicMarketDataEnvironment.TESTNET
+    page = CapturedRestPage(generation.source_identity, testnet_page)
+    capture_records(path, origin, "BTCUSDT", [next(_records()), page, record], hourly=True)
+    report = verify_capture(path)
+    assert report["counts"]["rest_page"] == 1
+    assert "missing rest_page" not in report["issues"]
+    _, _, raw, *_ = verified_lines(path)
+    assert json.loads(raw)["payload"]["body"]["source_payload"] == testnet_page.source_payload
+    missing = tmp_path / "missing"
+    capture_records(missing, origin, "BTCUSDT", [next(_records()), record])
+    assert "missing rest_page" in verify_capture(missing)["issues"]
     with pytest.raises(ValueError, match="endpoint conflicts"):
         public.BinanceAggregateTradeObservationRecord(
             generation, "sha256:policy", production_page.observations[0],
         )
 
 
+def test_manifest_generation_cannot_be_substituted(tmp_path):
+    from test_ticket179_paired_experiment import manifest
+    plan = manifest()
+    path = tmp_path / "wrong-generation"
+    origin = public.BinancePublicMarketDataEnvironment.TESTNET
+    with pytest.raises(ValueError, match="generation"):
+        capture_records(path, origin, "BTCUSDT", _records(), manifest=plan)
+
+
 def test_campaign_fanout_keeps_symbols_and_worker_failure_separate(tmp_path):
     class RecordedConnector:
-        def __init__(self, config, *, wall_clock):
+        def __init__(self, config, *, wall_clock, bootstrap_observer, page_observer):
             self.symbol = config.symbol
 
         def records(self, *, stop_event, max_reconnects):
@@ -193,7 +219,7 @@ def test_campaign_fanout_keeps_symbols_and_worker_failure_separate(tmp_path):
 
 def test_private_recorder_failure_latches_account_stop_in_sqlite(tmp_path, monkeypatch):
     class QuietConnector:
-        def __init__(self, config, *, wall_clock):
+        def __init__(self, config, *, wall_clock, bootstrap_observer, page_observer):
             self.symbol = config.symbol
 
         def records(self, *, stop_event, max_reconnects):
