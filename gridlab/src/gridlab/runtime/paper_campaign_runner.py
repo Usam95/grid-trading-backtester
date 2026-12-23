@@ -10,6 +10,9 @@ from gridlab.runtime.paper_campaign_coverage import PaperGridCoverage
 from gridlab.runtime.paper_campaign_safety import campaign_safety_transport
 from gridlab.runtime.paper_campaign_stream import campaign_stream
 from gridlab.runtime.paper_campaign_session import PaperRuntimeSession
+from gridlab.runtime.paper_campaign_preflight import (
+    required_launch_budgets, validate_paper_campaign_budgets,
+)
 
 
 def _run_grid(session, prepared, history, recorder):
@@ -99,6 +102,7 @@ def _run_grid(session, prepared, history, recorder):
 def run_campaign(directory, prepared, *, confirmation, source_identity, build_identity, recorder):
     """Run all confirmed grids once. Duration includes opening and market warmup."""
     preview = prepared.preview
+    validate_paper_campaign_budgets(preview.budgets, required_launch_budgets(len(preview.plans)))
     if not callable(recorder) or len(prepared.histories) != len(preview.warmups):
         raise ValueError("missing Paper recorder or history")
     for history, warmup in zip(prepared.histories, preview.warmups, strict=True):

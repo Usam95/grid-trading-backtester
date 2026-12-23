@@ -40,6 +40,7 @@ def test_stream_uses_one_production_connector_and_records_before_buffer(monkeypa
     assert seen == [("BTCUSDT", item) for item in (start, wire, trade, depth)]
     config, kwargs = settings[0]
     assert config.symbol == "BTCUSDT"
+    assert config.max_snapshot_attempts == 2
     assert (
         config.market_data_environment
         is public.BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC

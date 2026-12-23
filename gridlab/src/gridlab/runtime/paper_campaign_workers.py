@@ -62,18 +62,19 @@ def _attach(directory, prepared, binding, runs, deadline, symbol, stops):
     return session
 
 
-def _worker(directory, prepared, binding, runs, deadline, history):
+def _worker(directory, prepared, binding, runs, deadline, history, manifest=None):
     with writer_lease(directory, history.symbol):
-        return _run_owned_grid(directory, prepared, binding, runs, deadline, history)
+        return _run_owned_grid(directory, prepared, binding, runs, deadline, history, manifest)
 
 
-def _run_owned_grid(directory, prepared, binding, runs, deadline, history):
+def _run_owned_grid(directory, prepared, binding, runs, deadline, history, manifest=None):
     symbol = history.symbol
     session = _attach(directory, prepared, binding, runs, deadline, symbol, _worker_stops)
     with capture_writer(
         directory.parent / symbol,
         "production_public",
         symbol,
+        manifest=manifest,
         hourly=True,
         utc_clock=lambda: prepared.clock.now().value,
     ) as write:
@@ -100,8 +101,27 @@ def _run_owned_grid(directory, prepared, binding, runs, deadline, history):
         )
 
 
-def run_isolated_campaign(directory, prepared, *, confirmation, source_identity, build_identity):
+def run_isolated_campaign(
+    directory, prepared, *, confirmation, source_identity, build_identity,
+    pairing=None, paired_confirmation=None,
+):
+    from gridlab.runtime.paper_campaign_manifest import prepare_paired_manifest
+    from gridlab.runtime.paper_campaign_preflight import (
+        required_launch_budgets, validate_paper_campaign_budgets,
+    )
+    from gridlab.runtime.paper_launch import _write_json_atomically
+
     preview = prepared.preview
+    validate_paper_campaign_budgets(preview.budgets, required_launch_budgets(len(preview.plans)))
+    manifest = None
+    if pairing is not None:
+        manifest, digest = prepare_paired_manifest(
+            prepared, source_identity=source_identity, build_identity=build_identity, **pairing
+        )
+        if digest != paired_confirmation:
+            raise ValueError("invalid paired confirmation")
+    elif paired_confirmation is not None:
+        raise ValueError("paired confirmation requires paired inputs")
     for history, warmup in zip(prepared.histories, preview.warmups, strict=True):
         if history.symbol != warmup.symbol or history.candles != warmup.candles:
             raise ValueError("Paper history binding changed")
@@ -116,10 +136,21 @@ def run_isolated_campaign(directory, prepared, *, confirmation, source_identity,
         now=prepared.clock.now(),
     )
     with writer_lease(directory, "coordinator"):
-        return _supervise(ctx, session, prepared)
+        if manifest is not None:
+            try:
+                paper = manifest["runs"]["ENGINEERING_PAPER"]
+                if session._run_ids != {g["symbol"]: g["runtime_run_id"] for g in paper["grids"]}:
+                    raise ValueError("paired journal identity mismatch")
+                _write_json_atomically(directory / "paired-binding.json", {
+                    "manifest_identity": digest, "paper": paper,
+                })
+            except BaseException:
+                session.stop(reason="paired_binding_failed")
+                raise
+        return _supervise(ctx, session, prepared, manifest)
 
 
-def _supervise(ctx, session, prepared):
+def _supervise(ctx, session, prepared, manifest=None):
     directory = session.directory
     session.stops = {symbol: ctx.Event() for symbol in session.stops}
     timer = Timer(max(0, session.remaining()), session.stop, kwargs={"reason": "deadline"})
@@ -140,6 +171,7 @@ def _supervise(ctx, session, prepared):
                     session._run_ids,
                     session._deadline,
                     h,
+                    manifest,
                 )
                 for h in prepared.histories
             }

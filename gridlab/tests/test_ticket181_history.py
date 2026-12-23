@@ -112,6 +112,22 @@ def test_real_preview_binds_distinct_public_history_and_rules(count):
     assert all(len(h.candles) == 5 for h in prepared.histories)
 
 
+def test_five_grid_launch_counts_public_requests_beyond_aggregate_trades():
+    from dataclasses import replace
+    from gridlab.runtime.paper_campaign_preflight import required_launch_budgets
+
+    required = required_launch_budgets(5)
+    assert required.rest_weight_per_minute == 3 + 5 * (960 + 2 * 50 + 4 * 21 + 23 + 3)
+    assert required.connections == 25
+    transport = PublicFixture()
+    for field in ("rest_weight_per_minute", "connections"):
+        opts = options(transport)
+        opts["budgets"] = replace(required, **{field: getattr(required, field) - 1})
+        with pytest.raises(ValueError, match=field):
+            prepare_paper_campaign("campaign", {s: Decimal(75) for s in SYMBOLS}, **opts)
+    assert not transport.calls
+
+
 def test_invalid_requests_fail_before_transport_and_testnet_is_rejected():
     transport = PublicFixture()
     with pytest.raises(ValueError):

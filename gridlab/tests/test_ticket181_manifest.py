@@ -16,6 +16,56 @@ from test_ticket181_plan import warmup
 from test_ticket181_preflight import BUDGET, NOW, grid
 
 
+@pytest.mark.parametrize("count", [1, 2, 5])
+def test_paired_workers_bind_confirmed_preview_before_start(tmp_path, count, monkeypatch):
+    import json
+    from decimal import Decimal
+    from gridlab.runtime import paper_campaign_workers as workers
+    from gridlab.runtime.paper_campaign_manifest import prepare_paired_manifest
+    from test_ticket179_paired_experiment import manifest as fixture
+    from test_ticket181_history import PublicFixture, SYMBOLS, options, prepare_paper_campaign
+
+    prepared = prepare_paper_campaign(
+        "campaign", {s: Decimal(75) for s in SYMBOLS[:count]}, **options(PublicFixture())
+    )
+    run = fixture()["runs"]["TESTNET"]
+    run["grids"] = [
+        dict(run["grids"][0], symbol=s, grid_id="testnet-grid-"+s, epoch_id="epoch-"+s,
+             market_generation_id="generation-"+s) for s in SYMBOLS[:count]
+    ]
+    facts = dict(source_identity="sha256:" + "f"*64, build_identity="sha256:" + "e"*64)
+    pair = dict(experiment_id="paired", testnet_run=run, dependency_digest="sha256:" + "c"*64)
+    manifest, digest = prepare_paired_manifest(prepared, **facts, **pair)
+    assert digest == manifest_identity(manifest)
+    paper = manifest["runs"]["ENGINEERING_PAPER"]
+    assert paper["preview_digest"] == prepared.preview.digest
+    assert [g["quote_holdings"] for g in paper["grids"]] == ["75"] * count
+    assert len({g["runtime_run_id"] for g in paper["grids"]}) == count
+    assert Decimal(paper["reserved_outside_grids"]) == 25 * count
+    if count == 5:
+        preflight = replace(prepared.preview.preflight, capital=Decimal(499), unallocated=Decimal(124))
+        underfunded = replace(prepared, preview=replace(prepared.preview, preflight=preflight))
+        with pytest.raises(ValueError, match="allocation cannot cover"):
+            prepare_paired_manifest(underfunded, **facts, **pair)
+    output = tmp_path / "runtime"
+    kwargs = dict(confirmation=prepared.preview.digest, pairing=pair, paired_confirmation=digest)
+    with pytest.raises(ValueError, match="paired confirmation"):
+        workers.run_isolated_campaign(output, prepared, **kwargs,
+            **dict(facts, build_identity="sha256:" + "a"*64))
+    assert not output.exists()
+
+    def supervised(ctx, session, prepared, manifest):
+        assert session._run_ids == {
+            g["symbol"]: g["runtime_run_id"] for g in manifest["runs"]["ENGINEERING_PAPER"]["grids"]
+        }
+        session.stop(reason="test")
+        return manifest
+
+    monkeypatch.setattr(workers, "_supervise", supervised)
+    assert workers.run_isolated_campaign(output, prepared, **facts, **kwargs) == manifest
+    assert json.loads((output / "paired-binding.json").read_text())["manifest_identity"] == digest
+
+
 def test_manifest_binds_real_paper_plan_and_preserves_supplied_testnet():
     btc = grid("BTC", "400")
     preflight = preflight_paper_campaign((btc,), now=NOW, budgets=BUDGET)

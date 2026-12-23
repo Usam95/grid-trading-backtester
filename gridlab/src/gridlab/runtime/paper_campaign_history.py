@@ -30,7 +30,7 @@ from gridlab.runtime.paper_campaign_preflight import (
     SUPPORTED_SYMBOLS,
     PaperCampaignBudgets,
     PaperGridPreflight,
-    required_paper_campaign_budgets,
+    required_launch_budgets,
     validate_paper_campaign_budgets,
 )
 from gridlab.runtime.paper_clock import PaperClock, calibrate_paper_clock
@@ -94,7 +94,7 @@ def prepare_paper_campaign(
         )
     ):
         raise ValueError("infeasible Paper duration or allocation")
-    required = required_paper_campaign_budgets(len(symbols))
+    required = required_launch_budgets(len(symbols))
     validate_paper_campaign_budgets(budgets, required)
     if safety_transport is None:
         safety_transport = UrllibBinanceSafetyRestTransport()

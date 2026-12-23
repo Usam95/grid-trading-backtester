@@ -19,6 +19,7 @@ from gridlab.runtime.paper_launch import (
 )
 from gridlab.runtime.paper_market_buffer import buffer_paper_market_records
 from gridlab.runtime.paper_campaign_plan import PaperGridPlan
+from gridlab.runtime.paper_campaign_preflight import CAMPAIGN_SNAPSHOT_ATTEMPTS
 
 
 @contextmanager
@@ -34,6 +35,7 @@ def campaign_stream(grid: PaperGridPlan, clock, stop_event, recorder):
         _market_data_config(_market_policy()),
         symbol=grid.symbol,
         raw_trade_stream_enabled=True,
+        max_snapshot_attempts=CAMPAIGN_SNAPSHOT_ATTEMPTS,
         market_data_environment=BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC,
     )
     transport = PersistentBinancePublicAggregateTradesRestTransport()

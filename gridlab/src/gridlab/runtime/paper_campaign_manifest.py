@@ -96,6 +96,9 @@ def build_paired_paper_manifest(
     ):
         raise ValueError("Paper plans and openings must uniquely cover preflight grids")
     grids = []
+    reserve_required = Decimal(0)
+    if preflight.unallocated + sum(g.allocation for g in preflight.grids) != preflight.capital:
+        raise ValueError("Paper capital does not reconcile")
     for grid, rules in zip(preflight.grids, preflight.rules, strict=True):
         plan = by_id[grid.grid_id]
         state = states[grid.grid_id]
@@ -128,11 +131,14 @@ def build_paired_paper_manifest(
             )
         ):
             raise ValueError("opening state conflicts with fresh Paper allocation")
+        assumptions = epoch.plan.allocation_assumptions
+        reserve = plan.configuration.fee_reserve.decimal
+        reserve_required += reserve
         if (
-            plan.configuration.maximum_quote_capital.decimal < grid.allocation
-            or epoch.plan.allocation_assumptions.quote_allocation.decimal
-            + epoch.plan.allocation_assumptions.fee_reserve.decimal
-            > grid.allocation
+            assumptions.fee_reserve.decimal != reserve
+            or assumptions.quote_allocation.decimal > grid.allocation
+            or grid.allocation + reserve > plan.configuration.maximum_quote_capital.decimal
+            or reserve_required > preflight.unallocated
         ):
             raise ValueError("Paper allocation cannot cover the derived plan")
         if type(state.random_seed) is not int:
@@ -183,4 +189,56 @@ def build_paired_paper_manifest(
         "runs": {"ENGINEERING_PAPER": paper_run, "TESTNET": deepcopy(testnet_run)},
         "symbol_pairs": [list(pair) for pair in symbol_pairs],
     }
+    return manifest, manifest_identity(manifest)
+
+
+def prepare_paired_manifest(
+    prepared, *, source_identity, build_identity, dependency_digest, experiment_id, testnet_run
+):
+    """Derive the fresh Paper side from the same seed inputs used when opening journals."""
+    from gridlab.runtime.paper_campaign_runtime import _grid_options
+
+    preview = prepared.preview
+    contexts = {}
+    openings = []
+    for grant in preview.preflight.grids:
+        _, _, context, _, _ = _grid_options(
+            preview=preview, symbol=grant.symbol, source_identity=source_identity,
+            build_identity=build_identity, now=preview.decision_time,
+        )
+        contexts[grant.symbol] = context
+        # The deterministic simulator consumes no random draws.
+        openings.append(PaperOpeningState(grant.grid_id, {
+            "base_holdings": format(context.initial_base_holdings.decimal, "f"),
+            "quote_holdings": format(context.initial_quote_holdings.decimal, "f"),
+            "grid_allocation": format(context.quote_allocation_commitment.decimal, "f"),
+            "reservations": [], "open_orders": [], "inventory_lots": [],
+        }, 0))
+    clock = prepared.clock
+    manifest, _ = build_paired_paper_manifest(
+        experiment_id=experiment_id,
+        starts_at=preview.decision_time.value,
+        ends_at=preview.decision_time.value + timedelta(milliseconds=preview.duration_ms),
+        preflight=preview.preflight, plans=preview.plans, openings=tuple(openings),
+        paper=PaperRunMetadata(
+            preview.campaign, preview.digest, build_identity, dependency_digest,
+            {plan.symbol: plan.execution_policy.identity for plan in preview.plans},
+            clock.report()["source"], clock.uncertainty // timedelta(microseconds=1),
+        ),
+        testnet_run=testnet_run, symbol_pairs=tuple((s, s) for s in contexts),
+    )
+    run = manifest["runs"]["ENGINEERING_PAPER"]
+    run.update(
+        source_identity=source_identity, preview_digest=preview.digest,
+        clock_samples=list(clock.sample_identities),
+        capital=format(preview.preflight.capital, "f"),
+        unallocated=format(preview.preflight.unallocated, "f"),
+        reserved_outside_grids=format(sum(
+            plan.configuration.fee_reserve.decimal for plan in preview.plans
+        ), "f"),
+    )
+    for grid in run["grids"]:
+        context = contexts[grid["symbol"]]
+        grid["runtime_run_id"] = context.run_id
+        grid["allocation_id"] = context.allocation_id
     return manifest, manifest_identity(manifest)

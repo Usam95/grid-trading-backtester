@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -13,6 +13,7 @@ from gridlab.runtime.paper_clock_venue import production_venue_rules_from_exchan
 from gridlab.runtime.paper_launch import (
     MAX_BUFFERED_MARKET_BYTES,
     MAX_BUFFERED_MARKET_FRAMES,
+    PAPER_SAFETY_REFRESH_SECONDS,
     SHAKEDOWN_CAPITAL,
     SHAKEDOWN_FEE_RESERVE,
     SHAKEDOWN_PRINCIPAL,
@@ -70,6 +71,30 @@ def required_paper_campaign_budgets(symbol_count: int) -> PaperCampaignBudgets:
         ),
         queue_bytes=symbol_count
         * (config.max_buffered_bytes + ingress.max_bytes + MAX_BUFFERED_MARKET_BYTES),
+    )
+
+
+CAMPAIGN_SNAPSHOT_ATTEMPTS = 2
+
+
+def required_launch_budgets(symbol_count: int) -> PaperCampaignBudgets:
+    """Include auxiliary public routes before I/O, preserving legacy preview identities."""
+    base = required_paper_campaign_budgets(symbol_count)
+    config = _market_data_config(_market_policy())
+    if config.depth_snapshot_limit > 1000 or config.max_reconnects != 0:
+        raise ValueError("unbudgeted Paper market configuration")
+    # Binance Spot GET time=1, exchangeInfo=20, klines=2, depth(1000)=50.
+    # Charge all startup calls in the same minute as the maximum polling load.
+    calibration = 3
+    initial = 20 + 1 + 2
+    handoff_backfill = 1 + 2
+    safety = (1 + 60 // PAPER_SAFETY_REFRESH_SECONDS) * (1 + 20)
+    auxiliary = initial + handoff_backfill + safety + CAMPAIGN_SNAPSHOT_ATTEMPTS * 50
+    return replace(
+        base,
+        # WebSocket, aggregate REST, depth, time, and rules or candle REST.
+        connections=5 * symbol_count,
+        rest_weight_per_minute=base.rest_weight_per_minute + calibration + symbol_count * auxiliary,
     )
 
 

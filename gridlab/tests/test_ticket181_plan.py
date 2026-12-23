@@ -76,6 +76,8 @@ def test_five_grids_use_distinct_prices_and_generations():
     plans = build_paper_campaign_plans(preflight, windows, now=NOW)
     assert [p.configuration.symbol for p in plans] == [g.symbol for g in grids]
     assert len({p.activation.epoch.epoch_id for p in plans}) == 5
+    prices = [tuple(r.price.decimal for r in p.activation.epoch.plan.rungs) for p in plans]
+    assert all(max(lower) < min(upper) for lower, upper in zip(prices, prices[1:]))
     assert [p.activation.epoch.observation.reference_price.decimal for p in plans] == [
         Decimal(100 * i) for i in range(1, 6)
     ]

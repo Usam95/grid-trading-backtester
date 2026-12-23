@@ -26,19 +26,24 @@ def exact(value):
     return ExactDecimal.parse(value, kind="native_asset_quantity")
 
 
-def state(account):
+def state(account, symbol=SYMBOL):
     with account._transaction() as (db, _, _, _, runs):
-        return account._state(db, SYMBOL, runs[SYMBOL])
+        return account._state(db, symbol, runs[symbol])
 
 
 def open_buy(tmp_path):
     account = PaperCampaignAccount.create(
         tmp_path / "account.db", "campaign", Decimal("500"), {SYMBOL: RUN}
     )
+    return fund_buy(account, SYMBOL, RUN)
+
+
+def fund_buy(account, symbol, run):
+    base = symbol[:-4]
     account.post(
         allocation_funding_batch(
-            run_id=RUN,
-            allocation_id=SYMBOL,
+            run_id=run,
+            allocation_id=symbol,
             grid_plan_epoch_id=EPOCH,
             source_event_id="fund",
             event_time=TIME,
@@ -48,8 +53,8 @@ def open_buy(tmp_path):
     )
     account.post(
         managed_order_state_batch(
-            run_id=RUN,
-            allocation_id=SYMBOL,
+            run_id=run,
+            allocation_id=symbol,
             grid_plan_epoch_id=EPOCH,
             source_event_id="accept",
             event_time=TIME,
@@ -58,7 +63,7 @@ def open_buy(tmp_path):
             rung_id="rung:buy",
             side="BUY",
             state=ManagedOrderState.ACTIVE,
-            base_asset="BTC",
+            base_asset=base,
             quote_asset="USDT",
             requested_base_quantity=exact("1"),
             fixed_quote_principal=exact("100"),
@@ -71,24 +76,60 @@ def open_buy(tmp_path):
     )
     account.post(
         reserve_paper_order(
-            allocation=state(account),
+            allocation=state(account, symbol),
             epoch_id=EPOCH,
             source_event_id="reserve",
             event_time=TIME,
             order_id="buy",
             reservation_id="reservation",
             side="BUY",
-            base_asset="BTC",
+            base_asset=base,
             quote_asset="USDT",
             requested_base_quantity=exact("1"),
             fixed_quote_principal=exact("100"),
-            fee_asset="BTC",
+            fee_asset=base,
             fee_rate=ExactDecimal.parse("0", kind="rate"),
             lot_id="lot:buy",
             origin_epoch_id=EPOCH,
         )
     )
     return account
+
+
+def test_simultaneous_paired_closes_and_duplicate_delivery(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    runs = {SYMBOL: RUN, "ETHUSDT": "run:eth"}
+    account = PaperCampaignAccount.create(tmp_path / "both.db", "campaign", Decimal(1000), runs)
+    barrier = Barrier(2)
+    for symbol, run in runs.items():
+        fund_buy(account, symbol, run)
+        prior = state(account, symbol)
+        fill = settle_paper_execution(allocation=prior, execution=PaperCampaignExecution(
+            "buy", "fill:buy", "event:buy", TIME, exact("1"), exact("100"),
+            symbol[:-4], exact("0.01"), True,
+        ))
+        account.post(reserve_follow_on_in_fill(
+            allocation=prior, batch=fill, fee_asset="USDT", fee_rate=ExactDecimal.parse("0", kind="rate")
+        ))
+    assert account.holdings() == {"BTC": Decimal(".99"), "ETH": Decimal(".99"), "USDT": Decimal(800)}
+
+    def close(symbol):
+        prior = state(account, symbol)
+        order = prior.pair_obligations[0].paired_order_id
+        fill = settle_paper_execution(allocation=prior, execution=PaperCampaignExecution(
+            order, "fill:sell", "event:sell", TIME, exact("0.99"), exact("108.9"),
+            "USDT", exact("0.1089"), True,
+        ))
+        barrier.wait(timeout=10)
+        account.post(fill)
+        return len(account.post(fill).completed_cycles)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(close, runs)) == [1, 1]
+    assert account.holdings() == {"USDT": Decimal("1017.5822")}
+    assert PaperCampaignAccount.recover(account.path, "campaign").holdings() == account.holdings()
 
 
 def test_partial_then_cancel_preserves_owned_base_and_releases_quote(tmp_path):

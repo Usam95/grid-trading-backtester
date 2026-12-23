@@ -4,16 +4,16 @@
 
 **Blocked by:** 108, 179
 
-**Status:** claimed
+**Status:** resolved
 
 ## Objective and acceptance
 
 Extend the bounded local Engineering Paper composition beyond the single BTCUSDT preset. Reuse canonical decision and accounting logic and the Testnet campaign patterns. Keep the existing Ticket 108 diagnostic independently runnable.
 
-- [ ] Support one, two and five concurrent symbol grids with separate market generations, warmups, price/quantity filters, timers, grid plan epochs, policies and evidence. Use one authoritative simulated account with per-grid allocation and a shared quote asset. Reject unsupported mappings and infeasible allocations before START.
-- [ ] Durably reserve and settle base and quote assets and fees exactly once. Concurrent intents cannot overspend shared quote holdings, oversell base holdings or claim another grid’s inventory. Reconcile account totals to all grids, reserves and unallocated holdings after partial fills, paired rung sells, cancellations, stops and crashes.
-- [ ] Provide explicit preflight, confirmation, bounded duration, per-grid and account STOP, incident scope and frozen recovery. Account STOP dominates every grid. Preserve the three-second freshness checks, quiet-feed dispatch inhibition and separate active/paused coverage. Validate combined REST weight, connection and queue budgets before admitting symbols.
-- [ ] Prove single-grid parity, two grids competing for the last available allocation, divergent prices producing different decisions, one stale grid, simultaneous closes, restart with pending effects and five-symbol load. Verify zero credentials and zero venue dispatch. Emit the Ticket 179 manifest and capture interfaces for Ticket 183.
+- [x] Support one, two and five concurrent symbol grids with separate market generations, warmups, price/quantity filters, timers, grid plan epochs, policies and evidence. Use one authoritative simulated account with per-grid allocation and a shared quote asset. Reject unsupported mappings and infeasible allocations before START.
+- [x] Durably reserve and settle base and quote assets and fees exactly once. Concurrent intents cannot overspend shared quote holdings, oversell base holdings or claim another grid’s inventory. Reconcile account totals to all grids, reserves and unallocated holdings after partial fills, paired rung sells, cancellations, stops and crashes.
+- [x] Provide explicit preflight, confirmation, bounded duration, per-grid and account STOP, incident scope and frozen recovery. Account STOP dominates every grid. Preserve the three-second freshness checks, quiet-feed dispatch inhibition and separate active/paused coverage. Validate combined REST weight, connection and queue budgets before admitting symbols.
+- [x] Prove single-grid parity, two grids competing for the last available allocation, divergent prices producing different decisions, one stale grid, simultaneous closes, restart with pending effects and five-symbol load. Verify zero credentials and zero venue dispatch. Emit the Ticket 179 manifest and capture interfaces for Ticket 183.
 
 ## Implementation record
 
@@ -111,3 +111,37 @@ atomic rollback and refusal to release unknown dispatches. Paired capture
 and longer-duration qualification remain open.
 
 See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).
+
+## Answer
+
+The bounded local Engineering Paper composition supports one, two and five
+grids. Fixed grants, per-grid runtime journals and the account STOP fence
+reconcile against one simulated capital envelope. Unknown dispatches remain
+frozen. Tests for simultaneous BTC and ETH paired rung sells applied each
+close twice and recovered exactly 1017.5822 USDT from 1000 initial USDT,
+with one completed cycle per grid. These are synthetic settlement fixtures.
+
+`prepare_paired_manifest` derives the Paper descriptor from the confirmed
+preview, actual seed inputs, external fee reserves and calibration. Supply
+the independent Testnet descriptor, dependency digest and experiment ID.
+`run_isolated_campaign` accepts this pairing with its own digest in addition
+to the Paper confirmation. A changed build fails before directory creation.
+Each worker writes the manifest binding into its hourly capture. The
+coordinator stores the digest and Paper descriptor in paired-binding.json.
+Tests used a fixture Testnet descriptor and real Paper journal opening
+with supervision substituted. The public probes above were unpaired.
+
+Launch admission now includes calibration, exchange rules, initial candles,
+one handoff backfill, safety refreshes, aggregate polling and two bounded
+1000-level depth snapshot attempts. Five grids reserve 25 connections and
+5853 request weight per minute. This is a conservative Paper-only budget.
+The source weights follow Binance Spot [general](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/general)
+and [market](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/market)
+routes. Older preview identities remain readable for recovery.
+
+The history, preflight, runner, stream, manifest, workers and checkpoint
+modules passed 29 cases. Both plan cases passed, including distinct
+executable rung ranges. Five existing settlement cases passed and the
+new simultaneous close case passed after fixing its decimal fixture.
+No authenticated venue calls were made. Linux packaging belongs to 110,
+full paired capture to 180 and concurrent host qualification to 183.

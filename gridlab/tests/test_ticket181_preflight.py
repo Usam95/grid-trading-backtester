@@ -16,7 +16,7 @@ from gridlab.runtime.paper_campaign_preflight import (
 )
 
 NOW = DomainTime(datetime(2026, 12, 24, tzinfo=timezone.utc))
-BUDGET = PaperCampaignBudgets(5, 4800, 40000, 256 * 1024 * 1024)
+BUDGET = PaperCampaignBudgets(25, 5853, 40000, 256 * 1024 * 1024)
 
 
 @pytest.mark.parametrize("count", [1, 2, 5])
