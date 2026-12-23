@@ -6,6 +6,10 @@
 
 **Status:** ready-for-agent
 
+## Concurrent Azure collection scope
+
+Coordinate measurement with 184 and identify every workload by its exact profile, VM, build and capture settings. Reuse matching evidence only. Engineering Paper overlap alone cannot satisfy formal Production-Data Paper acceptance. Retain the existing capacity verdicts and qualification requirements.
+
 - [ ] The runner seals exact Bicep, release, configuration, schema, permission, network, storage, secret, monitoring, dataset, and tool identities before mutation.
 - [ ] Explicit checkpoints govern provisioning/apply, Testnet plan authorization, candidate-VM restart, destructive test setup, and cleanup.
 - [ ] Access/isolation, static outbound identity, venue permissions, Storage/Key Vault boundaries, secret negatives, alerts/dead-man, backup/restore, replay, reconciliation, and frozen recovery are verified end to end.

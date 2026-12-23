@@ -6,6 +6,10 @@
 
 **Status:** resolved
 
+## Concurrent Azure collection scope
+
+The recorded resolution leaves the non-blocking backup cadence criterion unchecked. Ticket 183 measures that behavior for both journals under load and 184 verifies off-host restore, fencing and frozen recovery. Preserve the original resolution and its scope.
+
 - [ ] A changed authoritative state triggers complete online backup at the accepted nominal cadence without blocking safety-critical processing.
 - [x] Only a complete uploaded, checksum-verified, reader-verified, catalogued package with exact schema/release/dependency identities counts as a recoverable point.
 - [x] Protected-position lag is measured against committed application history and raises the accepted protection failure before exceeding the 15-minute RPO.

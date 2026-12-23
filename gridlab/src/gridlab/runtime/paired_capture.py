@@ -1,0 +1,250 @@
+"""Bounded public-feed capture and offline verification for engineering runs."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import threading
+import time
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import replace
+from pathlib import Path
+
+from gridlab.runtime import binance_public as public
+from gridlab.runtime.binance_safety_source import (
+    BinanceSafetySourceCollector,
+    UrllibBinanceSafetyRestTransport,
+)
+from gridlab.runtime.paired_experiment import manifest_identity
+from gridlab.runtime.paired_replay_codec import decode_payload, encode_payload
+from gridlab.runtime.paper_clock import calibrate_paper_clock
+from gridlab.runtime.paper_launch import _market_data_config, _market_policy, _safety_source_policy
+
+_KINDS = {
+    public.BinancePublicMarketEvent: "public_market",
+    public.BinanceDepthSnapshotRecord: "depth_snapshot",
+    public.BinanceDepthDerivedBBOObservationRecord: "derived_bbo",
+    public.BinanceAggregateTradeObservationRecord: "rest_aggregate",
+    public.BinanceGenerationStarted: "source_open",
+    public.BinanceGenerationClosed: "source_close",
+    public.BinanceConnectorIncident: "source_incident",
+}
+_REQUIRED = {
+    "source_open", "source_close", "depth_snapshot", "derived_bbo", "rest_aggregate",
+    "market:TRADE", "market:AGGREGATE_TRADE", "market:KLINE", "market:BBO", "market:DEPTH_DIFF",
+}
+_MAX_BYTES = 64 * 1024 * 1024
+_TRADE_FIELDS = ("a", "p", "q", "f", "l", "T", "m")
+
+
+def _checked_source(raw: str, digest: str) -> dict:
+    if hashlib.sha256(raw.encode()).hexdigest() != digest:
+        raise ValueError("public source digest mismatch")
+    return json.loads(raw)
+
+
+def _observe_trade(index: dict, row: dict) -> None:
+    key = row["a"]
+    facts = tuple(row[field] for field in _TRADE_FIELDS)
+    if index.setdefault(key, facts) != facts:
+        raise ValueError("conflicting aggregate trade observations")
+
+
+def _append(output, value: dict, remaining: int) -> int:
+    encoded = json.dumps(value, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+    if len(encoded) > remaining:
+        raise RuntimeError("public capture exceeded its byte budget")
+    output.write(encoded)
+    return remaining - len(encoded)
+
+
+def _experiment_binding(manifest: dict, origin: str, symbol: str) -> dict:
+    identity = manifest_identity(manifest)
+    mode = "TESTNET" if origin == "testnet" else "ENGINEERING_PAPER"
+    run = manifest["runs"][mode]
+    grids = [grid for grid in run["grids"] if grid["symbol"] == symbol]
+    if len(grids) != 1:
+        raise ValueError("capture symbol is absent from the paired manifest")
+    return {
+        "manifest_identity": identity, "experiment_id": manifest["experiment_id"],
+        "run_id": run["run_id"], "grid_id": grids[0]["grid_id"],
+    }
+
+
+def capture_records(
+    path: Path,
+    origin: public.BinancePublicMarketDataEnvironment,
+    symbol: str,
+    records: Iterable[public.BinanceConnectorRecord],
+    *,
+    max_bytes: int = _MAX_BYTES,
+    manifest: dict | None = None,
+) -> None:
+    """Write one bounded, append-only stream. An interrupted file lacks its trailer."""
+    origin = public.BinancePublicMarketDataEnvironment(origin)
+    if type(max_bytes) is not int or not 1 <= max_bytes <= _MAX_BYTES:
+        raise ValueError("invalid public capture byte budget")
+    header: dict[str, object] = {
+        "schema": "paired-public-capture/v1", "origin": origin.value, "symbol": symbol,
+    }
+    if manifest is not None:
+        header["binding"] = _experiment_binding(manifest, origin.value, symbol)
+    with path.open("xb") as output:
+        remaining = _append(output, header, max_bytes)
+        position = 0
+        started = time.monotonic_ns()
+        for record in records:
+            kind = _KINDS[type(record)]
+            position += 1
+            remaining = _append(output, {
+                "position": position, "offset_us": (time.monotonic_ns() - started) // 1_000,
+                "kind": kind, "payload": encode_payload(kind, record),
+            }, remaining)
+        _append(output, {"end_position": position}, remaining)
+
+
+def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
+    """Verify source binding, integrity, coverage and terminal record."""
+    if path.stat().st_size > _MAX_BYTES:
+        raise ValueError("capture exceeds supported byte budget")
+    counts: Counter[str] = Counter()
+    issues: set[str] = set()
+    stream_trades: dict = {}
+    rest_trades: dict = {}
+    with path.open("rb") as source:
+        header = json.loads(source.readline())
+        if header["schema"] != "paired-public-capture/v1":
+            raise ValueError("unsupported public capture schema")
+        origin = public.BinancePublicMarketDataEnvironment(header["origin"])
+        if manifest is not None and header.get("binding") != _experiment_binding(
+            manifest, origin.value, header["symbol"]
+        ):
+            raise ValueError("public capture does not match the paired experiment manifest")
+        expected_source = (
+            "binance-public" if origin is public.BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
+            else "binance-testnet-public"
+        )
+        generation = None
+        generation_open = False
+        finished = False
+        position = 0
+        offset = 0
+        for raw in source:
+            row = json.loads(raw)
+            if finished:
+                raise ValueError("records follow the capture trailer")
+            if "end_position" in row:
+                if row["end_position"] != position:
+                    raise ValueError("capture trailer does not match record count")
+                finished = True
+                continue
+            position += 1
+            if row["position"] != position or row["offset_us"] < offset:
+                raise ValueError("public capture sequence or clock regressed")
+            offset = row["offset_us"]
+            kind = row["kind"]
+            body = decode_payload(kind, row["payload"])
+            nested_generation = body.get("generation", {})
+            if kind == "source_open":
+                if generation_open or nested_generation["source_name"] != expected_source:
+                    raise ValueError("capture generation conflicts with origin or prior boundary")
+                if generation is not None:
+                    issues.add("multiple generations require continuity review")
+                generation = nested_generation["source_identity"]
+                generation_open = True
+            record_generation = body.get("generation_identity", nested_generation.get("source_identity"))
+            if not generation_open or record_generation != generation:
+                raise ValueError("record does not belong to an open capture generation")
+            for record in (body, body.get("source_event", {}), body.get("snapshot", {}),
+                           body.get("observation", {}).get("aggregate_trade", {})):
+                if record.get("symbol", header["symbol"]) != header["symbol"]:
+                    raise ValueError("wrong symbol in public capture")
+            if kind == "public_market":
+                raw_frame = _checked_source(body["source_payload"], body["source_payload_sha256"])
+                if body["kind"] == "AGGREGATE_TRADE":
+                    _observe_trade(stream_trades, raw_frame.get("data", raw_frame))
+                counts[f"market:{body['kind']}"] += 1
+            elif kind == "depth_snapshot":
+                snapshot = body["snapshot"]
+                _checked_source(snapshot["source_payload"], snapshot["source_payload_sha256"])
+                if body["bridge_status"] != "ACCEPT":
+                    issues.add("depth snapshot bridge unverified")
+            elif kind == "rest_aggregate":
+                observation = body["observation"]
+                expected_endpoint = (
+                    public.BINANCE_AGGREGATE_TRADES_REST_ENDPOINT
+                    if origin is public.BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
+                    else public.BINANCE_TESTNET_AGGREGATE_TRADES_REST_ENDPOINT
+                )
+                if observation["endpoint"] != expected_endpoint:
+                    raise ValueError("aggregate REST endpoint does not match capture origin")
+                trade = _checked_source(
+                    observation["source_row_payload"], observation["source_row_payload_sha256"]
+                )
+                if trade["a"] != observation["aggregate_trade"]["aggregate_id"]:
+                    raise ValueError("REST trade ID conflicts with normalized aggregate")
+                _observe_trade(rest_trades, trade)
+            elif kind == "source_incident":
+                issues.add(body["incident"]["kind"])
+            elif kind == "source_close":
+                generation_open = False
+                if body["quality"] != "HEALTHY":
+                    issues.add("degraded source generation")
+            counts[kind] += 1
+    if not finished or generation_open:
+        issues.add("capture ended without a complete terminal boundary")
+    overlap = stream_trades.keys() & rest_trades.keys()
+    if any(stream_trades[key] != rest_trades[key] for key in overlap):
+        raise ValueError("REST and WebSocket aggregate trades disagree")
+    if not overlap:
+        issues.add("no matching REST and WebSocket aggregate trades")
+    issues.update(f"missing {kind}" for kind in _REQUIRED - counts.keys())
+    return {
+        "origin": origin.value, "symbol": header["symbol"], "counts": dict(counts),
+        "issues": sorted(issues), "binding": header.get("binding"),
+        "matching_aggregate_ids": sorted(overlap),
+        "public_coverage_complete": not issues,
+    }
+
+
+def _capture(args: argparse.Namespace, manifest: dict | None) -> None:
+    collector = BinanceSafetySourceCollector(
+        transport=UrllibBinanceSafetyRestTransport(), policy=_safety_source_policy(),
+    )
+    clock = calibrate_paper_clock(collector.sample_server_time)
+    origin = public.BinancePublicMarketDataEnvironment(args.origin)
+    config = replace(
+        _market_data_config(_market_policy()), symbol=args.symbol,
+        raw_trade_stream_enabled=True, market_data_environment=origin,
+    )
+    stop = threading.Event()
+    timer = threading.Timer(args.seconds, stop.set)
+    connector = public.BinancePublicMarketDataConnector(config, wall_clock=clock.now)
+    records = connector.records(stop_event=stop, max_reconnects=0)
+    timer.start()
+    try:
+        capture_records(args.path, origin, args.symbol, records, manifest=manifest)
+    finally:
+        stop.set()
+        records.close()
+        timer.cancel()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path)
+    parser.add_argument("--origin", choices=[origin.value for origin in public.BinancePublicMarketDataEnvironment])
+    parser.add_argument("--symbol", default="BTCUSDT")
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--seconds", type=int, choices=range(1, 121), default=30)
+    args = parser.parse_args()
+    manifest = json.loads(args.manifest.read_text(encoding="utf-8")) if args.manifest else None
+    if args.origin:
+        _capture(args, manifest)
+    print(json.dumps(verify_capture(args.path, manifest=manifest), sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

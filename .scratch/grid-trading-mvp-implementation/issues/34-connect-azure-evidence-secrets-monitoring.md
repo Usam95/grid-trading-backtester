@@ -2,9 +2,19 @@
 
 **What to build:** Attach the accepted private-purpose ZRS Blob, Key Vault/managed-identity, off-VM recovery, monitoring, alerting, storage-growth, provider-recovery, and cost boundaries to the provisioned node while keeping Gateway, Paper, Testnet, and future live authority isolated.
 
-**Blocked by:** 23 — Explain runtime health, incidents and alerts; 29 — Compact, retain and download verified evidence; 30 — Create and restore verified recoverable points; 33 — Provision the secure minimal Azure node.
+**Blocked by:** Pilot requires 23, 29, 30, 33 pilot and 182. Formal acceptance requires 23, 29, 30 and formal 33.
 
 **Status:** ready-for-agent
+
+## Concurrent Azure collection scope
+
+### Pilot milestone for 184
+
+- [ ] Use 182’s publisher and downloader with private storage. Verify off-host checksums and frozen restore for each journal and a complete capture segment. Test independent heartbeat delivery, per-symbol continuity, backlog, disk reserve, archive lag and cost alerts without Studio.
+- [ ] Verify the exact Testnet secret scope and denial for Paper, capture and export processes, including access via host identity. Test restricted CLI access from the approved operator source. An isolation failure blocks 184.
+- [ ] Record actual release and host identifiers, storage and permission checks, alert receipt and recovery evidence here. Only this scoped milestone can unblock 184. Retain the full formal criteria below.
+
+### Formal acceptance
 
 - [ ] Blob and Key Vault data planes default-deny other networks and admit only the declared subnet/service-endpoint and exact RBAC identities.
 - [ ] New evidence publishes Hot ZRS into private purpose boundaries with versioning, 30-day soft deletion, container protection, resource delete lock, and rule-governed Cool transition.
