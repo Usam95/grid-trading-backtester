@@ -23,6 +23,8 @@ def test_real_isolated_grid_opening_allocations(tmp_path, count):
             now=NOW,
         )
         projection = runtime.runtime.allocation_projection()
+        policy = runtime.options["paper_capital_safety_policy"]
+        assert policy.source_commitment_value.decimal + policy.fee_reserve.decimal <= policy.capital_envelope.decimal
         assert projection.run_id == runtime.context.run_id
         assert projection.allocation_id == runtime.context.allocation_id
         assert projection.balance(grid.base_asset) == 0

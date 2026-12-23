@@ -87,7 +87,7 @@ def prepare_paper_campaign(
     if (
         type(duration_ms) is not int
         or not 1 <= duration_ms <= MAX_DURATION_MS
-        or sum(allocations.values()) > SHAKEDOWN_CAPITAL.decimal
+        or sum(allocations.values()) + len(symbols) * SHAKEDOWN_FEE_RESERVE.decimal > SHAKEDOWN_CAPITAL.decimal
         or any(
             v < 2 * SHAKEDOWN_PRINCIPAL.decimal + SHAKEDOWN_FEE_RESERVE.decimal
             for v in allocations.values()

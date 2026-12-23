@@ -85,7 +85,7 @@ def build_paper_campaign_plans(
                 base_asset=grid.base_asset,
                 quote_asset=grid.quote_asset,
                 maximum_quote_capital=ExactDecimal.parse(
-                    format(grid.allocation, "f"), kind="quote_quantity"
+                    format(grid.allocation + preset.fee_reserve.decimal, "f"), kind="quote_quantity"
                 ),
                 risk_profile_id=content_identity(
                     "engineering-paper-grid-risk-profile/v1",

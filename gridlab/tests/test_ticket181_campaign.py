@@ -10,7 +10,7 @@ from test_ticket181_preflight import BUDGET, NOW, grid
 
 
 def preview(count):
-    grids = tuple(grid(base, "100") for base in ("BTC", "ETH", "BNB", "SOL", "XRP")[:count])
+    grids = tuple(grid(base, "75") for base in ("BTC", "ETH", "BNB", "SOL", "XRP")[:count])
     return preview_campaign(
         "paper-test",
         grids,

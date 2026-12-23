@@ -135,7 +135,9 @@ def preflight_paper_campaign(
         ):
             raise ValueError("infeasible Paper grid allocation")
         total += grid.allocation
-    if total > capital:
+    # The canonical safety policy adds the reserve to committed principal.
+    # These amounts stay outside the journals and cannot fund another grid.
+    if total + len(grids) * SHAKEDOWN_FEE_RESERVE.decimal > capital:
         raise ValueError("Paper allocations exceed shared quote holdings")
     required = required_paper_campaign_budgets(len(grids))
     validate_paper_campaign_budgets(budgets, required)

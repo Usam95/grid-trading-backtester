@@ -70,7 +70,7 @@ def test_single_grid_matches_ticket108_canonical_activation():
 
 
 def test_five_grids_use_distinct_prices_and_generations():
-    grids = tuple(grid(base, "100") for base in ("BTC", "ETH", "SOL", "BNB", "XRP"))
+    grids = tuple(grid(base, "75") for base in ("BTC", "ETH", "SOL", "BNB", "XRP"))
     preflight = preflight_paper_campaign(grids, now=NOW, budgets=BUDGET)
     windows = tuple(warmup(g.symbol, Decimal(i)) for i, g in enumerate(grids, 1))
     plans = build_paper_campaign_plans(preflight, windows, now=NOW)

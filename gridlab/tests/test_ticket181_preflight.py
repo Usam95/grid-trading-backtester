@@ -41,7 +41,7 @@ def test_required_budgets_include_each_connector_ingress_and_runner_fifo(count):
     assert required.queue_bytes == count * (
         config.max_buffered_bytes + ingress.max_bytes + MAX_BUFFERED_MARKET_BYTES
     )
-    grids = tuple(grid(base) for base in ("BTC", "ETH", "SOL", "BNB", "XRP")[:count])
+    grids = tuple(grid(base, "75") for base in ("BTC", "ETH", "SOL", "BNB", "XRP")[:count])
     for field in ("queue_items", "queue_bytes"):
         with pytest.raises(ValueError, match=field):
             preflight_paper_campaign(
@@ -95,11 +95,17 @@ def grid(base, allocation="80"):
     return PaperGridPreflight(base, symbol, base, "USDT", Decimal(allocation), info)
 
 
+def test_five_grants_must_leave_separate_fee_reserves():
+    grids = tuple(grid(base, "100") for base in ("BTC", "ETH", "SOL", "BNB", "XRP"))
+    with pytest.raises(ValueError, match="shared quote"):
+        preflight_paper_campaign(grids, now=NOW, budgets=BUDGET)
+
+
 @pytest.mark.parametrize("count", [1, 2, 5])
 def test_preflight_validates_each_symbol_and_shared_capital(count):
-    grids = tuple(grid(base) for base in ("BTC", "ETH", "SOL", "BNB", "XRP")[:count])
+    grids = tuple(grid(base, "75") for base in ("BTC", "ETH", "SOL", "BNB", "XRP")[:count])
     result = preflight_paper_campaign(grids, now=NOW, budgets=BUDGET)
-    assert result.unallocated == Decimal(500 - 80 * count)
+    assert result.unallocated == Decimal(500 - 75 * count)
     assert len(result.rules) == count
     assert len({rule.source.stream for rule in result.rules}) == count
     assert result.budgets_required.connections == count

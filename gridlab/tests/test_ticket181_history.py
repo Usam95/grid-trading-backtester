@@ -100,7 +100,7 @@ def options(transport):
 def test_real_preview_binds_distinct_public_history_and_rules(count):
     transport = PublicFixture()
     prepared = prepare_paper_campaign(
-        "campaign", {s: Decimal(100) for s in SYMBOLS[:count]}, **options(transport)
+        "campaign", {s: Decimal(75) for s in SYMBOLS[:count]}, **options(transport)
     )
     assert isinstance(prepared.preview, CampaignPreview)
     assert [p.symbol for p in prepared.preview.plans] == list(SYMBOLS[:count])

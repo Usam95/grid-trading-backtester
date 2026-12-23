@@ -36,7 +36,7 @@ def main():
     args.directory.mkdir(exist_ok=False)
     prepared = prepare_paper_campaign(
         "probe-" + uuid.uuid4().hex,
-        {s: Decimal(100) for s in symbols},
+        {s: Decimal(75) for s in symbols},
         budgets=PaperCampaignBudgets(5, 4800, 40000, 256 * 1024 * 1024),
         duration_ms=90000,
     )
@@ -83,7 +83,8 @@ def main():
             result.records_seen,
             result.trade_freshness_pauses,
         )
-        print(verify_capture(args.directory / symbol))
+        report = verify_capture(args.directory / symbol)
+        print(report["counts"], report["issues"], report["public_coverage_complete"])
 
 
 if __name__ == "__main__":

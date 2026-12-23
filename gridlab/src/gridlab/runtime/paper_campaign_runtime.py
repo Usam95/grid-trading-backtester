@@ -129,7 +129,7 @@ def _grid_options(
         quote_asset=grid.quote_asset,
         source_commitment_identity=source,
         source_commitment_value=quote,
-        capital_envelope=quote,
+        capital_envelope=plan.configuration.maximum_quote_capital,
         fee_reserve=plan.configuration.fee_reserve,
         projected_obligation_fees=ExactDecimal.parse("1", kind="quote_quantity"),
         projected_terminal_fees=ExactDecimal.parse("1", kind="quote_quantity"),
