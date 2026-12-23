@@ -832,8 +832,19 @@ def test_observation_pipeline_stop_tick_skips_only_depth_freshness(monkeypatch) 
 
         records = pipeline.tick(check_depth_freshness=False)
 
+        previous_quiet_notice = object()
+        recovered_trade = object()
+        monkeypatch.setattr(pipeline, "_quiet_notice", previous_quiet_notice)
+        monkeypatch.setattr(
+            pipeline, "_complete_rest_request", lambda *, wait: (recovered_trade,)
+        )
+        assert pipeline.tick(check_depth_freshness=False) == (
+            previous_quiet_notice,
+            recovered_trade,
+        )
+
     assert records == ()
-    assert aggregate_checks == [True]
+    assert aggregate_checks == [True, True]
     assert depth_checks == []
     assert not pipeline.failed
 
