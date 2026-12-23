@@ -196,7 +196,7 @@ from gridlab.runtime.contracts import (
     make_testnet_ingress_item as make_testnet_ingress_item,
 )
 
-MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 48
+MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE = 128
 UTC = timezone.utc
 
 

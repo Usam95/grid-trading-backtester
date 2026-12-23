@@ -1666,7 +1666,7 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
     original_ingress_policy = ingress_policy
     monkeypatch.setitem(
         globals(), "ingress_policy",
-        lambda: original_ingress_policy(max_items=64, max_bytes=1024 * 1024),
+        lambda: original_ingress_policy(max_items=160, max_bytes=2 * 1024 * 1024),
     )
     booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
     previous_allocation = booted.runtime.allocation_projection()
@@ -1676,7 +1676,7 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
             generation=booted.generation, policy=booted.market_policy, price="200",
             event_time=at, aggregate_id=aggregate_id,
         )
-        for aggregate_id in range(24, 72)
+        for aggregate_id in range(24, 152)
     )
     assert all(
         receipt.admitted for receipt in booted.ingress.admit_batch(records, clock=lambda: at)
@@ -1690,7 +1690,7 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
         return decode_intent(payload)
 
     monkeypatch.setattr(isolated, "_decode_intent", count_decode)
-    entries = booted.runtime.process_next_batch(max_items=48, clock=lambda: at)
+    entries = booted.runtime.process_next_batch(max_items=128, clock=lambda: at)
 
     assert decoded_intents < len(entries)
     assert tuple(entry.item.aggregate_trade_observation for entry in entries) == records
@@ -1706,7 +1706,7 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
             "SELECT payload FROM engineering_paper_snapshots"
         ).fetchone()[0])
     assert snapshot.engineering_seen_aggregate_ids == ()
-    assert snapshot.engineering_sequences_by_generation == ((booted.generation.source_identity, 71),)
+    assert snapshot.engineering_sequences_by_generation == ((booted.generation.source_identity, 151),)
     restored = PaperSimulationEngine.restore(snapshot)
     assert restored.process_market_event(records[0]) == ()
     assert restored.snapshot() == snapshot
