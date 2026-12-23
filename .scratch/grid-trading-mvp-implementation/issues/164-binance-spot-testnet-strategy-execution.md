@@ -7,7 +7,7 @@
 
 Preserve authenticated execution, generation, custody, STOP and predecessor evidence for 183. The six-hour Testnet result is a baseline for campaign behavior. Its disabled trade streams leave market recording to 180. Verify that recorder backpressure and Paper failures cannot authorize, duplicate or renew Testnet submissions.
 **Blocked by:** None
-**Related background:** [Ticket 27 — Testnet adapter](27-qualify-binance-testnet-adapter.md) (resolved); [Ticket 108 — isolated ENGINEERING_PAPER runtime](108-implement-isolated-engineering-paper-runtime.md) (claimed, unresolved; this ticket does not accept or close it).
+**Related background:** [Ticket 27 — Testnet adapter](27-qualify-binance-testnet-adapter.md) and [Ticket 108 — isolated ENGINEERING_PAPER runtime](108-implement-isolated-engineering-paper-runtime.md) are resolved.
 
 ## User-visible outcome
 
@@ -396,3 +396,13 @@ terminal check found zero open orders and unchanged balances.
 recovery verification. The stopped allocation remains preserved.
 The six-hour order-enabled decision is NO-GO.
 [Real-feed observation report](../../../analysis-reports/testnet/ticket-164-six-hour-endurance-report.md#real-feed-order-disabled-observation-on-december-11-2026)
+
+## Answer — Six-hour five-symbol baseline on 2026-12-23
+
+The [campaign report](../../../analysis-reports/testnet/five-symbol-six-hour-results-2026-12-23.md)
+records 21,600 seconds on main revision 73726e71. STOP at deadline
+reconciled with zero unexplained differences and zero unsettled deltas.
+All five report hashes matched the retained local evidence. Monitoring
+recorded 99.167519% simultaneous readiness, below threshold, and the
+first-hour checkpoint failed. There were no fills or completed cycles.
+This adds endurance evidence only. Ticket 164 remains claimed.

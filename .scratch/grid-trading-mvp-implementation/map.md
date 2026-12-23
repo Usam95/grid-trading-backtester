@@ -17,7 +17,7 @@ Simulator replay and comparison UI are deferred. Collection starts at warmup.
 | --- | --- | --- |
 | [179 — Define paired experiments and the replay input contract](issues/179-define-paired-experiment-and-capture-contract.md) | None | Resolved |
 | [180 — Record replay inputs for Paper and Testnet](issues/180-record-replay-inputs-for-paper-and-testnet.md) | 179 | Open, blocked |
-| [181 — Run multi-symbol Engineering Paper with shared allocation](issues/181-run-multi-symbol-engineering-paper.md) | 108, 179 | Open, blocked |
+| [181 — Run multi-symbol Engineering Paper with shared allocation](issues/181-run-multi-symbol-engineering-paper.md) | 108, 179 | Open, unblocked |
 | [182 — Export verified replay bundles for local use](issues/182-export-and-verify-replay-bundles.md) | 29, 180 | Open, blocked |
 | [183 — Rehearse concurrent Paper and Testnet campaigns on Linux](issues/183-rehearse-concurrent-linux-campaigns.md) | 110, 164, 181, 182 | Open, blocked |
 | [184 — Validate concurrent multi-symbol operation on Azure](issues/184-validate-concurrent-azure-pilot.md) | 33 pilot, 34 pilot, 111 G, 183 | Open, blocked |
@@ -25,7 +25,7 @@ Simulator replay and comparison UI are deferred. Collection starts at warmup.
 
 ### Implementation order
 
-1. Use the resolved 179 contract. Continue 108 and 164 and close 29's retention gap in parallel.
+1. Tickets 108 and 179 are resolved. Continue 164 and close 29's retention gap in parallel.
 2. Build 180 after 179, then 182 after 29 and 180. In parallel build 181 after 108 and 179, then package the Paper service and secure CLI in 110.
 3. After 110, 164, 181 and 182, prove both CLI control paths, release integrity, recovery and combined capacity locally in 183. Missing CLI proof blocks this step. Studio work in 109 can proceed independently after its own prerequisites.
 4. Use 183 measurements and 174 design inputs for the combined 111 G preview. Record separate approval under 111 H before any cloud mutation. Execute the pilot sections of [33](issues/33-provision-secure-minimal-azure-node.md) and [34](issues/34-connect-azure-evidence-secrets-monitoring.md) in order.
@@ -49,6 +49,8 @@ Backtester follow-up uses 112–114, 116, and 118. Ticket 115 is occupied by the
 active branches, and worktrees before reserving a number.
 
 ## Decisions so far
+
+- 2026-12-23 — [Ticket 108](issues/108-implement-isolated-engineering-paper-runtime.md) resolved by owner direction with the 30-minute endurance check waived for closure. Ticket 181 is unblocked. The [six-hour Testnet baseline](../../analysis-reports/testnet/five-symbol-six-hour-results-2026-12-23.md) reconciled at deadline with zero fills and missed readiness thresholds. Ticket 164 remains claimed.
 
 - [Ticket 179](issues/179-define-paired-experiment-and-capture-contract.md) resolved the versioned manifest and replay-input contract, with live public connector and archived journal verification. Ticket 180 can use the contract for paired collection.
 

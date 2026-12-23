@@ -1,0 +1,435 @@
+{
+  "credentials_used": false,
+  "evidence_authority": "NON_QUALIFYING",
+  "execution_mode": "PAPER_SIMULATED",
+  "failure": null,
+  "identities": {
+    "build_identity": "sha256:4d88cbb0bf079eb1c8c7760538261a21a9b619658b005abdf909c13145508fb4",
+    "profile_identity": "sha256:d1eafe34f9a7d34d624ba51f072a5bd6e792bc5ca4cb26b5275a34d08e1a9904",
+    "release_identity": "sha256:e9d5afe516fc229efb29377625ec3054a9ef9fbaa10067ed1527e9e7815792be",
+    "run_context_identity": "sha256:fa4b29e8a8fca8e6737de5662e59e3dacea5480c0cf13fa92ae70d51a3bbb3a6",
+    "run_id": "sha256:a8c23feec435966c07cf9ee4e84960412bdac70b675c9849dcc792a58b135979",
+    "source_identity": "sha256:6c9603eae125fc9efc9f00c04cae3062f05ca115e2bb9b4f218fdcf9bd1a64d4"
+  },
+  "market": {
+    "aggregate_trade_freshness": {
+      "event_age_at_journal_commit_seconds": {
+        "count": 823,
+        "maximum_seconds": 3.0555,
+        "median_seconds": 1.0305,
+        "minimum_seconds": 0.3805,
+        "p95_seconds": 2.7825
+      },
+      "event_age_at_rest_response_seconds": {
+        "count": 823,
+        "maximum_seconds": 1.4595,
+        "median_seconds": 0.5185,
+        "minimum_seconds": 0.2235,
+        "p95_seconds": 1.4105
+      },
+      "event_age_at_runtime_ingress_seconds": {
+        "count": 823,
+        "maximum_seconds": 2.6805,
+        "median_seconds": 0.8225,
+        "minimum_seconds": 0.3645,
+        "p95_seconds": 2.6565
+      }
+    },
+    "connector_config": {
+      "additional_bbo_symbols": [],
+      "aggregate_trade_reconciliation_policy": {
+        "max_aggregate_depth_event_skew_seconds": 1.0,
+        "max_aggregate_event_age_seconds": 3.0,
+        "max_depth_event_age_seconds": 3.0,
+        "max_depth_receive_age_seconds": 3.0,
+        "max_exchange_future_skew_seconds": 1.5,
+        "max_last_reconciled_aggregate_age_seconds": 3.0,
+        "max_pending_aggregate_events": 256,
+        "max_rest_latest_trade_age_seconds": 3.0,
+        "max_rest_response_duration_seconds": 3.0,
+        "max_websocket_receive_age_seconds": 3.0,
+        "pause_on_quiet_source": true,
+        "reconciliation_deadline_seconds": 5.0,
+        "rest_poll_interval_seconds": 0.5,
+        "rest_weight_budget_per_minute": 480,
+        "schema_version": "binance-aggregate-trade-reconciliation-policy/v1"
+      },
+      "aggregate_trade_stream_enabled": true,
+      "close_timeout_seconds": 5.0,
+      "connection_lifetime_seconds": 85800,
+      "connection_timeout_seconds": 10.0,
+      "depth_bridge_timeout_seconds": 5.0,
+      "depth_snapshot_limit": 1000,
+      "kline_1m_enabled": true,
+      "market_data_environment": "production_public",
+      "max_aggregate_trade_response_bytes": 2097152,
+      "max_buffered_bytes": 2097152,
+      "max_buffered_frames": 1024,
+      "max_dedupe_entries": 4096,
+      "max_event_age_seconds": 3.0,
+      "max_exchange_event_age_seconds": 3.0,
+      "max_exchange_future_skew_seconds": 1.5,
+      "max_kline_response_bytes": 1048576,
+      "max_message_bytes": 262144,
+      "max_reconnects": 0,
+      "max_rotation_buffer_bytes": 2097152,
+      "max_rotation_buffer_records": 512,
+      "max_snapshot_attempts": 3,
+      "max_snapshot_bytes": 2097152,
+      "raw_trade_stream_enabled": false,
+      "receive_poll_seconds": 0.25,
+      "reconnect_initial_seconds": 0.25,
+      "reconnect_max_seconds": 5.0,
+      "rotation_overlap_timeout_seconds": 30.0,
+      "symbol": "BTCUSDT",
+      "testnet_kline_queue_age_seconds": null,
+      "websocket_internal_queue_frames": 1
+    },
+    "endpoint_comparison_report": "analysis-reports/engineering-paper/reports/ticket108-aggregate-endpoint-comparison-2026-12-07.json",
+    "expected_generation_identity": "sha256:729faaf0d32a139be754cbdbedea98d83369855818ef4e595538e2e5bb4495ae",
+    "generation_bound_to_run_context": true,
+    "generation_identity": "sha256:729faaf0d32a139be754cbdbedea98d83369855818ef4e595538e2e5bb4495ae",
+    "initial_kline_history": {
+      "endpoint": "https://data-api.binance.vision/api/v3/klines",
+      "interval": "1m",
+      "request_duration_seconds": 1.2820000000065193,
+      "request_started_at": "2026-12-23T02:40:32.485500+00:00",
+      "response_payload": "[[1797993300000,\"46823.11000000\",\"46842.75000000\",\"46698.36000000\",\"46839.24000000\",\"63.14143000\",1797993359999,\"2951371.39669380\",7445,\"28.60257000\",\"1336638.20800330\",\"0\"],[1797993360000,\"46839.25000000\",\"46957.64000000\",\"46821.05000000\",\"46944.48000000\",\"26.25662000\",1797993419999,\"1231609.74080150\",9840,\"20.27022000\",\"950808.09766520\",\"0\"],[1797993420000,\"46944.47000000\",\"46944.47000000\",\"46889.70000000\",\"46929.70000000\",\"7.32849000\",1797993479999,\"343807.31229040\",5587,\"4.67282000\",\"219219.30742170\",\"0\"],[1797993480000,\"46929.70000000\",\"47029.85000000\",\"46929.70000000\",\"47002.36000000\",\"34.76680000\",1797993539999,\"1633655.02335600\",8269,\"22.89605000\",\"1075827.21739090\",\"0\"],[1797993540000,\"47002.37000000\",\"47054.13000000\",\"46985.14000000\",\"47049.36000000\",\"22.64826000\",1797993599999,\"1064617.35118990\",4256,\"17.59988000\",\"827308.75205100\",\"0\"],[1797993600000,\"47049.36000000\",\"47050.24000000\",\"47034.40000000\",\"47047.78000000\",\"7.76104000\",1797993659999,\"365077.70343740\",1496,\"6.21986000\",\"292575.29873560\",\"0\"]]",
+      "response_payload_sha256": "ad575e0c4c3c960820584c960758cd8accadb64da69f6d1dc55938090f8440b2",
+      "response_received_at": "2026-12-23T02:40:33.767500+00:00",
+      "selected_candles": [
+        {
+          "close_time_ms": 1797993359999,
+          "event_time": "2026-12-23T02:35:59.999000+00:00",
+          "open_time_ms": 1797993300000,
+          "received_time": "2026-12-23T02:40:33.767500+00:00",
+          "source_event_key": "binance-spot:BTCUSDT:kline:1m:1797993300000",
+          "source_row_payload": "[1797993300000,\"46823.11000000\",\"46842.75000000\",\"46698.36000000\",\"46839.24000000\",\"63.14143000\",1797993359999,\"2951371.39669380\",7445,\"28.60257000\",\"1336638.20800330\",\"0\"]",
+          "source_row_payload_sha256": "70766f77f70bf9aa7871bc6bed3302b50befa110b9384abb9e91fc184c296d0c",
+          "source_sequence": 1797993300000,
+          "source_sequence_scope": "btcusdt@kline_1m:REST"
+        },
+        {
+          "close_time_ms": 1797993419999,
+          "event_time": "2026-12-23T02:36:59.999000+00:00",
+          "open_time_ms": 1797993360000,
+          "received_time": "2026-12-23T02:40:33.767500+00:00",
+          "source_event_key": "binance-spot:BTCUSDT:kline:1m:1797993360000",
+          "source_row_payload": "[1797993360000,\"46839.25000000\",\"46957.64000000\",\"46821.05000000\",\"46944.48000000\",\"26.25662000\",1797993419999,\"1231609.74080150\",9840,\"20.27022000\",\"950808.09766520\",\"0\"]",
+          "source_row_payload_sha256": "0cb600845a67a80e27582d032c660e497109e7bc5681733a6d116ff3de8a63b1",
+          "source_sequence": 1797993360000,
+          "source_sequence_scope": "btcusdt@kline_1m:REST"
+        },
+        {
+          "close_time_ms": 1797993479999,
+          "event_time": "2026-12-23T02:37:59.999000+00:00",
+          "open_time_ms": 1797993420000,
+          "received_time": "2026-12-23T02:40:33.767500+00:00",
+          "source_event_key": "binance-spot:BTCUSDT:kline:1m:1797993420000",
+          "source_row_payload": "[1797993420000,\"46944.47000000\",\"46944.47000000\",\"46889.70000000\",\"46929.70000000\",\"7.32849000\",1797993479999,\"343807.31229040\",5587,\"4.67282000\",\"219219.30742170\",\"0\"]",
+          "source_row_payload_sha256": "1774812547ca90ac5f778584ace933b318a0a8633d1589a3aa18ec389b239837",
+          "source_sequence": 1797993420000,
+          "source_sequence_scope": "btcusdt@kline_1m:REST"
+        },
+        {
+          "close_time_ms": 1797993539999,
+          "event_time": "2026-12-23T02:38:59.999000+00:00",
+          "open_time_ms": 1797993480000,
+          "received_time": "2026-12-23T02:40:33.767500+00:00",
+          "source_event_key": "binance-spot:BTCUSDT:kline:1m:1797993480000",
+          "source_row_payload": "[1797993480000,\"46929.70000000\",\"47029.85000000\",\"46929.70000000\",\"47002.36000000\",\"34.76680000\",1797993539999,\"1633655.02335600\",8269,\"22.89605000\",\"1075827.21739090\",\"0\"]",
+          "source_row_payload_sha256": "a344bfd53fe6bf2445c672b7548810538144251ae97d8838bea69803c78b25b1",
+          "source_sequence": 1797993480000,
+          "source_sequence_scope": "btcusdt@kline_1m:REST"
+        },
+        {
+          "close_time_ms": 1797993599999,
+          "event_time": "2026-12-23T02:39:59.999000+00:00",
+          "open_time_ms": 1797993540000,
+          "received_time": "2026-12-23T02:40:33.767500+00:00",
+          "source_event_key": "binance-spot:BTCUSDT:kline:1m:1797993540000",
+          "source_row_payload": "[1797993540000,\"47002.37000000\",\"47054.13000000\",\"46985.14000000\",\"47049.36000000\",\"22.64826000\",1797993599999,\"1064617.35118990\",4256,\"17.59988000\",\"827308.75205100\",\"0\"]",
+          "source_row_payload_sha256": "00036e81ba2edbe3d85bb2f9b2ca8ad8f22ac7c97beed7a73dc3c4bf535e5b23",
+          "source_sequence": 1797993540000,
+          "source_sequence_scope": "btcusdt@kline_1m:REST"
+        }
+      ],
+      "server_time_evidence": {
+        "endpoint": "https://api.binance.com/api/v3/time",
+        "identity": "sha256:6015edd529d2fdfb9b70a60de4320c4ed3e5897886f4f4ca6f9fd0b2a4935917",
+        "measured_clock_skew_seconds": 0.0645,
+        "payload_sha256": "3e0d41a82ededcb46e359f5078c3556e3a075dafae820c95e3674188f2df5ad8",
+        "raw_payload": "{\"serverTime\":1797993632277}",
+        "received_at": "2026-12-23T02:40:32.485500+00:00",
+        "server_time": "2026-12-23T02:40:32.277000+00:00"
+      },
+      "source_identity": "sha256:238a7c703ab8fd69453301d3af66bf36f82bfa72438ee7ffc1d96d5dbd1d3d4f",
+      "symbol": "BTCUSDT"
+    },
+    "live_kline_handoff": {
+      "backfilled_history_identities": [],
+      "expected_next_sequence": 1797993600000,
+      "gap_free": true,
+      "generation_identity": "sha256:729faaf0d32a139be754cbdbedea98d83369855818ef4e595538e2e5bb4495ae",
+      "observed_sequence": 1797993600000,
+      "pre_start_records_discarded": 585,
+      "wait_seconds": 25.219000000011874
+    },
+    "market_data_policy": {
+      "max_aggregate_depth_event_skew_seconds": 1.0,
+      "max_aggregate_event_age_seconds": 3.0,
+      "max_depth_event_age_seconds": 3.0,
+      "max_depth_receive_age_seconds": 3.0,
+      "max_exchange_future_skew_seconds": 1.5,
+      "max_last_reconciled_aggregate_age_seconds": 3.0,
+      "max_pending_aggregate_events": 256,
+      "max_rest_latest_trade_age_seconds": 3.0,
+      "max_rest_response_duration_seconds": 3.0,
+      "max_websocket_receive_age_seconds": 3.0,
+      "pause_on_quiet_source": true,
+      "reconciliation_deadline_seconds": 5.0,
+      "rest_poll_interval_seconds": 0.5,
+      "rest_weight_budget_per_minute": 480,
+      "schema_version": "binance-aggregate-trade-reconciliation-policy/v1"
+    },
+    "market_data_policy_identity": "sha256:608af501e87c5399a8d755195462241d44b6e3effe06bc67629b0ae4b1391aea",
+    "safety_source_policy": {
+      "max_clock_skew_seconds": 1.5,
+      "max_observation_age_seconds": 30.0,
+      "max_response_bytes": 2097152,
+      "timeout_seconds": 2.0
+    },
+    "safety_source_policy_identity": "sha256:5bbc67c4597715f6992a991babf61fa2ab953461dc7df2b98253b7178af2881b",
+    "source_limitation": "REST-observed aggregate trades and sequence-validated bounded depth; not proof of complete raw-trade delivery",
+    "startup_market_data_preparation_seconds": 26.501000000018394,
+    "subscriptions": [
+      "btcusdt@bookTicker",
+      "btcusdt@depth@100ms",
+      "btcusdt@aggTrade",
+      "btcusdt@kline_1m"
+    ],
+    "venue_rule_evidence_identity": "sha256:b9f0353a8b1aaaf660b4091278c3001b35c5b9b923916faa13ec357f6990b1e1",
+    "venue_rules": {
+      "maximum_open_orders": 200,
+      "minimum_notional": "5.00000000",
+      "minimum_price": "0.01000000",
+      "minimum_quantity": "0.00001000",
+      "observed_at": "2026-12-23T02:40:31.939500+00:00",
+      "step_size": "0.00001000",
+      "symbol_status": "TRADING",
+      "tick_size": "0.01000000"
+    }
+  },
+  "market_data_access": "PUBLIC_ONLY",
+  "operation": {
+    "active_runtime_duration_certified_lower_bound": true,
+    "active_runtime_duration_met_requested": false,
+    "active_runtime_duration_seconds": 42.203000000008615,
+    "active_runtime_ended_at": "2026-12-23T02:41:14.665676+00:00",
+    "active_runtime_started_at": "2026-12-23T02:40:32.458717+00:00",
+    "certified_30_minute_duration_met": false,
+    "dispatch_lifecycles": {
+      "CONFIRMED_ACCEPTED": 1
+    },
+    "durable_start_confirmed": true,
+    "generation_identity_matches_context": true,
+    "initial_baseline_start_max_seconds": 90,
+    "live_kline_handoff_max_seconds": 90,
+    "market_observations_admitted": 1221,
+    "market_observations_processed": 1221,
+    "maximum_duration_seconds": 1800,
+    "maximum_reconnects": 0,
+    "maximum_runtime_records": 500000,
+    "observed_generation_identity": "sha256:729faaf0d32a139be754cbdbedea98d83369855818ef4e595538e2e5bb4495ae",
+    "paper_dispatch_attempts": 1,
+    "paper_dispatches": 1,
+    "records_seen": 1221,
+    "recovered_phase": "FROZEN_READY",
+    "requested_duration_seconds": 1800,
+    "restart_frozen_no_replay_verified": true,
+    "runner_counters_available": true,
+    "runner_counters_unavailable_reason": null,
+    "runner_stop_reason": "runtime_disabled",
+    "runtime_items_admitted": 1230,
+    "runtime_items_pending": 0,
+    "runtime_items_processed": 1230,
+    "safety_source_refresh_interval_seconds": 20,
+    "startup_market_data_preparation_seconds": 26.501000000018394,
+    "startup_preparation_duration_seconds": 32.10899999999674,
+    "startup_risk_baseline_persisted": true,
+    "trade_freshness_pauses": 0,
+    "trade_freshness_recoveries": 0
+  },
+  "pair": {
+    "base_asset": "BTC",
+    "quote_asset": "USDT",
+    "symbol": "BTCUSDT"
+  },
+  "persistence": {
+    "allocation_fingerprint": "sha256:b3ec0db76e6e1f375f72844307c321dc01828e2b40bacd100351a5740dd338c6",
+    "allocation_processing_position": 2,
+    "balances": [
+      {
+        "account": "AVAILABLE",
+        "asset": "USDT",
+        "quantity": "380"
+      },
+      {
+        "account": "EXTERNAL",
+        "asset": "USDT",
+        "quantity": "-400"
+      },
+      {
+        "account": "RESERVED",
+        "asset": "USDT",
+        "quantity": "20"
+      }
+    ],
+    "completed_cycles": 0,
+    "fees_by_asset": {},
+    "fills": 0,
+    "ingress_kinds": {
+      "ADAPTATION_OBSERVATION": 1,
+      "ALLOCATION_COMMITMENT": 1,
+      "BINANCE_SAFETY_SOURCE_EVIDENCE": 6,
+      "COMMAND_ACKNOWLEDGEMENT": 1,
+      "MARKET_EVENT": 1221
+    },
+    "journal_entries": 1230,
+    "managed_orders": 1,
+    "operator_command_counts": {
+      "START:APPLIED": 1
+    },
+    "outbox_lifecycle_counts": {
+      "CONFIRMED_ACCEPTED": 1
+    },
+    "paired_obligations": 0,
+    "paper_snapshot": {
+      "base_holdings": "0",
+      "exists": true,
+      "fees_by_asset": {},
+      "fill_count": 0,
+      "frozen": false,
+      "integrity_passed": true,
+      "open_order_count": 1,
+      "order_count": 1,
+      "quote_holdings": "400",
+      "snapshot_identity": "sha256:64d589ddc9eb2b891acc182f41f97b643579c351bc8ab9cdf8d7802b5769d2f8"
+    },
+    "runtime_ingress_progress": {
+      "admitted_items": 1230,
+      "aggregate_trade_freshness": {
+        "event_age_at_journal_commit_seconds": {
+          "count": 823,
+          "maximum_seconds": 3.0555,
+          "median_seconds": 1.0305,
+          "minimum_seconds": 0.3805,
+          "p95_seconds": 2.7825
+        },
+        "event_age_at_rest_response_seconds": {
+          "count": 823,
+          "maximum_seconds": 1.4595,
+          "median_seconds": 0.5185,
+          "minimum_seconds": 0.2235,
+          "p95_seconds": 1.4105
+        },
+        "event_age_at_runtime_ingress_seconds": {
+          "count": 823,
+          "maximum_seconds": 2.6805,
+          "median_seconds": 0.8225,
+          "minimum_seconds": 0.3645,
+          "p95_seconds": 2.6565
+        }
+      },
+      "generation_identities": [
+        "sha256:729faaf0d32a139be754cbdbedea98d83369855818ef4e595538e2e5bb4495ae"
+      ],
+      "market_observations_admitted": 1221,
+      "market_observations_processed": 1221,
+      "pending_items": 0,
+      "processed_items": 1230
+    },
+    "sqlite_database": "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\.tools\\worktrees\\ticket-108-paper-shakedown\\.scratch\\engineering-paper-a8c23feec435966c.sqlite3",
+    "transition_kinds": {
+      "paper-accepted-order-transaction/v1": 1,
+      "paper-adaptation-observation-retained/v1": 1,
+      "paper-canonical-order-decision/v1": 1,
+      "paper-fill-refusal/v1": 15,
+      "paper-initial-risk-baseline/v1": 1,
+      "paper-market-observation/v1": 807
+    }
+  },
+  "production_clock": {
+    "host_correction_seconds": 30.096577,
+    "policy": "binance-spot-engineering-paper-clock/v1",
+    "sample_identities": [
+      "sha256:7ae358f0de95464b5c4339d6cd9f825bf8b095e64b22a670be57d0a155882770",
+      "sha256:0bc9be945378125dfe91a0983808f84bd2b0c5ff5206469864454216a9e0721d"
+    ],
+    "source": "https://api.binance.com/api/v3/time",
+    "uncertainty_seconds": 0.346989
+  },
+  "profile_kind": "ENGINEERING_PAPER",
+  "qualification_credit": false,
+  "raw_trade_completeness_claimed": false,
+  "real_orders_sent": false,
+  "run_state": "PAPER_RUN_REQUIRES_REVIEW",
+  "schema_version": "engineering-paper-shakedown-report/v2",
+  "simulator_assumptions": {
+    "fee_asset": "USDT",
+    "fee_rate": "0.001",
+    "identity": "sha256:44b971957f504d0209f8903afb654273abede7abc6df4c3271972712fe106985",
+    "initial_base_holdings": "0",
+    "initial_quote_holdings": "400",
+    "maximum_open_orders": 20,
+    "no_private_account_or_order_transport": true,
+    "participation_cap": "0.05",
+    "queue_ahead_base_quantity": "0.0001"
+  },
+  "strategy": {
+    "adaptation_policy": {
+      "confirmation_count": 2,
+      "high_volatility_threshold": "0.008",
+      "high_volatility_width": "0.08",
+      "hysteresis": "0.001",
+      "maximum_observation_age_seconds": 120.0,
+      "maximum_transitions_per_day": 2,
+      "maximum_upward_shift": "0.01",
+      "maximum_width": "0.08",
+      "minimum_epoch_residence_seconds": 300.0,
+      "normal_width": "0.065",
+      "observation_window_seconds": 300.0,
+      "transition_cooldown_seconds": 120.0,
+      "transition_expiry_seconds": 300.0,
+      "trend_threshold": "0.005"
+    },
+    "adaptive_policy_identity": "sha256:1c766de912b6a154b6908ef1b52d95cf1900c6e8f77c4b119ceade80822b185a",
+    "configuration_identity": "sha256:d3bce06a5e869c33a2e1cfd5faf921bd91ede8a63618f80a5556e258118471c6",
+    "fee_reserve": "25",
+    "fixed_quote_principal": "20",
+    "grid_plan_epoch_identity": "sha256:0f8940cf7459be2c8fd0e422f5218e1a2b2243044a5857c6424279d9d9033e5b",
+    "initial_adaptation_state": "RANGE_NORMAL",
+    "initial_order_roles": [
+      "BUY"
+    ],
+    "lower_bound_limit": "30582.0840000000",
+    "maker_fee_assumption": "0.001",
+    "maximum_quote_capital": "500",
+    "observation_identity": "sha256:8ff30431bf77ce7da57fe6c54d47a5dba6d3122f5f67803a3dadc6185f082418",
+    "observation_window_minutes": 5,
+    "reference_price": "47049.36000000",
+    "rung_count": 3,
+    "spacing": "GEOMETRIC",
+    "stop_price": "28229.6160000000",
+    "taker_fee_assumption": "0.001",
+    "upper_bound_limit": "65869.1040000000"
+  },
+  "virtual_allocation": {
+    "fee_reserve": "25",
+    "initial_base_holdings": "0",
+    "initial_quote_holdings": "400",
+    "maximum_quote_capital": "500",
+    "maximum_simulator_open_orders": 20,
+    "source_identity": "sha256:08cc76621632ad0933e6cc166b94fb637fb556bafcc19a30f7e509a4130ef10f"
+  }
+}

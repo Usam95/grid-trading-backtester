@@ -6,11 +6,855 @@
 the current `main` history. Their contracts remain authoritative and are not
 weakened by this ticket.
 
-**Status:** claimed
+**Status:** resolved
+
+## Answer
+
+Closed by owner direction on 2026-12-23. Local main merged the isolated
+Paper runtime follow-up at c41000ca. The owner accepted the remaining
+30-minute endurance gap for closure. Ticket 181 can proceed.
+
+The [27-minute run](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-aac36accbfb0d400.json)
+recorded 1,653.828 active seconds, zero freshness pauses and verified
+frozen recovery without replay. It exhausted the wire record budget.
+The subsequent run on 4abfc571 was stopped by request after about 22
+minutes. Neither certifies 1,800 uninterrupted seconds. The 3-second
+freshness checks and exact-once accounting remain in force. This closes
+implementation scope without granting operational or Azure approval.
+Earlier open acceptance notes below record historical results.
 
 ## Concurrent Azure collection scope
 
 Complete the existing single-symbol, 30-minute real-feed acceptance with verified frozen recovery and unchanged three-second freshness gates. Preserve the journal and capture any active, paused and excluded intervals. This unblocks 181. Multi-symbol operation belongs to 181 and collection belongs to 180.
+
+## Merged implementation reconciliation — 2026-12-22
+
+The Paper/Testnet integration is on main at `09944c24`. Engineering Paper
+has a public-only, non-qualifying profile, a bounded BTCUSDT launcher,
+canonical decisions, simulated orders and fills, exact accounting with
+durable SQLite transactions, and frozen recovery. Eight focused modules
+passed the prior audit, covering the launcher, local acceptance, exact
+accounting, pending-fill recovery, transaction atomicity, canonical decisions,
+and evidence authority. Testnet campaign results belong to a separate profile.
+
+The remaining acceptance work is a complete 30-minute real-feed run on the
+merged revision with durable simulated dispatch, accounting integrity and
+frozen recovery. Earlier reports recorded feed continuity, freshness,
+backpressure and activation failures before some of the merged fixes.
+Verify parity where recent Testnet changes share canonical behavior with
+Paper. Bounded retention (29) and non-blocking backup cadence (30) still
+need evidence for continuous operation. Longer Linux/Azure operation and
+formal qualification are outside this bounded shakedown.
+
+### Real-feed shakedown attempt — 2026-12-22
+
+Ran `python -B -m gridlab.runtime.paper_launch --confirm-start
+--duration-seconds 1800` from a clean worktree pinned to
+`09944c244316f8e12830c16a3a5b52cc3711f1a5`. Startup failed closed during
+`public_safety_and_plan`: the measured Binance server time exceeded the
+1.5-second clock-skew policy. No runtime activated or simulated orders were
+dispatched. See [startup evidence](../../../analysis-reports/engineering-paper/reports/ticket108-paper-startup-7fc090f5bbce10e9.json).
+
+Three production public Binance endpoints agreed the Windows clock was about
+29 seconds behind. Windows resync returned access denied and manual sync was
+unavailable. The local WSL clock was also about 29 seconds behind after a
+time-service restart. Testnet has process-local clock calibration, but its
+5-second initial host-offset bound would also reject this observation. It uses
+the Testnet time source and is not wired into Engineering Paper. Retry on a
+host that satisfies the Paper clock policy. The 30-minute acceptance remains
+open.
+
+### Production clock calibration — 2026-12-22
+
+Commit `80283881` applies the Testnet midpoint calibration approach to the
+production Binance time endpoint for the bounded Engineering Paper launcher.
+One process-local monotonic clock timestamps ingress, safety evidence, runtime
+operations and recovery. Independent production time checks include calibration
+and response uncertainty inside the existing 1.5-second skew bound.
+
+Focused launcher, clock and Binance safety-source tests passed. The first
+live retry measured a +28.911-second host correction and reached WebSocket
+startup, where the sandbox blocked name resolution. The unsandboxed retry
+measured +28.909 seconds and connected, then stopped before START when the most
+recent reconciled trade was 3.0155 seconds old against the 3-second limit.
+See [sandboxed report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-40611c662eadb8bc.json)
+and [connected report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-36e0d9f1864eefbf.json).
+The second connected retry reproduced the startup failure at 3.0145 seconds,
+with zero active duration, zero simulated dispatch attempts, and frozen
+recovery verified. A separate eight-second feed sample received 104 aggregate
+trade frames, so the public subscription delivered trades during the probe.
+The cause of delayed reconciliation was not established. The 3-second freshness
+limit and the 30-minute acceptance criterion remain in force. See the [second
+connected report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-cd8203fbb0055601.json).
+
+### Aggregate-trade transport diagnosis
+
+A 12-second connector trace showed successive cursor requests taking
+1.20–1.52 seconds on new HTTPS connections. An empty page was followed by a
+41-trade page, but the latter arrived after the reconciled cursor exceeded
+three seconds. A separate public endpoint probe reused one connection and
+measured 0.250–0.266 seconds for follow-up requests after the 1.922-second
+initial request. Paper now reuses the aggregate-trade HTTPS connection for its
+serial poller and closes it at shutdown. The public route, inclusive cursor
+checks, request-weight budget, poll interval and three-second freshness
+checks retain their existing behavior.
+
+The focused aggregate transport, reconciliation and Paper launcher tests
+passed, along with Ruff on the changed files.
+
+### Shakedown retries after aggregate transport fix
+
+Ran the 1,800-second launch twice from clean commit `2a75b1a9`.
+Both attempts stopped before durable START and recorded zero active seconds
+and zero simulated dispatch attempts. The first rejected a newest REST trade
+aged 4.9625 seconds after a 2.093-second request. The second stopped when the
+last reconciled trade reached 3.0025 seconds. See the [first retry](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-38b1467e17ca53da.json)
+and [second retry](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-f8cd75b479e4fc0f.json).
+
+An independent connector trace using the new transport measured follow-up
+requests at 0.281–0.312 seconds. It caught up through trade 4178137368.
+The next two polls starting from 4178137369 returned empty while no newer
+WebSocket trade was observed. The connector then stopped on a measured
+3.038-second age of 4178137368. This demonstrates that the remaining
+freshness failure can occur while both observed sources lack a newer trade,
+even with the connection delay removed. The three-second policy continues
+to fail closed. Ticket 108 remains claimed and the 30-minute acceptance
+remains open.
+
+### Quiet-feed Paper pause
+
+The bounded Paper composition can keep its existing generation and REST
+cursor when the market has no fresh reconciled trade. An opted-in quiet
+state never marks the cursor ready. The runner inhibits simulated dispatch
+until a trade within the unchanged freshness bound is committed. A durable
+START can arm the bounded session at its risk baseline while this market gate
+remains closed.
+Paper also checks trade age at the economic commit. A fresh trade can clear
+only this temporary feed gate. Source conflicts, pending trade expiration,
+operator stops, and frozen restart retain their existing handling.
+
+Focused tests proved that Paper holds its cursor through a quiet period,
+dispatches no simulated order during the pause, and permits dispatch after
+a fresh reconciled trade has been processed. A pause ends the certifiable
+uninterrupted interval. The requested wall-time watchdog remains in force
+so the shakedown can observe recovery without claiming uninterrupted credit.
+
+The first live run on `ce4366ac` confirmed START and operated for 0.125
+seconds. The canonical initial-placement safety check then froze it with
+`safety_policy_blocks_initial_placement`, zero dispatch attempts and verified
+frozen recovery. [Run report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-a53dc62182dae6fd.json)
+
+The second attempt received fewer than five closed public klines.
+[Startup report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-startup-05fa87ffec8e7787.json)
+The third reached baseline preparation but START rejected a snapshot advanced
+by later market ingress. A regression test now verifies that the runner
+confirms START at the baseline journal boundary before later queued trades.
+[Run report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-5be5701d73f36bca.json)
+
+The final 1,800-second attempt on `a7a236a8` confirmed START with the corrected
+ordering. It operated for 0.500 seconds, processed nine market observations,
+and again hit `safety_policy_blocks_initial_placement` in the canonical
+decision journal. The runner stopped on `runtime_disabled` with zero simulated
+dispatch attempts or fills and verified frozen recovery. The run did not
+reach a live pause or recovery. The gate is covered by focused connector and
+runner tests, and the final runner suite passed all 22 tests.
+[Final retry report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-858940ab400e3bc1.json)
+
+The placement safety refusal remains independently enforced. The 30-minute
+real-feed acceptance stays open pending its diagnosis and a successful run.
+
+### Placement safety diagnosis and Paper envelope policy
+
+The failed run used a 500 USDT virtual capital envelope. The canonical
+evaluator froze every envelope above 250 even when local Paper execution
+evidence was valid. A regression using the launcher preset reproduced
+`capital_envelope_exceeds_mvp_ceiling` and also identified the 100 USDT
+configured BUY principal as incompatible with the existing 20 USDT limit
+once represented in capital safety facts.
+
+At the operator's direction, Engineering Paper now uses the configured
+envelope without the generic fixed 250 ceiling. The generic safety evaluator
+retains that ceiling. Paper keeps the 500 USDT virtual envelope, rejects total
+commitments plus the fee reserve above it, and sizes BUY principal at 20 USDT.
+The shakedown normal and high-volatility half-widths are now 6.5% and 8%,
+respectively, so the smaller orders can clear the existing fee and lot
+rounding checks at the tested BTC price scales. The canonical checks and the
+three-second freshness limit remain in force. The decision journal now records
+the safety hazard codes alongside the decision and evaluation identity.
+
+The first live retry after removing the fixed Paper ceiling reached durable
+START. The recorded hazard was now `worst_case_commitment_exceeds_envelope`.
+This was a separate preset error. Opening quote holdings committed the
+entire 500 USDT while the safety calculation also reserved 25 USDT for fees.
+The shakedown now opens with 400 USDT in the grid allocation, leaving the
+25 USDT fee reserve and 75 USDT of envelope headroom. It binds that opening
+allocation to the run configuration and uses it for the initial loss
+baseline. The commitment formula and safety checks are unchanged.
+[First retry report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-b1d4dd2575e4e9be.json)
+
+On `89edb3b3`, the full-duration retry confirmed START and the canonical
+initial order decision recorded no safety hazards. It dispatched one simulated
+order, persisted one managed order, and recorded no fills. After 9.157 active
+seconds the connector stopped on `DEPTH_DERIVED_BBO_STALE` and frozen recovery
+passed. The capital and fee commitment fix therefore worked on the real-feed
+placement path. The depth freshness check remains in force.
+[Placement pass and depth failure report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-2b6b955a26cb2062.json)
+
+A second 1,800-second launch on the same revision again confirmed START and
+dispatched one simulated order. The runner recorded four quiet-feed pauses
+and four recoveries. It recorded 2.250 seconds before the first pause and
+later froze when already-admitted aggregate trades aged past the bound by
+economic commit (`engineering_paper_fill_trade_outside_freshness_policy`).
+Frozen recovery passed and the run recorded no fills. The placement fix is
+verified on live public input. The depth and trade processing freshness
+failures remain open, so the 30-minute acceptance criterion stays unchecked.
+[Second placement pass report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-16064c3c209a4e0f.json)
+
+### Depth and aggregate processing delay diagnosis
+
+The prior trade-failure journal measured up to 2.297 seconds between the
+REST response timestamp and the runtime commit, pushing trades past the
+three-second event age. The common connector iterator stops draining depth
+while the runner processes a market batch. The runner was also ending a
+batch on every raw wire record, even when it ignored that record, and checking
+the durable outbox on every such batch. A bounded instrumented run measured
+314 processing batches (12.112 seconds total), 293 dispatch calls (2.854
+seconds total), and 1,164 projection reads (7.397 seconds, including reads
+inside batch and dispatch operations). It independently reproduced stale
+server-time evidence after a synchronous periodic refresh. The periodic
+exchange-information request took 1.280 seconds, and refresh previously
+started at the 30-second evidence-age boundary.
+
+Paper now batches across ignored wire records, with the original eight-item
+cap and a 50 ms flush deadline checked while draining events. It uses the
+last committed projection to skip outbox calls with no dispatch-ready
+command. Actual dispatch still checks the durable runtime transaction.
+Periodic safety requests now start in a background worker at 20 seconds
+from the prior server-time observation. The runner admits the returned
+evidence through the same single-writer path. The market age checks and
+the 30-second safety evidence age stay in force.
+[Instrumented run report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-6fc9f7e52b658352.json)
+
+The first 1,800-second run on `10641253` confirmed START, dispatched one
+simulated order, and operated for 23.093 seconds. A single REST response
+contained 119 processed trades. The first reached the journal 0.110 seconds
+after receipt and the last 2.203 seconds after receipt, which put the last
+trade at 3.001 seconds of event age. The runtime stopped on
+`engineering_paper_fill_trade_outside_freshness_policy` and verified frozen
+recovery. [First latency-fix retry](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-03af2bbc82f8f398.json)
+
+The next revision polls this Paper preset every 500 ms with a bounded 480
+request-weight units per minute, up from 240. This reduces the time available
+for trades to accumulate between requests. The inclusive cursor, bounded
+pending buffer, and all three-second freshness checks remain in force.
+
+The follow-up 1,800-second run on `1ced827f` confirmed START, dispatched one
+simulated order, processed 862 market observations, and recorded nine
+quiet-feed pauses and nine recoveries. For 283 committed aggregate trades,
+the maximum event age at commit was 2.636 seconds, with a 2.231-second p95.
+The runner admitted two periodic safety refreshes before the prior evidence
+expired. No depth or trade freshness check terminated this run.
+
+The run ended about 58 seconds after START when journal sequence 872 recorded
+`paper_transition_evidence_invalid:ValueError` on an adaptation observation.
+That independent transition refusal froze the run. There were no fills, and
+frozen recovery and zero pending ingress were verified. The uninterrupted
+30-minute acceptance criterion stays open. The journal reports only the
+exception type for this transition, so the exact invalid fact is unresolved.
+[Final retry report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-68220552392624d9.json)
+
+### Grid plan epoch transition evidence diagnosis
+
+The failing run's startup seed described the existing epoch as already
+reconciled and activated, while no replacement transition had been requested.
+The Paper runtime constructed canonical transition facts from those startup
+flags and only then tried to replace them with the current transition state.
+The constructor rejected the intermediate facts with `submitted transitions
+require a transition request time`. A focused regression reproduced the
+journal refusal with the same seed flags. The live diagnostic attempt failed
+earlier on an independent stale depth update.
+[Diagnostic attempt](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-418015c98e8573ec.json)
+
+The runtime now constructs the canonical transition facts once, using the
+current transition state, decision time, safety, and allocation evidence.
+Current-epoch readiness cannot advance a replacement transition. The
+constructor and all residence, confirmation, reconciliation, and admission
+checks remain in force. The refusal journal now retains the exact validation
+message for any subsequent `ValueError`. The Paper epoch transition and
+runtime transition modules passed all ten focused tests, including the
+legacy-seed regression.
+
+The first 1,800-second launch on `233fe846` confirmed START, dispatched one
+simulated order, and recorded one quiet-feed pause and recovery. About
+13 seconds after START it stopped on
+`engineering_paper_fill_trade_outside_freshness_policy` before the next
+closed-candle transition evaluation. Frozen recovery passed. The transition
+fix does not alter that freshness refusal.
+[First fixed-revision report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-b350402b4d681b9a.json)
+
+The second 1,800-second run on `233fe846` processed the first post-START
+closed-candle epoch evaluation at journal sequence 901. It recorded
+`paper-epoch-transition-observation/v1` with confirmation and minimum
+residence unsatisfied. No replacement transition was requested, as expected.
+The run continued through 1,124 market observations, dispatched one simulated
+order, and recorded no fills. Its last journal entry was 72.656 wall seconds
+after durable START. It stopped on a stale public depth update and verified
+frozen recovery. The transition fix is verified on current live input.
+The 30-minute real-feed acceptance stays open because of market-data
+freshness failures.
+[Second fixed-revision report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-cf590b059d92663b.json)
+
+### Depth starvation during reconciled trade processing
+
+The stale-depth run journal shows 68 trades from one REST response, with the
+last taking 2.422 seconds from receipt to commit. The connector yielded whole
+reconciled pages synchronously to the SQLite runner before it could return
+to its WebSocket depth mailbox. That architecture could leave depth behind
+even after the earlier batching and safety refresh improvements. An
+instrumented diagnostic saw releases of 42, 62 and 192 trades. It hit the
+trade commit-age limit before reproducing a depth incident, so the exact
+receipt age of the historical failing depth frame could not be measured.
+[Instrumented run report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-6a284eb0f013254c.json)
+
+On `c45d9003`, the Paper launcher drains the connector on a separate worker
+and hands records to the existing SQLite writer in FIFO order. The handoff
+has bounds of 1,024 records and 2 MiB of charged source payload and metadata
+allowance. Overflow or a fatal source incident stops delivery. Paper applies
+the same three-second checks to depth before book application and also
+checks the derived BBO before durable admission. A depth exchange-age
+incident now reports both event and receive ages. Focused tests cover
+independent delivery, FIFO, overflow, the launcher, and freshness handling.
+
+The first 1,800-second run confirmed START, dispatched one simulated order,
+and processed 1,019 market observations through the closed-candle transition
+evaluation. No depth incident occurred. The maximum measured depth event age
+at journal commit was 2.624 seconds. A separate 82-trade REST page took
+2.438 seconds from receipt to its last commit, putting that trade at 3.022
+seconds of event age. The runtime stopped on
+`engineering_paper_fill_trade_outside_freshness_policy` about 61 wall seconds
+after START. It recorded three quiet-feed pauses and recoveries, no fills,
+and verified frozen recovery.
+[First fixed-revision report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-2e2bfaf735c30434.json)
+
+The second launch hit the bounded handoff capacity after START. Validated
+raw wire records were still being put in the queue even though the runner
+never admitted them. The follow-up change keeps those records out of the
+handoff after connector processing and counts them against the existing
+source record cap. Derived depth, reconciled trades, closed candles, and
+incidents still pass in FIFO order. Bounded queue overflow remains fatal
+and now reports the queued counts and charged byte usage.
+[Buffer-capacity report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-b9871c8ba60042b9.json)
+
+The final 1,800-second run on `813cba52` confirmed START, dispatched one
+simulated order, and processed 229 market observations. Neither a depth
+freshness incident nor a buffer overflow stopped it. The runtime stopped
+after 7.219 active seconds when reconciled aggregate trades expired before
+their simulated fill evaluation. Zero fills were recorded and frozen
+recovery passed. The depth starvation fix is supported by focused tests
+and live runs, but aggregate processing throughput still blocks the
+30-minute acceptance. No freshness limit was changed.
+[Final retry report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-978007ad52978b8a.json)
+
+### Aggregate commit throughput
+
+An offline burst benchmark admitted and processed 192 distinct REST
+aggregate trades above an accepted simulated BUY's limit, with fixed fresh
+source and decision times so the benchmark could measure throughput without
+injecting an age refusal. The original eight-record batches took 4.648
+seconds. Profiling found substantial repeated canonical serialization for
+the same epoch, allocation, and event identities, repeated decoding of
+unchanged ingress evidence inside the safety evaluation, and two SQLite
+commits per market batch.
+
+The fix reuses identity values on immutable instances and reuses decoded
+evidence and the validated allocation inside the writer transaction. The
+allocation is reused only while its full stored row matches. Every trade
+still undergoes the canonical fill and freshly evaluated safety checks and
+receives its own journal entry. The Paper preset processes bursts in batches
+of up to 24 and retains the short batch wait. A standalone rerun of the
+192-trade benchmark took 2.133 seconds. A separate WAL comparison showed
+no compelling gain, so the shakedown retained its existing journal mode.
+Focused batch, replay identity, corruption, and rollback tests passed.
+
+The first 1,800-second launch on `a920f657` stopped before START. The newest
+trade in the REST page was already 3.0575 seconds old on arrival, following
+a 2.141-second request. No market observations were processed and frozen
+recovery passed. [Startup REST freshness report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-1eff85026c9a76e5.json)
+
+The second launch lasted 123.735 wall seconds from START through its last
+journal entry, with 2,293 processed market observations and one simulated
+dispatch. Of 1,083 aggregate trades, the median age at commit was 1.0345
+seconds and the 95th percentile was 1.9905 seconds. A 60-trade page was
+still draining when a 30-trade page arrived. The first trade from the next
+page waited 1.812 seconds from response to commit and the last waited 2.719
+seconds, reaching 3.0475 seconds of event age. The runtime stopped on the
+unchanged fill freshness check. It recorded nine quiet-feed pauses and
+recoveries, no fills, and verified frozen recovery.
+[Overlapping-page report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-6b1492ad0c6d8b9f.json)
+
+The third 1,800-second launch on the same revision reached 213.328 wall
+seconds from START through its last journal entry, processed 4,029 market
+observations and dispatched one simulated order. It recorded 13 quiet-feed
+pauses and recoveries, zero fills, and verified frozen recovery. The journal
+reports a median aggregate age of 1.061 seconds and a p95 of 2.060 seconds.
+The last trades of an overlapping page reached 3.137 seconds and the
+unchanged fill freshness check froze the runtime.
+[Final retry report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-9a9d2a658693146c.json)
+
+An extended offline replay of 2,304 accepted fresh fixture trades took
+33.321 seconds. Its first 192-trade block took 2.366 seconds and its final
+block took 3.775 seconds. This confirms remaining throughput degradation
+over an accumulating journal and simulator history, independently of public
+REST delay. The data do not isolate which growing structure causes all of
+that residual cost. The 30-minute real-feed acceptance stays open. No
+three-second limit or exact-once accounting check was changed.
+
+### Retained-journal cost in the pending queue
+
+On an in-memory copy of the third retry database, SQLite scanned all retained
+ingress rows for both FIFO reads and pending backpressure totals. Four thousand
+queries took 1.314 and 1.299 seconds respectively. A partial index on pending
+ingress reduced those times to 0.007 and 0.008 seconds. Runtime initialization
+now installs the additive index, including on existing databases. FIFO order,
+durable source uniqueness, and freshness validation remain unchanged.
+
+The simulator snapshot also grows. Encoding a copy with 1,922 retained
+aggregate IDs took 0.274 seconds for 500 repetitions versus 0.035 seconds
+with an empty list. This isolated measurement does not account for the full
+observed slowdown. The replay history and snapshot format remain intact.
+Seven focused query-plan, batch and rollback tests passed.
+
+The 1,800-second launch on `39a27ccf` reached approximately 24 minutes
+35 seconds after durable START. It processed 23,818 market observations,
+including 9,220 aggregate trades, and accepted one simulated order with
+zero fills. It recorded 125 pauses and recoveries. Aggregate commit age
+had a median of 0.904 seconds and p95 of 1.985 seconds. The runtime stopped
+when a trade reached 3.090 seconds at commit. Frozen recovery passed with
+zero pending ingress, and the 30-minute acceptance remains open.
+[Indexed-run report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-c42d826b1a70ffea.json)
+
+### Bound simulator replay snapshots after START
+
+The final indexed-run trade arrived 0.262 seconds after exchange time and
+waited another 2.828 seconds locally. The saved simulator snapshot contained
+9,197 aggregate IDs. In an isolated 500-encode comparison the retained list
+cost 1.078 seconds versus 0.029 seconds with the list empty. This confirms
+growing serialization cost without attributing the entire queue delay to it.
+
+After durable START, Paper now validates that its explicit trade IDs are
+covered by its single bound generation and symbol cursor, then omits that
+redundant list from subsequent snapshots. Ingress uniqueness and the exact
+source journal are unchanged. Before START the original snapshot replay
+behavior is retained for baseline reconstruction. Focused tests verified
+ordered processing, rollback, restored cursor suppression of an old trade,
+and duplicate ingress rejection. The three-second check is unchanged.
+
+The 1,800-second launch on `fb63570c` confirmed START, dispatched one
+simulated order and processed 276 market observations. The fill freshness
+guard stopped it after 5.625 active seconds, with frozen recovery verified.
+The reduced snapshot cost therefore does not eliminate burst backlog. The
+30-minute acceptance remains open.
+[Cursor-compaction retry](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-04174cdacf0ec6d3.json)
+
+### Overlapping aggregate pages after cursor compaction
+
+The compacted run still received overlapping pages. One page of 99 trades
+took from 0.485 to 2.203 seconds after receipt to journal. The following
+69-trade page waited 1.719 seconds for its first commit and 2.609 seconds
+for its last. In a separate 192-trade fixture profile, remaining cumulative
+cost included canonical identity serialization, projection encoding and
+SQLite commits. The snapshot no longer needs to retain each prior trade ID
+after START.
+
+The follow-up caches canonical field metadata and immutable Paper safety
+identities and permits batches of up to 48 in the bounded Paper path. This
+halves the maximum number of full-batch admissions and processing commits
+for a 192-trade burst. The ordered journal entries, per-trade freshness
+checks, rollback boundaries, and source uniqueness remain in force. A
+paired fixture measurement of the initial optimization showed 2.531 CPU
+seconds versus 2.828, with essentially equal wall time. The follow-up
+identity, fingerprint, full-batch and rollback tests passed.
+
+The 1,800-second launch on `a0962dad` reached about 23 minutes 24 seconds
+after durable START. It processed 37,069 market observations, made one
+simulated dispatch, and recorded 22 quiet-feed pauses and recoveries. For
+23,046 aggregate trades, median age at commit was 0.8615 seconds and p95 was
+1.6815 seconds. The fill freshness guard still stopped the run at 3.0255
+seconds of age. Frozen recovery passed. The full 30-minute acceptance
+remains open.
+[Final retry report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-936ee39f513cfea3.json)
+
+### December 23 burst throughput follow-up
+
+The final 240-trade page in the previous run took 2.000 seconds between
+the first and last journal decisions. The last trade expired at 3.0255
+seconds. Profiling a 240-trade fixture showed repeated deserialization of
+unchanged outbox intent rows and repeated field discovery during epoch
+serialization. The follow-up on `d49e0f83` reuses successful outbox
+validation for identical persisted rows in the same writer transaction and
+precomputes the epoch codec's registered dataclass fields. The 3-second
+freshness policy, FIFO order, evidence bytes, and exact-once transaction
+boundaries are preserved. In the 48-trade regression the previous
+implementation decoded intents 100 times. The optimized path passed the
+decode-count, outbox-change rollback, ordered replay, and epoch codec
+tests. The 240-trade profile reduced cumulative runtime processing
+from 3.117 to 2.787 seconds under the profiler. Wall time varied.
+
+Two launches requested 1,800 seconds on clean revision `5766d0f3`.
+Both confirmed durable START and frozen recovery and recorded zero fills.
+Both stopped on `engineering_paper_fill_trade_outside_freshness_policy`.
+
+| Report | Active seconds | Market observations | Max. aggregate age at journal decision |
+| --- | ---: | ---: | ---: |
+| [3812266d87cf6e32](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-3812266d87cf6e32.json) | 130.547 | 4,646 | 3.1515 s |
+| [a8c23feec435966c](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-a8c23feec435966c.json) | 42.203 | 1,221 | 3.0555 s |
+
+In the first retry the 220th trade from a 267-trade page failed first.
+It spent 2.344 seconds from REST receipt to admission and 0.047 seconds
+from admission to the journal decision. In the second retry the 177th
+trade from a 191-trade page failed first after a 0.281-second REST
+request. It spent 2.156 seconds from REST receipt to admission and
+0.344 seconds from admission to the journal decision. The serialized
+runner's drain time across admission and processing batches is still
+the limiting factor in these bursts. The 30-minute acceptance remains
+open. Neither retry supplies continuous Azure Paper acceptance evidence.
+
+#### Runner burst drain and reconciliation cadence (December 23)
+
+In the 240-trade fixture with a concurrent operating-boundary reader,
+48-record batches took 0.331 seconds to admit and 2.296 seconds to process.
+The same fixture at 128 records per batch took 0.340 seconds to admit and
+1.951 seconds to process. This supports a drain bottleneck in the earlier
+batches rather than a slow insert of the eventual stale trade. WAL did not
+improve this paired diagnostic and was not adopted. The runtime keeps the
+separate durable admission and processing transactions, FIFO ordering, and
+per-item clocks and 3-second checks.
+
+- `65bc043f` increased the bounded Paper batch to 128. Its 1,800-second
+  run confirmed START and failed closed after 6.187 active seconds. The
+  183rd record in the final 230-trade page failed first at 3.0035 seconds.
+  [Batch-only run](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-b3e76795878e1aae.json)
+- `e09ed2fd` also reduced the minimum REST poll interval from 500 to 250 ms.
+  Paper's aggregate endpoint budget increased from 480 to 960 weight per
+  minute, with one request in flight and the rolling budget still enforced.
+  None of 6,232 aggregate trade decisions reached 3 seconds (max 2.708 s).
+  The run stopped after recording 215.641 seconds of active time because a
+  depth observation queued behind the burst expired at 3.034 seconds.
+  [Cadence retry](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-fe9c8bb64fe7749f.json)
+
+The follow-up retains only the last committed Paper market admission batch
+as a bounded decode cache. Processing still reads the SQLite FIFO row,
+requires exact serialized bytes and the persisted item identity, and
+falls back to decoding when the cache misses or differs. The journal
+reuses the verified admitted bytes, and exact-once transaction boundaries
+are unchanged. The 128-record regression reduced burst item decoding from
+128 calls to zero and checks byte equality between admission and journal.
+A separate test corrupts an admitted row, verifies rejection and rollback,
+then verifies duplicate detection after recovery. The focused 240-trade
+fixture measured 1.503 seconds of processing and 1.791 seconds total with
+this change. Fixture timing varies with host load.
+
+The 1,800-second launch on clean `580c6109` ran for approximately 15 minutes
+from durable START to the terminal stop and processed 25,354 market
+observations. Its sustained active-time evidence was 204.078 seconds, with
+eight trade-freshness pauses and recoveries. It recorded one simulated
+dispatch, zero fills, zero pending ingress at recovery, and a passing
+frozen-restart check. For 16,341 aggregate trades the median age at the
+journal decision was 0.8015 seconds, p95 was 1.4845 seconds, and the maximum
+was 3.0735 seconds. The first trade refused in the terminal burst was
+sequence 25354 at 3.0115 seconds. It had already waited 2.172 seconds between
+REST receipt and admission, then spent another 0.453 seconds between
+admission and the journal decision. The preceding 96-trade page alone
+took 0.969 seconds between its first and last journal decisions. The
+remaining gap is sustained FIFO throughput across successive pages.
+Ticket 108's uninterrupted 30-minute gate remains open.
+[Final retry report](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-48414bec7945948e.json)
+
+#### Consecutive-page storage profiling and retry (December 23)
+
+A sampled public-feed diagnostic spent more time in SQLite batch admission,
+commits, projection writes, and boundary-reader connection setup than in
+connector CPU work. The boundary watcher was opening a separate SQLite handle
+on each 50 ms poll. The revised launcher retains its writer between batches
+and the watcher retains its read-only handle between polls. Each admission and
+processing transaction still commits independently, queries see new durable
+boundaries, and the 3-second checks still use per-item clocks. A deliberately
+interrupted processing batch rolled back after its first trade and retried
+from the same durable FIFO. [Profiled diagnostic](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-9e96ceb8f50392f2.json)
+
+The initial 1,800-second launch on `4477bf05` returned a SQLite disk I/O error
+before durable START while testing the PERSIST rollback journal. The final
+change on `1bb4c94d` keeps the existing DELETE journaling and synchronous
+configuration. With both recycled handles and a 50 ms boundary reader, a
+240-trade fixture split across 12 batches took 2.012 seconds versus 2.482
+seconds with short-lived handles. This is a local timing comparison.
+[Startup failure](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-387c28ed8c3598e2.json)
+
+The full retry on `1bb4c94d` reached durable START and stopped about 4 minutes
+30 seconds later. It processed 6,223 market observations, made one simulated
+dispatch, and recorded zero fills. Eight trade-freshness pauses and recoveries
+left 40.609 seconds in its active-duration evidence. The first trade in a
+91-trade page followed a 114-trade page and waited 2.343 seconds from REST
+receipt to admission. The fill gate refused it at 3.2765 seconds. The
+preceding page's first trade spent 1.031 seconds between its own admission
+timestamp and decision, and the page's journal decisions then took a further
+1.157 seconds to drain. The run closed with all 6,258 admitted items journaled,
+zero pending ingress, frozen restart verified, and SQLite `quick_check`
+passing. Sustained durable FIFO throughput remains below the observed
+burst rate. The uninterrupted 30-minute gate remains open.
+[Final storage retry](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-4ac9ed06a5550cf3.json)
+
+#### Batch commit latency follow-up
+
+The reported 1.031-second interval starts at the first row's in-transaction
+admission timestamp. Later rows in the same page were still being admitted
+0.266 seconds after that timestamp. The journal cannot isolate the batch
+commit or lock wait for that historical page. In a separate live diagnostic,
+SQLite context exits spent up to 409 ms committing and explicit commits up
+to 622 ms. The diagnostic failed closed on stale depth.
+[Commit diagnostic](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-75fb517dec687d80.json)
+
+Revision `6fcce375` increased the Paper market batch collection threshold
+from 50 to 100 ms so nearby observations can share one admission commit
+and one processing commit. The count cap, durable FIFO, per-trade freshness
+checks and exact-once accounting remain in force. All 23 Binance runner
+tests and targeted Ruff passed.
+
+The 1,800-second run reached its time budget without a terminal burst
+refusal. It processed 35,684 market observations. Across 17,708 aggregate
+trades the journal decision age had a median of 0.6735 s, p95 of 1.1895 s
+and maximum of 2.1925 s. All 35,893 admitted runtime records were processed,
+zero fills were recorded, and frozen restart verification passed. The
+run recorded 45 freshness pauses and 45 recoveries and did not certify
+uninterrupted operation. The Ticket 108 acceptance criterion remains open.
+[30-minute run](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-962c088f46f4a39e.json)
+
+#### Trade freshness pause review
+
+The 45 pauses on `6fcce375` mean the latest reconciled trade aged out.
+The runner responds to the connector's quiet incident and separately checks
+trade freshness at dispatch. The report retains totals, so the exact trigger
+for each pause cannot be reconstructed. The aggregate journal shows 29
+exchange-time gaps greater than 3 seconds and 19 additional gaps where the
+next trade occurred within 3 seconds but its REST receipt crossed the
+deadline. These are candidate explanations, not per-pause attribution.
+
+Revision `645f1781` publishes a pending quiet notice before trades released
+by a later REST completion. The previous order could apply an older pause
+after a recovery trade. The regression exercises notice and recovery
+delivery in the same tick. The per-event 3-second freshness checks, durable
+trade order and exactly-once processing retain their existing contracts.
+
+The repeat on `71b320d7` reached the 30-minute wall-clock boundary and
+processed 43,103 market observations. The maximum journal decision age among
+25,103 aggregate trades was 2.3135 seconds. The runner failed at the end of
+the window on a depth observation aged 5.6865 seconds before admission.
+The exception prevented it from returning pause and recovery counters.
+Frozen restart passed, all 43,312 admitted items were processed, and no
+fills were recorded. The uninterrupted acceptance criterion remains open.
+[Repeat shakedown](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-e80daf507ea629cd.json)
+
+#### Shutdown admission and failure evidence
+
+The previous run recorded its disabled boundary at the 30-minute deadline.
+The runner could continue from a blocked connector read and unconditionally
+flush volatile market records during shutdown. The refused depth record was
+already 5.532 seconds past local receipt at the admission check. The runner
+raised before returning its result, where pause counters had previously
+been stored.
+
+Revision `0727cabe` stops processing newly dequeued observations after
+the stop signal and skips new batch admission at shutdown. Admission and
+processed records remain durable. A launcher-owned freshness counter object
+retains the runner's pause and recovery counts when an exception prevents
+the regular result. The report still distinguishes a failure from a normal
+runner exit. The 3-second policy and exact-once transaction boundaries are
+preserved. All 83 targeted runner and launcher tests passed.
+
+The repeat on `a1d9aa60` reached the 1,800-second watchdog and returned
+`time_budget` normally. The report retained 46 freshness pauses and 46
+recoveries. It recorded 31,219 market observations, zero pending durable
+items, and a passing frozen restart. The oldest of 13,300 aggregate trade
+decisions was 2.8965 seconds. The shutdown regression did not recur.
+The uninterrupted 30-minute acceptance criterion remains open because
+the freshness pauses interrupt certified operation.
+[Shutdown verification run](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-2a302aa298ee98db.json)
+
+#### Trigger attribution for freshness pauses
+
+The 46-pause report retained totals only. Its journal has 24 adjacent
+trade gaps greater than 3 seconds at the exchange, another 23 that
+first crossed 3 seconds by REST receipt, and another 23 that first
+crossed 3 seconds by journal processing. These gaps cannot be matched
+one-to-one to the pauses without trigger timestamps and cursor IDs.
+
+The runner now records bounded per-pause evidence, including the trigger,
+observation time and last processed trade. The connector quiet notice
+includes the reconciliation cursor and count of unmatched WebSocket trades.
+While paused, Paper immediately flushes a batch containing a reconciled
+trade so recovery need not wait for the collection window. Recovery
+still requires fresh, durably processed evidence in FIFO order.
+
+The first instrumented attempt (`819bb426`) recorded 13 pauses and
+13 recoveries. Every pause was a connector reconciliation quiet notice.
+Among 12 matched cursor/next-trade pairs, seven crossed the deadline at
+the exchange and five crossed it between exchange and REST receipt.
+One pair was unavailable. The attempt froze on a subsequent stale-trade
+burst after processing 9,984 market observations. A follow-up placed the
+pending WebSocket count in the quiet notice itself.
+[First instrumented attempt](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-daa6ff30d378ba64.json)
+
+The repeat (`6a1b9b62`) matched all 24 recorded pauses to their next
+aggregate trades. Twenty crossed 3 seconds at the exchange and four
+crossed it by REST receipt. All 24 quiet notices showed zero unmatched
+WebSocket trades at their source observation time. All pauses recovered.
+The run stopped about 8 minutes 40 seconds after durable START on a later
+aggregate freshness refusal. It processed 8,425 market observations,
+left zero durable items pending, and passed frozen restart verification.
+The 30-minute acceptance criterion remains open. Focused runner, launch
+and public connector tests passed.
+[Second instrumented attempt](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-e34bcbfa7fd5fedf.json)
+
+#### Batch scheduling under reconciliation backlog
+
+The first refused trade in the final burst of the second instrumented
+attempt was sequence 8415, the first trade in a 25-trade REST page. It
+spent 0.565 seconds from exchange event to REST receipt, 1.687 seconds
+from REST receipt to its admission timestamp, and 0.782 seconds from
+admission timestamp to the fill decision. The guard refused it at 3.034
+seconds. Several small batches were already draining ahead of the page.
+
+Revision `824804be` raises the ordinary batch collection threshold from
+100 to 150 ms to share commits across nearby records. When an arriving
+observation has a second or less left in its event-age budget, a batch
+with at least 16 records can flush early. The minimum avoids switching
+to one SQLite commit per aged record. FIFO admission, the two durable
+transactions, the per-item clocks, and the 3-second checks are unchanged.
+All 26 focused runner tests passed, including urgent batch sizing.
+
+The repeat on `1f79fb08` ran about 17 minutes 7 seconds from durable START
+to the disabled boundary. It processed 19,357 market observations, recorded
+18 pauses and 18 recoveries, and passed frozen restart verification with
+zero pending durable items. Aggregate decision age at p95 was 1.152 seconds.
+The first terminal refusal, sequence 19462 at REST page position 160,
+waited 2.282 seconds from REST receipt to admission and 46 ms from admission
+to decision. It was refused at 3.037 seconds. Maximum age was 3.146 seconds.
+Sustained burst throughput remains the blocker and the 30-minute gate
+remains open.
+[Batch scheduling shakedown](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-73f7414232e03620.json)
+
+#### Urgent reconciliation tail follow-up
+
+The 2.282-second pre-admission delay occurred within one 176-trade page.
+The first 128 trades took about 1.56 seconds from REST receipt through
+their last journal decision. The 16-record urgent flush rule fragmented
+the remaining trades into three admission and processing pairs. The
+first late trade was at zero-based page position 160 and was refused
+at 3.037 seconds, only 46 ms after admission.
+
+Revision `1de7f730` allows 48 urgent observations to share a batch and
+reuses the bounded canonical REST request identity across the records
+that share it. The scheduler still uses a per-item clock and the same
+3-second guard. Admission, FIFO processing and exact-once transaction
+boundaries remain in force. Focused runner, connector and accounting tests
+passed. The 176-trade fixture took 1.296 seconds with batch sizes
+128/16/16/16 and 1.229 seconds with 128/48 in a paired local measurement.
+
+The repeat on `7ae9027c` ran about 21 minutes 9 seconds from durable START
+to the disabled boundary. Paper processed 25,416 market observations,
+recorded 14 pauses and 14 recoveries, and passed frozen restart with zero
+pending durable items. Aggregate age at the decision boundary was 1.4355
+seconds at p95 and 3.1355 seconds maximum. The first terminal refusal was
+trade sequence 25517 at page position 256. It waited 2.468 seconds from REST
+receipt to admission and 32 ms from admission to its decision, where it
+was 3.0265 seconds old. Sustained FIFO drain is still limiting and the
+uninterrupted 30-minute gate remains open.
+[Urgent tail retry](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-dec4ffcb1d3f3257.json)
+
+#### Per-trade processing cost on large REST pages
+
+The final page contained 304 trades. The 257th trade waited behind the
+first two processing batches of 128 from that same page. Its REST
+receipt preceded initial page admission by 93 ms, so the 2.468-second
+wait of the later trade was primarily page drain time. A 304-trade
+fixture spent 2.782 profiled seconds processing and 0.468 seconds in
+batch admission. Safety construction, identity serialization, projection
+serialization and duplicate event normalization were prominent.
+
+Revision `ec875f54` freezes canonical event payloads once, reads the
+provenance payload once per validation and caches immutable command
+identities. The canonical payload and validation checks retain their
+existing contracts. Targeted canonical event, accounting, batch replay,
+and provenance tests passed. A profiled comparison with the first two
+changes reduced total CPU time from 3.094 to 2.844 seconds per 304 trades.
+
+Both retries requested 1,800 seconds on `13642c6e`. The first processed
+4,262 observations before a depth frame exceeded its freshness check
+in the connector at 3.0475 seconds. Its oldest aggregate at decision
+time was 1.5705 seconds.
+[First retry](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-bfef1f492687aeac.json)
+
+The second processed 11,934 observations in about 9 minutes 10 seconds
+from durable START to the disabled boundary. Successive pages of 54,
+95 and at least 128 trades caused a backlog again. Its first refused
+trade was 3.0025 seconds old after spending 1.625 seconds from its
+admission timestamp to the journal decision. Aggregate maximum age was
+3.0285 seconds. The run closed with zero pending durable items, seven
+freshness pauses and recoveries, and a passing frozen restart check.
+The reduced per-trade cost has not cleared the sustained FIFO bottleneck.
+The 30-minute acceptance criterion remains open.
+[Second retry](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-126183d39f6964c7.json)
+
+### Answer — FIFO decision cost and transaction boundaries (2026-12-23)
+
+Corrected the earlier 2.078-second figure. For sequence 11965 in
+126183d39f6964c7, the trade occurred at 13:30:09.506 UTC, REST returned at
+10.3375, admission was stamped at 10.8835 and the decision at 12.5085.
+That is 1.3775 s before admission and 1.625 s afterwards. Admission is
+stamped inside a transaction. The interval includes the rest of admission,
+commit and FIFO drain, including 91 earlier trades on that page.
+
+The 128-trade test counted 1,169 run-context identity calculations.
+e8efabbc caches identities on frozen inputs. The profiled 304-trade
+fixture fell from 25,863 to 13,029 content identity calls. Wall time was
+4.521 vs 4.759 seconds under profiling, so this is not a throughput pass.
+[Run c1866588](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-c1866588c2b73e9b.json)
+processed 43,967 observations, with 306.5 s of uninterrupted operation.
+Sequence 44136 expired at 3.0025 s. A 625 ms decision gap crossed the
+128-item boundary at 44112. The journal cannot isolate disk sync time.
+
+6ca88ed6 raises the bounded batch size to 192 to avoid a second pair of
+transactions for bursts of 129–192 records when no earlier flush applies.
+The expanded test failed at the previous cap and passed with ordered
+records, unchanged allocation, restored cursor and duplicate rejection.
+The 3 s limit, per-item clock, durable admission, rollback and accounting
+checks remain in force. Focused batch and accounting tests passed.
+[Run 353d6d2f](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-353d6d2fd3d135c9.json)
+hit the 256-event reconciliation buffer after 5,162 observations.
+[Run df60a42a](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-df60a42a175a645a.json)
+processed 5,695 observations. Sequence 5662 waited 2.453 s from REST
+receipt to admission and 47 ms more to decision. All three attempts
+requested 1,800 seconds, recovered FROZEN_READY and had zero pending
+items. Sustained FIFO clearance and 30-minute acceptance remain open.
+
+### Answer — Follow-up on local branch, stopped at user request
+
+Branch codex/ticket-108-paper-shakedown, based on main 75ffa756.
+After raw queue overflows d4ecedb1a72cadb2 and 8625a71ed95cc06e,
+203b489d enabled a bounded 16-record Paper decoder handoff. Subsequent
+attempts stopped on depth exhaustion (ae4e65d3df65d190), pending trade
+overflow (76ae1d79b3106525 and fdc01ac92a0e42f0) and exchange-info
+transport failure (157492b92e2e3286). ac3c65d8 bounds pending observations
+at one REST page. Tests verified ordered handoff and refusal on item 1001.
+
+[Run aac36acc](../../../analysis-reports/engineering-paper/reports/ticket108-paper-shakedown-aac36accbfb0d400.json)
+recorded 1653.828 active seconds, zero freshness pauses, 47,692 processed
+observations, zero pending runtime items and FROZEN_READY recovery. It hit
+500,000 source records including wire events. 4abfc571 separates the
+1,000,000 source budget from the unchanged 500,000 runtime cap. All 59
+launcher tests passed. The user requested stopping retry c4edc07212e8c623
+after approximately 22 minutes. Process terminated without a final report
+or verified shutdown. No 30-minute pass or merge claimed.
 
 ## Objective
 
