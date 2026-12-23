@@ -943,6 +943,8 @@ def _market_data_config(
         max_snapshot_bytes=2 * 1024 * 1024,
         max_aggregate_trade_response_bytes=2 * 1024 * 1024,
         max_buffered_frames=MAX_BUFFERED_MARKET_FRAMES,
+        # Allow decoding to continue briefly while reconciliation publishes a page.
+        generation_mailbox_capacity=16,
         max_buffered_bytes=MAX_BUFFERED_MARKET_BYTES,
         max_dedupe_entries=4096,
         max_event_age_seconds=3.0,

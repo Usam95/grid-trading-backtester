@@ -915,6 +915,29 @@ def test_runtime_ingress_progress_reports_durable_events_and_generation(tmp_path
     }
 
 
+def test_paper_generation_drains_a_bounded_burst_before_reconciliation():
+    from types import SimpleNamespace
+
+    from gridlab.runtime.binance_public import BinancePublicMarketDataConnector
+
+    records = tuple(object() for _ in range(16))
+    connector = SimpleNamespace(
+        config=_market_data_config(_market_policy()),
+        _records_one_generation=lambda **kwargs: iter(records),
+    )
+    worker = BinancePublicMarketDataConnector._new_generation_worker(
+        connector, predecessor=None, stop_event=None, incoming_continuity="gap", arm_rotation=True
+    )
+    try:
+        assert worker.done.wait(1)
+        assert worker.mailbox.full()
+        assert tuple(worker.receive(timeout=1) for _ in records) == records
+    finally:
+        worker.abandon()
+        worker.join(timeout=1)
+        worker.ensure_stopped()
+
+
 def test_live_freshness_policies_share_the_validated_clock_skew_bound():
     market_policy = _market_policy()
     clock_policy = _safety_source_policy()
