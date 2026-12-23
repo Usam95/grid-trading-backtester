@@ -1,0 +1,121 @@
+"""Pure preflight for bounded local Paper campaigns. No venue authority or I/O."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+from decimal import Decimal
+
+from gridlab.canonical.events import DomainTime
+from gridlab.canonical.plan import VenueRuleEvidence
+from gridlab.runtime.binance_safety_source import BinanceExchangeInfoEvidenceV1
+from gridlab.runtime.paper_clock_venue import production_venue_rules_from_exchange_info
+from gridlab.runtime.paper_launch import (
+    SHAKEDOWN_CAPITAL,
+    SHAKEDOWN_FEE_RESERVE,
+    SHAKEDOWN_PRINCIPAL,
+    _ingress_policy,
+    _market_data_config,
+    _market_policy,
+)
+
+SUPPORTED_SYMBOLS = frozenset({"BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"})
+
+
+@dataclass(frozen=True, slots=True)
+class PaperGridPreflight:
+    grid_id: str
+    symbol: str
+    base_asset: str
+    quote_asset: str
+    allocation: Decimal
+    exchange_info: BinanceExchangeInfoEvidenceV1
+
+
+@dataclass(frozen=True, slots=True)
+class PaperCampaignBudgets:
+    connections: int
+    rest_weight_per_minute: int
+    queue_items: int
+    queue_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class PaperCampaignPreflight:
+    grids: tuple[PaperGridPreflight, ...]
+    rules: tuple[VenueRuleEvidence, ...]
+    capital: Decimal
+    unallocated: Decimal
+    budgets_required: PaperCampaignBudgets
+
+
+def preflight_paper_campaign(
+    grids: tuple[PaperGridPreflight, ...],
+    *,
+    now: DomainTime,
+    budgets: PaperCampaignBudgets,
+    capital: Decimal = SHAKEDOWN_CAPITAL.decimal,
+) -> PaperCampaignPreflight:
+    """Validate exact public rules and combined resource limits before START.
+
+    Each grid uses the Ticket 108 principal and fee reserve. The account retains
+    the remainder of its bounded virtual quote capital as unallocated holdings.
+    """
+    if len(grids) not in (1, 2, 5):
+        raise ValueError("Paper requires one, two or five grids")
+    if (
+        not isinstance(capital, Decimal)
+        or not capital.is_finite()
+        or not 0 < capital <= SHAKEDOWN_CAPITAL.decimal
+    ):
+        raise ValueError("invalid Paper capital envelope")
+    if any(
+        len({getattr(g, field) for g in grids}) != len(grids)
+        for field in ("grid_id", "symbol", "base_asset")
+    ):
+        raise ValueError("duplicate Paper grid, symbol or base asset")
+    rules = []
+    total = Decimal(0)
+    for grid in grids:
+        if (
+            grid.symbol not in SUPPORTED_SYMBOLS
+            or not grid.grid_id
+            or not grid.base_asset
+            or grid.quote_asset != "USDT"
+            or grid.base_asset == grid.quote_asset
+            or grid.symbol != grid.base_asset + grid.quote_asset
+        ):
+            raise ValueError("unsupported Paper asset mapping")
+        evidence = grid.exchange_info
+        if (
+            evidence.symbol != grid.symbol
+            or evidence.base_asset != grid.base_asset
+            or evidence.quote_asset != grid.quote_asset
+            or not timedelta(0) <= now.value - evidence.received_at.value <= timedelta(seconds=30)
+        ):
+            raise ValueError("stale or mismatched Paper symbol rules")
+        rules.append(production_venue_rules_from_exchange_info(evidence))
+        if (
+            not isinstance(grid.allocation, Decimal)
+            or not grid.allocation.is_finite()
+            or grid.allocation < 2 * SHAKEDOWN_PRINCIPAL.decimal + SHAKEDOWN_FEE_RESERVE.decimal
+        ):
+            raise ValueError("infeasible Paper grid allocation")
+        total += grid.allocation
+    if total > capital:
+        raise ValueError("Paper allocations exceed shared quote holdings")
+    policy = _market_policy()
+    config = _market_data_config(policy)
+    ingress = _ingress_policy()
+    n = len(grids)
+    required = PaperCampaignBudgets(
+        connections=n,
+        rest_weight_per_minute=n * policy.rest_weight_budget_per_minute,
+        queue_items=n * config.generation_mailbox_capacity + ingress.max_items,
+        queue_bytes=n * config.max_buffered_bytes + ingress.max_bytes,
+    )
+    for field in ("connections", "rest_weight_per_minute", "queue_items", "queue_bytes"):
+        available = getattr(budgets, field)
+        if type(available) is not int or available < getattr(required, field):
+            raise ValueError(f"insufficient Paper {field} budget")
+    return PaperCampaignPreflight(tuple(grids), tuple(rules), capital, capital - total, required)
