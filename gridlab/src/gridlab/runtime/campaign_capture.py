@@ -19,6 +19,7 @@ from gridlab.runtime.testnet_campaign_settlement import _decode_execution
 
 MAX_SYMBOLS = 5
 MAX_CAPTURE_BYTES = 64 * 1024 * 1024
+MAX_PUBLIC_CAMPAIGN_BYTES = 64 * 1024 ** 3
 
 
 def _journal_time(value: str) -> datetime:
@@ -117,6 +118,7 @@ class CampaignCapture:
         clock,
         connector_factory=public.BinancePublicMarketDataConnector,
         on_failure=None,
+        max_public_bytes=MAX_CAPTURE_BYTES,
     ) -> None:
         if (
             not 1 <= len(symbols) <= MAX_SYMBOLS
@@ -124,12 +126,15 @@ class CampaignCapture:
             or any(not re.fullmatch(r"[A-Z0-9]{1,20}", symbol) for symbol in symbols)
         ):
             raise ValueError("capture requires one to five distinct Binance symbols")
+        if type(max_public_bytes) is not int or not len(symbols) <= max_public_bytes <= MAX_PUBLIC_CAMPAIGN_BYTES:
+            raise ValueError("invalid public campaign byte budget")
         self.directory = directory
         self.origin = origin
         self.symbols = symbols
         self.clock = clock
         self.connector_factory = connector_factory
         self.on_failure = on_failure
+        self.max_public_bytes = max_public_bytes
         self.stop = threading.Event()
         self.failed = threading.Event()
         self._failure_lock = threading.Lock()
@@ -254,7 +259,7 @@ class CampaignCapture:
                 self.origin,
                 symbol,
                 records,
-                max_bytes=MAX_CAPTURE_BYTES // len(self.symbols),
+                max_bytes=self.max_public_bytes // len(self.symbols),
                 hourly=True,
                 utc_clock=(lambda: self.clock().value) if self.clock is not None else None,
             )

@@ -14,6 +14,18 @@ from gridlab.runtime.testnet_campaign_ingress import TestnetPrivateObservation a
 NOW = DomainTime(datetime(2026, 12, 23, 12, tzinfo=timezone.utc))
 
 
+def test_large_public_budget_requires_explicit_opt_in(tmp_path):
+    args = (tmp_path / "capture", public.BinancePublicMarketDataEnvironment.TESTNET, ("BTCUSDT",))
+    default = capture.CampaignCapture(*args, clock=lambda: NOW)
+    large = capture.CampaignCapture(*args, clock=lambda: NOW,
+                                    max_public_bytes=capture.MAX_PUBLIC_CAMPAIGN_BYTES)
+    assert default.max_public_bytes == capture.MAX_CAPTURE_BYTES
+    assert large.max_public_bytes == capture.MAX_PUBLIC_CAMPAIGN_BYTES
+    with pytest.raises(ValueError, match="budget"):
+        capture.CampaignCapture(*args, clock=lambda: NOW,
+                                max_public_bytes=capture.MAX_PUBLIC_CAMPAIGN_BYTES + 1)
+
+
 def test_worker_failure_stops_peers_and_seals_incomplete(tmp_path):
     stopped = threading.Event()
 

@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
+import sqlite3
+import tempfile
 import threading
 import time
 from collections import Counter
 from collections.abc import Iterable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -41,7 +44,22 @@ _REQUIRED = {
     "market:TRADE", "market:AGGREGATE_TRADE", "market:KLINE", "market:BBO", "market:DEPTH_DIFF",
 }
 _MAX_BYTES = 64 * 1024 * 1024
+MAX_HOURLY_STREAM_BYTES = 64 * 1024 ** 3
+MAX_VERIFICATION_IDS = 2_000_000
+MAX_INDEX_BYTES = 8 * 1024 ** 3
+MAX_REPORTED_MATCHES = 10_000
 _TRADE_FIELDS = ("a", "p", "q", "f", "l", "T", "m")
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _finite_json_float(value):
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError("non-finite JSON number")
+    return result
 
 
 def _checked_source(raw: str, digest: str) -> dict:
@@ -50,9 +68,60 @@ def _checked_source(raw: str, digest: str) -> dict:
     return json.loads(raw)
 
 
-def _observe_trade(index: dict, row: dict) -> None:
+class _DiskIndex:
+    """Disposable indexed facts for hourly verification."""
+
+    def __init__(self, db, kind):
+        self.db = db
+        self.kind = kind
+
+    def __contains__(self, key):
+        return self.db.execute(
+            "SELECT 1 FROM facts WHERE kind=? AND id=?", (self.kind, key)
+        ).fetchone() is not None
+
+    def setdefault(self, key, value):
+        encoded = json.dumps(value, separators=(",", ":"), allow_nan=False)
+        row = self.db.execute(
+            "SELECT value FROM facts WHERE kind=? AND id=?", (self.kind, key)
+        ).fetchone()
+        if row is None:
+            self.db.execute("INSERT INTO facts VALUES (?, ?, ?)", (self.kind, key, encoded))
+            return value
+        return json.loads(row[0]) if isinstance(value, list) else (
+            tuple(json.loads(row[0])) if isinstance(value, tuple) else json.loads(row[0])
+        )
+
+
+def _disk_summary(db):
+    def scalar(sql):
+        return db.execute(sql).fetchone()[0]
+
+    if scalar("SELECT count(*) FROM facts s JOIN facts r ON r.kind='rest' AND r.id=s.id "
+              "WHERE s.kind='stream' AND s.value != r.value"):
+        raise ValueError("REST and WebSocket aggregate trades disagree")
+    join = " FROM facts s JOIN facts r ON r.kind='rest' AND r.id=s.id WHERE s.kind='stream'"
+    match_count = scalar("SELECT count(*)" + join)
+    matches = [row[0] for row in db.execute(
+        "SELECT s.id" + join + " ORDER BY s.id LIMIT ?", (MAX_REPORTED_MATCHES,)
+    )]
+    missing = scalar("SELECT count(*) FROM facts s WHERE s.kind='stream' AND NOT EXISTS "
+                     "(SELECT 1 FROM facts r WHERE r.kind='rest' AND r.id=s.id)")
+
+    def has_gap(kind):
+        count, low, high = db.execute(
+            "SELECT count(*), min(id), max(id) FROM facts WHERE kind=?", (kind,)
+        ).fetchone()
+        return bool(count and high - low + 1 != count)
+
+    return matches, match_count, bool(missing), has_gap("individual"), has_gap("rest")
+
+
+def _observe_trade(index, row: dict) -> None:
     key = row["a"]
     facts = tuple(row[field] for field in _TRADE_FIELDS)
+    if isinstance(index, dict) and key not in index and len(index) >= MAX_VERIFICATION_IDS:
+        raise ValueError("aggregate verification index exceeds supported budget")
     if index.setdefault(key, facts) != facts:
         raise ValueError("conflicting aggregate trade observations")
 
@@ -101,7 +170,8 @@ def capture_writer(path, origin, symbol, *, max_bytes=_MAX_BYTES, manifest=None,
                    hourly=False, utc_clock=None):
     """Single-producer recorder shared by offline capture and the Paper connector."""
     origin = public.BinancePublicMarketDataEnvironment(origin)
-    if type(max_bytes) is not int or not 1 <= max_bytes <= _MAX_BYTES:
+    limit = MAX_HOURLY_STREAM_BYTES if hourly else _MAX_BYTES
+    if type(max_bytes) is not int or not 1 <= max_bytes <= limit:
         raise ValueError("invalid public capture byte budget")
     header: dict[str, object] = {
         "schema": "paired-public-capture/v1", "origin": origin.value, "symbol": symbol,
@@ -140,6 +210,20 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
     individual: dict[int, str] = {}
     depth_cursor = None
     with ExitStack() as resources:
+        db = None
+        if path.is_dir():
+            directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="capture-verify-"))
+            db = resources.enter_context(closing(sqlite3.connect(str(Path(directory) / "index.sqlite"))))
+            db.execute("PRAGMA journal_mode=OFF")
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.execute("PRAGMA cache_size=-8192")
+            db.execute("PRAGMA page_size=4096")
+            db.execute(f"PRAGMA max_page_count={MAX_INDEX_BYTES // 4096}")
+            db.execute("CREATE TABLE facts(kind TEXT, id INTEGER, value TEXT NOT NULL, "
+                       "PRIMARY KEY(kind,id)) WITHOUT ROWID")
+            stream_trades = _DiskIndex(db, "stream")
+            rest_trades = _DiskIndex(db, "rest")
+            individual = _DiskIndex(db, "individual")
         if path.is_symlink() or (path.is_dir() and (path / "segments.json").is_symlink()):
             raise ValueError("capture links are unsupported")
         if path.is_dir() and (path / "segments.json").stat().st_size > MAX_MANIFEST_BYTES:
@@ -153,7 +237,8 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
             if path.is_dir() else iter(resources.enter_context(path.open("rb")))
         )
         header_bytes = next(source, b"")
-        header = json.loads(header_bytes)
+        header = json.loads(header_bytes, parse_constant=_reject_json_constant,
+                            parse_float=_finite_json_float)
         total_bytes = len(header_bytes)
         if header["schema"] != "paired-public-capture/v1":
             raise ValueError("unsupported public capture schema")
@@ -177,9 +262,9 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
         offset = 0
         for raw in source:
             total_bytes += len(raw)
-            if total_bytes > _MAX_BYTES:
+            if total_bytes > (MAX_HOURLY_STREAM_BYTES if path.is_dir() else _MAX_BYTES):
                 raise ValueError("capture exceeds supported byte budget")
-            row = json.loads(raw)
+            row = json.loads(raw, parse_constant=_reject_json_constant, parse_float=_finite_json_float)
             if finished:
                 raise ValueError("records follow the capture trailer")
             if "end_position" in row:
@@ -221,6 +306,8 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
                 data = raw_frame["data"]
                 if body["kind"] == "TRADE":
                     key = data["t"]
+                    if db is None and key not in individual and len(individual) >= MAX_VERIFICATION_IDS:
+                        raise ValueError("individual verification index exceeds supported budget")
                     if individual.setdefault(key, body["content_fingerprint"]) != body["content_fingerprint"]:
                         raise ValueError("divergent individual trade overlap")
                 if body["kind"] == "DEPTH_DIFF":
@@ -265,24 +352,34 @@ def verify_capture(path: Path, *, manifest: dict | None = None) -> dict:
                 if body["quality"] != "HEALTHY":
                     issues.add("degraded source generation")
             counts[kind] += 1
+        if db is not None:
+            matches, match_count, missing, individual_gap, rest_gap = _disk_summary(db)
     if not finished or generation_open:
         issues.add("capture ended without a complete terminal boundary")
-    overlap = stream_trades.keys() & rest_trades.keys()
-    if any(stream_trades[key] != rest_trades[key] for key in overlap):
-        raise ValueError("REST and WebSocket aggregate trades disagree")
-    if not overlap:
+    if db is None:
+        overlap = stream_trades.keys() & rest_trades.keys()
+        if any(stream_trades[key] != rest_trades[key] for key in overlap):
+            raise ValueError("REST and WebSocket aggregate trades disagree")
+        matches = sorted(overlap)
+        match_count = len(matches)
+        missing = bool(stream_trades.keys() - rest_trades.keys())
+        individual_gap = bool(individual and max(individual) - min(individual) + 1 != len(individual))
+        rest_gap = bool(rest_trades and max(rest_trades) - min(rest_trades) + 1 != len(rest_trades))
+    if not match_count:
         issues.add("no matching REST and WebSocket aggregate trades")
-    if individual and max(individual) - min(individual) + 1 != len(individual):
+    if individual_gap:
         issues.add("individual trade ID gap")
-    if stream_trades.keys() - rest_trades.keys():
+    if missing:
         issues.add("WebSocket aggregates lack REST confirmation")
-    if rest_trades and max(rest_trades) - min(rest_trades) + 1 != len(rest_trades):
+    if rest_gap:
         issues.add("REST aggregate ID gap")
     issues.update(f"missing {kind}" for kind in _REQUIRED - counts.keys())
     return {
         "origin": origin.value, "symbol": header["symbol"], "counts": dict(counts),
         "issues": sorted(issues), "binding": header.get("binding"),
-        "matching_aggregate_ids": sorted(overlap),
+        "matching_aggregate_ids": matches[:MAX_REPORTED_MATCHES] if db is not None else matches,
+        "matching_aggregate_count": match_count,
+        "matching_aggregate_ids_truncated": db is not None and match_count > MAX_REPORTED_MATCHES,
         "public_coverage_complete": not issues,
     }
 

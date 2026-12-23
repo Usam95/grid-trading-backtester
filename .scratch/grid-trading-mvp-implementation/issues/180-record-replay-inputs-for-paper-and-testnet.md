@@ -172,3 +172,20 @@ temporary SQLite fixture populated from retained payloads reproduced all
 18 Paper ingress and one Testnet settlement export rows byte for byte.
 This proves lossless recovery of captured inputs. Full paired campaign
 coverage and Azure storage measurements remain outstanding.
+
+### Hourly verification checkpoint on 36d6cc08
+
+The public campaign cap defaults to 64 MiB total. An explicit budget up
+to 64 GiB can be divided across symbols for hourly recording. The private
+and short-stream caps remain unchanged. Hourly validation uses temporary
+SQLite indexes capped at 8 GiB with an 8 MiB cache. Reports retain the
+exact match count and at most 10,000 example IDs with a truncation flag.
+The cap is a technical maximum, not a measured operating budget.
+
+The paired, hourly and campaign capture modules passed 21 tests. After
+the additional nonfinite JSON check the paired module passed 13 tests.
+Ruff and diff checks passed. Offline validation of the local
+`.scratch/t181-catchup-five` sample matched 108 BNB, 736 BTC, 364 ETH,
+76 SOL and 33 XRP aggregate IDs. BTC and ETH have incomplete manifests.
+Quiet incidents exclude complete coverage on each remaining symbol.
+No authenticated Testnet order was submitted.

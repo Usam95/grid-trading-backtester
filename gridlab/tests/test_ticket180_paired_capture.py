@@ -16,6 +16,65 @@ from gridlab.runtime.market_data import MarketDataGeneration
 from gridlab.runtime.paired_capture import capture_records, verify_capture
 
 
+def test_hourly_budget_is_independent_of_short_capture_limit(tmp_path, monkeypatch):
+    from gridlab.runtime import paired_capture
+
+    monkeypatch.setattr(paired_capture, "_MAX_BYTES", 200)
+    origin = public.BinancePublicMarketDataEnvironment.TESTNET
+    with pytest.raises(ValueError, match="byte budget"):
+        capture_records(tmp_path / "short", origin, "BTCUSDT", _records(), max_bytes=10000)
+    path = tmp_path / "hourly"
+    capture_records(path, origin, "BTCUSDT", _records(), max_bytes=10000, hourly=True)
+    assert verify_capture(path)["counts"]["market:TRADE"] == 1
+
+
+def test_verification_index_rejects_excess_distinct_ids(monkeypatch):
+    from gridlab.runtime import paired_capture
+
+    monkeypatch.setattr(paired_capture, "MAX_VERIFICATION_IDS", 1)
+    index = {}
+    row = dict(a=1, p="1", q="1", f=1, l=1, T=1, m=True)
+    paired_capture._observe_trade(index, row)
+    paired_capture._observe_trade(index, row)
+    with pytest.raises(ValueError, match="index exceeds"):
+        paired_capture._observe_trade(index, {**row, "a": 2})
+
+
+def test_disk_verification_preserves_conflicts_gaps_and_bounded_matches(monkeypatch):
+    import sqlite3
+    from gridlab.runtime import paired_capture as capture
+
+    monkeypatch.setattr(capture, "MAX_REPORTED_MATCHES", 1)
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE facts(kind TEXT, id INTEGER, value TEXT NOT NULL, "
+                   "PRIMARY KEY(kind,id)) WITHOUT ROWID")
+        stream = capture._DiskIndex(db, "stream")
+        rest = capture._DiskIndex(db, "rest")
+        individual = capture._DiskIndex(db, "individual")
+        for key in (1, 2, 4):
+            stream.setdefault(key, ("fact", key))
+            rest.setdefault(key, ("fact", key))
+            individual.setdefault(key, "fingerprint")
+        assert stream.setdefault(1, ("fact", 1)) == ("fact", 1)
+        matches, count, missing, individual_gap, rest_gap = capture._disk_summary(db)
+        assert (matches, count, missing, individual_gap, rest_gap) == ([1], 3, False, True, True)
+        stream.setdefault(5, ("fact", 5))
+        assert capture._disk_summary(db)[2]
+        rest.setdefault(5, ("different", 5))
+        with pytest.raises(ValueError, match="disagree"):
+            capture._disk_summary(db)
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "1e999"])
+def test_capture_rejects_nonfinite_json(tmp_path, number):
+    path = tmp_path / "capture.jsonl"
+    capture_records(path, public.BinancePublicMarketDataEnvironment.TESTNET, "BTCUSDT", _records())
+    header, rest = path.read_bytes().split(b"\n", 1)
+    path.write_bytes(header[:-1] + b',"extra":' + number.encode() + b"}\n" + rest)
+    with pytest.raises(ValueError, match="non-finite"):
+        verify_capture(path)
+
+
 def _records(symbol="BTCUSDT"):
     now = DomainTime(datetime.fromtimestamp(1796166001, timezone.utc))
     origin = public.BinancePublicMarketDataEnvironment.TESTNET
