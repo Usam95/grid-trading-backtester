@@ -45,7 +45,8 @@ from gridlab.runtime.paper import PaperModeAdapter
 # Let nearby depth and trade observations share a durable admission commit.
 _PAPER_MARKET_BATCH_MAX_WAIT_SECONDS = 0.150
 _PAPER_MARKET_BATCH_PROCESSING_RESERVE_SECONDS = 1.0
-_PAPER_MARKET_BATCH_MIN_URGENT_ITEMS = 16
+# A late page still needs enough items per commit to keep the FIFO moving.
+_PAPER_MARKET_BATCH_MIN_URGENT_ITEMS = 48
 
 
 class _Connector(Protocol):

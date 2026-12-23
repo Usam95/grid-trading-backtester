@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
+from functools import lru_cache
 import math
 import queue
 import re
@@ -1341,6 +1342,7 @@ class BinanceDepthSnapshot:
             raise ValueError("depth snapshot symbol and source payload are required")
 
 
+@lru_cache(maxsize=256, typed=True)
 def _aggregate_trade_rest_request_identity(
     *,
     endpoint: str,
