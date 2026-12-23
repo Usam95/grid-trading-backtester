@@ -10,6 +10,26 @@ from gridlab.runtime import paper_campaign_runner as driver
 from test_ticket181_history import PublicFixture, prepare_paper_campaign, SYMBOLS, options
 
 
+def test_missing_minute_backfill_exact_rows():
+    prepared = prepare_paper_campaign(
+        "campaign", {s: Decimal(100) for s in SYMBOLS[:2]}, **options(PublicFixture())
+    )
+    history = prepared.histories[1]
+    received = {}
+
+    class Receiver:
+        def admit_paper_bootstrap_candles(self, **kwargs):
+            received.update(kwargs)
+
+    start = history.latest_sequence - 60_000
+    driver.launch._admit_missing_klines(Receiver(), history, start, history.latest_sequence)
+    assert received["candles"] == (history.candles[-2],)
+    assert received["row_payloads"] == (history.row_payloads[-2],)
+    assert received["row_payload_sha256"] == (history.row_payload_sha256[-2],)
+    with pytest.raises(ValueError, match="does not cover"):
+        driver.launch._admit_missing_klines(Receiver(), history, start, start + 180_000)
+
+
 def test_concurrent_handoff_failure_fences_all_grids(tmp_path, monkeypatch):
     prepared = prepare_paper_campaign(
         "campaign", {s: Decimal(100) for s in SYMBOLS[:2]}, **options(PublicFixture())

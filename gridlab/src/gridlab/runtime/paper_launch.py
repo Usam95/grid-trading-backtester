@@ -705,21 +705,7 @@ def launch_local_engineering_paper(
                 maximum_response_seconds=market_policy.max_rest_response_duration_seconds,
                 clock=clock,
             )
-            selected = [
-                index
-                for index, candle in enumerate(history.candles)
-                if expected <= candle.source_sequence < observed
-            ]
-            if len(selected) != (observed - expected) // 60_000:
-                raise ValueError("REST backfill does not cover the missed live Kline interval")
-            runtime.admit_paper_bootstrap_candles(
-                history_identity=history.source_identity,
-                endpoint=history.endpoint,
-                response_payload_sha256=history.response_payload_sha256,
-                candles=tuple(history.candles[index] for index in selected),
-                row_payloads=tuple(history.row_payloads[index] for index in selected),
-                row_payload_sha256=tuple(history.row_payload_sha256[index] for index in selected),
-            )
+            _admit_missing_klines(runtime, history, expected, observed)
             backfilled_histories.append(history)
 
         (
@@ -1235,6 +1221,24 @@ def _confirm_paper_start(runtime, seed, at: DomainTime, clock) -> None:
             "durable operator START confirmation did not enter OPERATING: "
             f"{confirmed.refusal_reason or 'confirmation_not_applied'}"
         )
+
+
+def _admit_missing_klines(runtime, history, expected, observed):
+    selected = [
+        index
+        for index, candle in enumerate(history.candles)
+        if expected <= candle.source_sequence < observed
+    ]
+    if len(selected) != (observed - expected) // 60_000:
+        raise ValueError("REST backfill does not cover the missed live Kline interval")
+    runtime.admit_paper_bootstrap_candles(
+        history_identity=history.source_identity,
+        endpoint=history.endpoint,
+        response_payload_sha256=history.response_payload_sha256,
+        candles=tuple(history.candles[index] for index in selected),
+        row_payloads=tuple(history.row_payloads[index] for index in selected),
+        row_payload_sha256=tuple(history.row_payload_sha256[index] for index in selected),
+    )
 
 
 def _await_live_kline_handoff(

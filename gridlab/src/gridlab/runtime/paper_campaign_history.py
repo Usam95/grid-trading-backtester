@@ -94,7 +94,6 @@ def prepare_paper_campaign(
         )
     ):
         raise ValueError("infeasible Paper duration or allocation")
-    market = _market_policy()
     required = required_paper_campaign_budgets(len(symbols))
     validate_paper_campaign_budgets(budgets, required)
     if safety_transport is None:
@@ -122,33 +121,10 @@ def prepare_paper_campaign(
     )
     histories = []
     rules = []
-    adaptation = engineering_paper_shakedown_adaptation_policy()
     for symbol in symbols:
         rules.append(collector.collect_exchange_info(symbol=symbol))
-        server_time = collector.collect_server_time()
-        started = clock.now()
-        tick = monotonic()
-        response = kline_transport.get_klines(
-            symbol=symbol,
-            interval="1m",
-            limit=ADAPTATION_CANDLE_COUNT + 1,
-            timeout_seconds=market.max_rest_response_duration_seconds,
-            max_response_bytes=MAX_INITIAL_KLINE_RESPONSE_BYTES,
-        )
-        elapsed = monotonic() - tick
-        received = clock.now()
         histories.append(
-            _parse_initial_kline_history(
-                response=response,
-                symbol=symbol,
-                request_started_at=started,
-                response_received_at=received,
-                request_duration_seconds=elapsed,
-                server_time_evidence=server_time,
-                adaptation_policy=adaptation,
-                safety_policy=policy,
-                maximum_response_seconds=market.max_rest_response_duration_seconds,
-            )
+            fetch_campaign_history(symbol, collector, clock, kline_transport, monotonic)
         )
     grids = tuple(
         PaperGridPreflight(
@@ -173,6 +149,43 @@ def prepare_paper_campaign(
     )
     preview = preview_campaign(campaign, grids, warmups, budgets, clock.now(), duration_ms)
     return PreparedPaperCampaign(preview, clock, tuple(histories))
+
+
+def fetch_campaign_history(
+    symbol, collector, clock, kline_transport=None, monotonic=time.monotonic
+):
+    if symbol not in SUPPORTED_SYMBOLS:
+        raise ValueError("unsupported campaign symbol")
+    if kline_transport is None:
+        kline_transport = UrllibBinancePublicKlineRestTransport(
+            market_data_environment=BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC
+        )
+    policy = _safety_source_policy()
+    market = _market_policy()
+    adaptation = engineering_paper_shakedown_adaptation_policy()
+    server_time = collector.collect_server_time()
+    started = clock.now()
+    tick = monotonic()
+    response = kline_transport.get_klines(
+        symbol=symbol,
+        interval="1m",
+        limit=ADAPTATION_CANDLE_COUNT + 1,
+        timeout_seconds=market.max_rest_response_duration_seconds,
+        max_response_bytes=MAX_INITIAL_KLINE_RESPONSE_BYTES,
+    )
+    elapsed = monotonic() - tick
+    received = clock.now()
+    return _parse_initial_kline_history(
+        response=response,
+        symbol=symbol,
+        request_started_at=started,
+        response_received_at=received,
+        request_duration_seconds=elapsed,
+        server_time_evidence=server_time,
+        adaptation_policy=adaptation,
+        safety_policy=policy,
+        maximum_response_seconds=market.max_rest_response_duration_seconds,
+    )
 
 
 def build_paper_campaign_preview(

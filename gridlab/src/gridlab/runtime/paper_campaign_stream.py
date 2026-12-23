@@ -33,6 +33,7 @@ def campaign_stream(grid: PaperGridPlan, clock, stop_event, recorder):
     config = replace(
         _market_data_config(_market_policy()),
         symbol=grid.symbol,
+        raw_trade_stream_enabled=True,
         market_data_environment=BinancePublicMarketDataEnvironment.PRODUCTION_PUBLIC,
     )
     transport = PersistentBinancePublicAggregateTradesRestTransport()

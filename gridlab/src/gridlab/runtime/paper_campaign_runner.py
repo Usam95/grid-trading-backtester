@@ -5,6 +5,7 @@ from datetime import timedelta
 from threading import Timer
 
 from gridlab.runtime import paper_launch as launch
+from gridlab.runtime.paper_campaign_history import fetch_campaign_history
 from gridlab.runtime.paper_campaign_stream import campaign_stream
 from gridlab.runtime.paper_campaign_session import PaperRuntimeSession
 
@@ -33,18 +34,24 @@ def _run_grid(session, prepared, history, recorder):
                 row_payloads=history.row_payloads,
                 row_payload_sha256=history.row_payload_sha256,
             )
+            collector = launch.BinanceSafetySourceCollector(
+                transport=launch.UrllibBinanceSafetyRestTransport(),
+                policy=launch._safety_source_policy(),
+                clock=clock,
+                clock_uncertainty=prepared.clock.uncertainty,
+            )
+
+            def backfill(expected, observed):
+                fresh = fetch_campaign_history(symbol, collector, prepared.clock)
+                launch._admit_missing_klines(runtime, fresh, expected, observed)
+
             generation, first, records, _, _ = launch._await_live_kline_handoff(
                 records,
                 expected_generation_identity=grid.plan.generation_identity,
                 expected_sequence=history.latest_sequence + 60_000,
                 stop_event=stop,
                 symbol=symbol,
-            )
-            collector = launch.BinanceSafetySourceCollector(
-                transport=launch.UrllibBinanceSafetyRestTransport(),
-                policy=launch._safety_source_policy(),
-                clock=clock,
-                clock_uncertainty=prepared.clock.uncertainty,
+                backfill=backfill,
             )
             runner = launch.BinancePublicRuntimeRunner(
                 connector=connector,
