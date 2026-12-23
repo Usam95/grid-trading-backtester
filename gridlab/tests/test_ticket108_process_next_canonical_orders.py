@@ -1733,6 +1733,69 @@ def test_full_paper_market_batch_retains_every_trade_and_its_order(tmp_path, mon
     assert booted.ingress.admit(records[0], committed_at=at).duplicate
 
 
+def test_paper_batch_writer_reuses_one_connection_across_durable_transactions(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from contextlib import closing
+
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    at = DomainTime(AT.value + timedelta(milliseconds=900))
+    records = tuple(
+        _later_aggregate_trade_record(
+            generation=booted.generation,
+            policy=booted.market_policy,
+            price="200",
+            event_time=at,
+            aggregate_id=aggregate_id,
+        )
+        for aggregate_id in range(24, 28)
+    )
+    connect = booted.runtime._connect
+    opened = []
+    with closing(connect()) as connection:
+        expected_mode = connection.execute("PRAGMA journal_mode").fetchone()
+        expected_sync = connection.execute("PRAGMA synchronous").fetchone()
+
+    def track_connection():
+        connection = connect()
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(booted.runtime, "_connect", track_connection)
+    with closing(sqlite3.connect(booted.path)) as reader, booted.runtime.paper_batch_writer():
+        for page in (records[:2], records[2:]):
+            receipts = booted.ingress.admit_batch(page, clock=lambda: at)
+            assert all(receipt.admitted for receipt in receipts)
+            assert reader.execute(
+                "SELECT COUNT(*) FROM runtime_ingress WHERE processed = 0"
+            ).fetchone() == (2,)
+            times = iter((at,))
+
+            def interrupted_clock():
+                try:
+                    return next(times)
+                except StopIteration:
+                    raise RuntimeError("interrupted batch") from None
+
+            with pytest.raises(RuntimeError, match="interrupted batch"):
+                booted.runtime.process_next_batch(max_items=2, clock=interrupted_clock)
+            assert reader.execute(
+                "SELECT COUNT(*) FROM runtime_ingress WHERE processed = 0"
+            ).fetchone() == (2,)
+            entries = booted.runtime.process_next_batch(max_items=2, clock=lambda: at)
+            assert tuple(entry.item.aggregate_trade_observation for entry in entries) == page
+            assert reader.execute(
+                "SELECT COUNT(*) FROM runtime_ingress WHERE processed = 0"
+            ).fetchone() == (0,)
+        (writer,) = opened
+        assert writer.execute("PRAGMA journal_mode").fetchone() == expected_mode
+        assert writer.execute("PRAGMA synchronous").fetchone() == expected_sync
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        writer.execute("SELECT 1")
+    assert booted.ingress.admit(records[0], committed_at=at).duplicate
+
+
 def test_batch_rejects_ingress_row_changed_after_admission(tmp_path):
     booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
     at = DomainTime(AT.value + timedelta(milliseconds=900))

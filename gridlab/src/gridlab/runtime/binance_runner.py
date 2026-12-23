@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 import math
 import sys
 import threading
@@ -477,13 +478,17 @@ class BinancePublicRuntimeRunner:
                         return
 
         def watch_boundaries() -> None:
-            while not boundary_watcher_stop.wait(0.05):
-                try:
-                    poll_boundaries()
-                except Exception as exc:
-                    boundary_errors.append(exc)
-                    stop_event.set()
-                    return
+            try:
+                with (
+                    self._runtime.operating_boundary_reader()
+                    if isinstance(self._runtime, SQLiteModeIsolatedRuntime)
+                    else nullcontext()
+                ):
+                    while not boundary_watcher_stop.wait(0.05):
+                        poll_boundaries()
+            except Exception as exc:
+                boundary_errors.append(exc)
+                stop_event.set()
 
         def stopping_reason() -> str:
             if time_budget_expired.is_set():

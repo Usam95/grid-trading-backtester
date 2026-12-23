@@ -771,17 +771,18 @@ def launch_local_engineering_paper(
         failure_stage = "active_runtime"
         try:
             assert initial_live_kline is not None and live_generation is not None
-            runner_result = runner.run(
-                operator_start_confirmed=True,
-                stop_event=stop_event,
-                max_records=MAX_RUN_RECORDS,
-                max_seconds=duration,
-                records=_prepend_record(initial_live_kline, active_records_iterator),
-                initial_generation=live_generation,
-                start_after_initial_baseline=confirm_start_after_baseline,
-                max_startup_seconds=MAX_INITIAL_BASELINE_START_SECONDS,
-                operating_interval=operating_interval,
-            )
+            with runtime.paper_batch_writer():
+                runner_result = runner.run(
+                    operator_start_confirmed=True,
+                    stop_event=stop_event,
+                    max_records=MAX_RUN_RECORDS,
+                    max_seconds=duration,
+                    records=_prepend_record(initial_live_kline, active_records_iterator),
+                    initial_generation=live_generation,
+                    start_after_initial_baseline=confirm_start_after_baseline,
+                    max_startup_seconds=MAX_INITIAL_BASELINE_START_SECONDS,
+                    operating_interval=operating_interval,
+                )
         finally:
             active_runtime_started_at = operating_interval.started_at
             active_runtime_ended_at = operating_interval.ended_at
