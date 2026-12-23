@@ -3773,6 +3773,7 @@ class BinanceAggregateTradeReconciler:
                     f"response_received_at={page.response_received_at.value.isoformat()}; "
                     f"observed_at={now.value.isoformat()}; "
                     f"signed_age_seconds={trade_age_seconds:.6f}; "
+                    f"pending_websocket_aggregates={len(self._pending)}; "
                     f"maximum_age_seconds={self.policy.max_rest_latest_trade_age_seconds:.6f}; "
                     f"maximum_future_skew_seconds="
                     f"{self.policy.max_exchange_future_skew_seconds:.6f}; "

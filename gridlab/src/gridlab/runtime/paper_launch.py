@@ -1753,6 +1753,9 @@ def _collect_run_evidence(
                 runner_result.trade_freshness_recoveries if runner_result
                 else freshness_counters.recoveries if freshness_counters else None
             ),
+            "trade_freshness_pause_events": (
+                freshness_counters.pause_events if freshness_counters else None
+            ),
             "maximum_duration_seconds": MAX_SHAKEDOWN_SECONDS,
             "maximum_runtime_records": MAX_RUN_RECORDS,
             "maximum_reconnects": 0,

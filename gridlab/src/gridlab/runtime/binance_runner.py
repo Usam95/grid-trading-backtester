@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 import math
@@ -115,6 +115,7 @@ class BinanceRunnerResult:
 class BinanceTradeFreshnessCounters:
     pauses: int = 0
     recoveries: int = 0
+    pause_events: list[dict[str, str | None]] = field(default_factory=list)
 
 
 class BinanceOperatingInterval:
@@ -343,12 +344,21 @@ class BinancePublicRuntimeRunner:
         trade_freshness_paused = False
         counters = freshness_counters or BinanceTradeFreshnessCounters()
 
-        def pause_for_trade_freshness() -> None:
+        def pause_for_trade_freshness(trigger: str, at: DomainTime, detail: str) -> None:
             nonlocal trade_freshness_paused
             if trade_freshness_paused:
                 return
             trade_freshness_paused = True
             counters.pauses += 1
+            if len(counters.pause_events) < 512:
+                counters.pause_events.append({
+                    "trigger": trigger,
+                    "observed_at": at.identity_payload(),
+                    "last_processed_trade_at": (
+                        last_processed_trade.identity_payload() if last_processed_trade else None
+                    ),
+                    "detail": detail,
+                })
             if interval.started_at is not None:
                 # The wall-time watchdog keeps running, but a paused run cannot
                 # certify the requested uninterrupted operating duration.
@@ -364,7 +374,7 @@ class BinancePublicRuntimeRunner:
             if not -market_policy.max_exchange_future_skew_seconds <= age <= (
                 market_policy.max_last_reconciled_aggregate_age_seconds
             ):
-                pause_for_trade_freshness()
+                pause_for_trade_freshness("dispatch_age", at, f"signed_age_seconds={age:.6f}")
                 return False
             return True
 
@@ -829,7 +839,7 @@ class BinancePublicRuntimeRunner:
                     and active_generation is not None
                     and record.generation_identity == active_generation.source_identity
                 ):
-                    pause_for_trade_freshness()
+                    pause_for_trade_freshness("reconciliation_quiet", self._clock(), record.incident.detail)
                     flush_market_observations(allow_paper_dispatch=False)
                     last_processed_trade = None
                     continue
@@ -872,7 +882,10 @@ class BinancePublicRuntimeRunner:
                     if not pending_market_records and market_policy is not None:
                         market_batch_opened_at = time.monotonic()
                     pending_market_records.append(record)
-                    if len(pending_market_records) >= market_batch_size:
+                    if len(pending_market_records) >= market_batch_size or (
+                        trade_freshness_paused
+                        and isinstance(record, BinanceAggregateTradeObservationRecord)
+                    ):
                         flush_market_observations()
                 elif (
                     isinstance(record, BinancePublicMarketEvent) and record.closed_kline is not None
