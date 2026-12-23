@@ -41,12 +41,12 @@ def _proven_rejected_sell(db, grid_id, order):
     )
 
 
-def _proven_undispatched_sell(db, grid, order):
-    """Prove that a canonical BTC paired SELL never obtained dispatch authority."""
+def _proven_undispatched(db, grid, order, side):
+    """Prove that a canonical BTC obligation never obtained dispatch authority."""
     if (
         grid["symbol"] != "BTCUSDT"
         or order.state.value != "ACTIVE"
-        or order.side != "SELL"
+        or order.side != side
         or order.cumulative_base_quantity
         or order.cumulative_net_base_quantity
     ):
@@ -95,6 +95,10 @@ def _proven_undispatched_sell(db, grid, order):
     )
 
 
+def _proven_undispatched_sell(db, grid, order):
+    return _proven_undispatched(db, grid, order, "SELL")
+
+
 def _opening_cursors(source, ledger, custody):
     cursors = dict(custody["cursors"])
     opening = json.loads((source / "opening.json").read_text(encoding="utf-8"))
@@ -105,7 +109,9 @@ def _opening_cursors(source, ledger, custody):
     return cursors
 
 
-def retain_stopped_campaign(source, ledger, custody, *, allow_internal_btc_sell=False):
+def retain_stopped_campaign(
+    source, ledger, custody, *, allow_internal_btc_sell=False, allow_internal_btc_buy=False
+):
     """Verify all postings, native balances and paired lots. Grants no orders."""
     database = (source / "campaign.sqlite3").resolve()
     _require(
@@ -145,7 +151,7 @@ def retain_stopped_campaign(source, ledger, custody, *, allow_internal_btc_sell=
         "account movements differ",
     )
     refs = ledger["posting_references"]
-    if allow_internal_btc_sell:
+    if allow_internal_btc_sell or allow_internal_btc_buy:
         _require(
             not any(
                 ledger[key]
@@ -176,6 +182,7 @@ def retain_stopped_campaign(source, ledger, custody, *, allow_internal_btc_sell=
         _require(len(batches) == len(refs), "posting count differs")
         protected = []
         internal_sells = set()
+        internal_buys = set()
         for grid in ledger["grids"]:
             state = AllocationProjection.initial(grid["run_id"], grid["allocation_id"])
             for ref in (r for r in refs if r["allocation_id"] == grid["allocation_id"]):
@@ -202,10 +209,16 @@ def retain_stopped_campaign(source, ledger, custody, *, allow_internal_btc_sell=
             )
             for order in state.managed_orders:
                 internal = allow_internal_btc_sell and _proven_undispatched_sell(db, grid, order)
+                internal_buy = allow_internal_btc_buy and _proven_undispatched(
+                    db, grid, order, "BUY"
+                )
+                if internal_buy:
+                    internal_buys.add(order.order_id)
                 if internal:
                     internal_sells.add(order.order_id)
                 _require(
                     internal
+                    or internal_buy
                     or order.state.value in {"CANCELLED", "FILLED"}
                     or (
                         order.state.value == "ACTIVE"
@@ -266,6 +279,8 @@ def retain_stopped_campaign(source, ledger, custody, *, allow_internal_btc_sell=
                     lots=lots,
                 )
             )
+        if allow_internal_btc_buy:
+            _require(len(internal_buys) == 1, "expected exactly one undispatched internal BTC BUY")
         if allow_internal_btc_sell:
             _require(
                 len(internal_sells) == 1
@@ -284,7 +299,12 @@ def retain_stopped_campaign(source, ledger, custody, *, allow_internal_btc_sell=
         cursors=cursors,
         protected_campaigns=[
             *custody.get("protected_campaigns", []),
-            dict(campaign_id=ledger["campaign_id"], terminal_sha256=digest, grids=protected),
+            dict(
+                campaign_id=ledger["campaign_id"],
+                terminal_sha256=digest,
+                grids=protected,
+                **({"undispatched_internal_buys": sorted(internal_buys)} if internal_buys else {}),
+            ),
         ],
         order_authority=False,
     )

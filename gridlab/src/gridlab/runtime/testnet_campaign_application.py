@@ -755,7 +755,10 @@ def _five_grid_predecessor(authority: Path, owner: str):
                         )
                         and g["symbol"] == "BTCUSDT"
                         and o["state"] == "ACTIVE"
-                        and o.get("side") == "SELL"
+                        and (
+                            o.get("side") == "SELL"
+                            or (completed_below_readiness and o.get("side") == "BUY")
+                        )
                         and o.get("execution_state") == "INTERNAL_OBLIGATION"
                         and all(
                             key in o and o[key] is None
@@ -774,15 +777,25 @@ def _five_grid_predecessor(authority: Path, owner: str):
                 raise CampaignBlocked("five-grid filled retry lacks terminal custody")
             from gridlab.runtime.testnet_followon_custody import retain_stopped_campaign
 
+            internal_buys = [
+                order
+                for grid in ledger["grids"]
+                for order in grid["orders"]
+                if grid["symbol"] == "BTCUSDT"
+                and order["state"] == "ACTIVE"
+                and order.get("side") == "BUY"
+                and order.get("execution_state") == "INTERNAL_OBLIGATION"
+            ]
             return retain_stopped_campaign(
                 source,
                 ledger,
                 custody,
                 allow_internal_btc_sell=(
-                    completed_below_readiness
+                    (completed_below_readiness and not internal_buys)
                     or stopped_on_read_deadline
                     or stopped_on_checkpoint_mismatch
                 ),
+                **({"allow_internal_btc_buy": True} if internal_buys else {}),
             )
         if not (
             status.get("campaign_id") == ledger.get("campaign_id") == marker["campaign_id"]
