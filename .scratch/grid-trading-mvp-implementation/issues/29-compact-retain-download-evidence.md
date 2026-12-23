@@ -4,7 +4,15 @@
 
 **Blocked by:** 23 — Explain runtime health, incidents and alerts; 25 — Capture production market evidence with continuity; 26 — Execute and exactly replay adaptive Production-Data Paper; 27 — Qualify the Binance Testnet adapter and generation; 28 — Operate adaptive Paper and Testnet through Command Canvas.
 
-**Status:** ready-for-agent
+**Status:** claimed
+
+## Retention checkpoint (2026-12-23)
+
+The archive now rejects deadlines inconsistent with the class and UTC start.
+All seven classes accepted immediate expiry before the fix. All 21 cases in
+`python -m pytest gridlab/tests/test_ticket29_evidence_archive.py -q` passed
+afterward. Rotation, non-authority enforcement and verified remote offload
+remain unqualified. This checkpoint does not authorize deletion.
 
 ## Concurrent Azure collection scope
 

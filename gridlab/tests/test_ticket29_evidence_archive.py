@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -193,6 +194,17 @@ def test_compaction_fails_closed_on_checksum_mismatch_and_keeps_raw(tmp_path: Pa
 
     assert raw_path.is_file()
     assert not parquet_path.exists()
+
+
+@pytest.mark.parametrize("kind", list(EvidenceRetentionClass))
+def test_artifact_cannot_override_policy_deadline(tmp_path: Path, kind: EvidenceRetentionClass) -> None:
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    artifact, _ = _artifact_from_compaction(tmp_path, retention_class=kind, started_at=start)
+    with pytest.raises(ValueError, match="retention policy"):
+        replace(artifact, retention_deadline=start)
+    if artifact.retention_deadline is not None:
+        with pytest.raises(ValueError, match="retention policy"):
+            replace(artifact, retention_deadline=None)
 
 
 def test_retention_plans_distinguish_provider_recoverable_and_confirmed_expired(tmp_path: Path) -> None:

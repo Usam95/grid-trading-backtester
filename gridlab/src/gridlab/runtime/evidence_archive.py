@@ -148,6 +148,9 @@ class EvidenceArtifact:
             or self.retention_deadline.utcoffset() != timedelta(0)
         ):
             raise ValueError("retention deadline must be timezone-aware UTC")
+        expected = retention_deadline(self.retention_class, self.retention_started_at)
+        if self.retention_deadline != expected:
+            raise ValueError("artifact deadline conflicts with retention policy")
 
 
 @dataclass(frozen=True, slots=True)
