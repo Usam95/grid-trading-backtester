@@ -9,7 +9,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Iterable
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -90,6 +90,16 @@ def capture_records(
     utc_clock=None,
 ) -> None:
     """Write one bounded, append-only stream. An interrupted file lacks its trailer."""
+    with capture_writer(path, origin, symbol, max_bytes=max_bytes, manifest=manifest,
+                        hourly=hourly, utc_clock=utc_clock) as write:
+        for record in records:
+            write(record)
+
+
+@contextmanager
+def capture_writer(path, origin, symbol, *, max_bytes=_MAX_BYTES, manifest=None,
+                   hourly=False, utc_clock=None):
+    """Single-producer recorder shared by offline capture and the Paper connector."""
     origin = public.BinancePublicMarketDataEnvironment(origin)
     if type(max_bytes) is not int or not 1 <= max_bytes <= _MAX_BYTES:
         raise ValueError("invalid public capture byte budget")
@@ -106,13 +116,16 @@ def capture_records(
         remaining = _append(output, header, max_bytes)
         position = 0
         started = time.monotonic_ns()
-        for record in records:
+        def write(record):
+            nonlocal position, remaining
             kind = _KINDS[type(record)]
             position += 1
             remaining = _append(output, {
                 "position": position, "offset_us": (time.monotonic_ns() - started) // 1_000,
                 "kind": kind, "payload": encode_payload(kind, record),
             }, remaining)
+
+        yield write
         _append(output, {"end_position": position}, remaining)
 
 

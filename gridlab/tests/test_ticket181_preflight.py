@@ -12,10 +12,41 @@ from gridlab.runtime.paper_campaign_preflight import (
     PaperCampaignBudgets,
     PaperGridPreflight,
     preflight_paper_campaign,
+    required_paper_campaign_budgets,
 )
 
 NOW = DomainTime(datetime(2026, 12, 24, tzinfo=timezone.utc))
-BUDGET = PaperCampaignBudgets(5, 4800, 10000, 128 * 1024 * 1024)
+BUDGET = PaperCampaignBudgets(5, 4800, 40000, 256 * 1024 * 1024)
+
+
+@pytest.mark.parametrize("count", [1, 2, 5])
+def test_required_budgets_include_each_connector_ingress_and_runner_fifo(count):
+    from gridlab.runtime.paper_launch import (
+        MAX_BUFFERED_MARKET_BYTES,
+        MAX_BUFFERED_MARKET_FRAMES,
+        _ingress_policy,
+        _market_data_config,
+        _market_policy,
+    )
+
+    config = _market_data_config(_market_policy())
+    ingress = _ingress_policy()
+    required = required_paper_campaign_budgets(count)
+    assert required.queue_items == count * (
+        config.max_buffered_frames
+        + config.generation_mailbox_capacity
+        + ingress.max_items
+        + MAX_BUFFERED_MARKET_FRAMES
+    )
+    assert required.queue_bytes == count * (
+        config.max_buffered_bytes + ingress.max_bytes + MAX_BUFFERED_MARKET_BYTES
+    )
+    grids = tuple(grid(base) for base in ("BTC", "ETH", "SOL", "BNB", "XRP")[:count])
+    for field in ("queue_items", "queue_bytes"):
+        with pytest.raises(ValueError, match=field):
+            preflight_paper_campaign(
+                grids, now=NOW, budgets=replace(required, **{field: getattr(required, field) - 1})
+            )
 
 
 def grid(base, allocation="80"):

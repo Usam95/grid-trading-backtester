@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 import math
 import sys
 import threading
@@ -100,6 +100,23 @@ class _Runtime(Protocol):
     ) -> object: ...
 
 
+def _guarded_paper_dispatch(
+    *, runtime, adapter, clock, stop_event, trade_is_current, enabled, guard_factory,
+):
+    """Recheck dispatch permission after acquiring an optional Paper account guard."""
+    if guard_factory is None:
+        at = clock()
+        if stop_event.is_set() or not trade_is_current(at):
+            return None
+        return runtime.dispatch_next(adapter, dispatched_at=at)
+    with guard_factory():
+        if stop_event.is_set():
+            return None
+        at = clock()
+        if not trade_is_current(at) or not enabled(runtime.projection()) or stop_event.is_set():
+            return None
+        return runtime.dispatch_next(adapter, dispatched_at=at)
+
 @dataclass(frozen=True, slots=True)
 class BinanceRunnerResult:
     records_seen: int
@@ -195,6 +212,7 @@ class BinancePublicRuntimeRunner:
         safety_source_collector: BinanceSafetySourceCollector | None = None,
         safety_source_refresh_interval: timedelta | None = None,
         paper_market_policy: BinanceAggregateTradeReconciliationPolicy | None = None,
+        paper_dispatch_guard: Callable[[], AbstractContextManager] | None = None,
     ) -> None:
         self._connector = connector
         self._ingress = ingress
@@ -203,6 +221,9 @@ class BinancePublicRuntimeRunner:
         if paper_adapter is not None and not isinstance(paper_adapter, PaperModeAdapter):
             raise TypeError("Paper dispatch requires the existing PaperModeAdapter")
         self._paper_adapter = paper_adapter
+        if paper_dispatch_guard is not None and (paper_adapter is None or not callable(paper_dispatch_guard)):
+            raise ValueError("Paper dispatch guard requires a local Paper adapter and context factory")
+        self._paper_dispatch_guard = paper_dispatch_guard
         if paper_market_policy is not None and (
             paper_adapter is None or not paper_market_policy.pause_on_quiet_source
         ):
@@ -564,10 +585,11 @@ class BinancePublicRuntimeRunner:
                 and paper_dispatches < max_records
                 and ingress_items_processed < max_records
             ):
-                dispatched_at = self._clock()
-                if not trade_is_current(dispatched_at):
-                    return
-                acknowledgement = self._runtime.dispatch_next(adapter, dispatched_at=dispatched_at)
+                acknowledgement = _guarded_paper_dispatch(
+                    runtime=self._runtime, adapter=adapter, clock=self._clock,
+                    stop_event=stop_event, trade_is_current=trade_is_current, enabled=enabled,
+                    guard_factory=self._paper_dispatch_guard,
+                )
                 if acknowledgement is None:
                     return
                 paper_dispatches += 1

@@ -668,45 +668,7 @@ def launch_local_engineering_paper(
         )
 
         def confirm_start_after_baseline(at: DomainTime) -> None:
-            assert runtime is not None and seed is not None
-            request_id = uuid.uuid4().hex
-            request_time = at
-            receipt = runtime.admit_operator_command(
-                OperatorCommandRequest(
-                    schema_version="operator-command-request/v1",
-                    kind=OperatorCommandKind.START,
-                    operator_id=f"local-cli:{getpass.getuser()}",
-                    environment="ENGINEERING_PAPER",
-                    run_id=seed.run_id,
-                    idempotency_key=f"engineering-paper-start-{request_id}",
-                    nonce=request_id,
-                    requested_at=request_time,
-                    expires_at=DomainTime(request_time.value + timedelta(minutes=1)),
-                ),
-                admitted_at=request_time,
-            )
-            if (
-                not receipt.admitted
-                or receipt.lifecycle is not OperatorCommandLifecycle.PREVIEW_ISSUED
-                or receipt.preview is None
-                or receipt.preview.availability.value != "PREVIEW_REQUIRED"
-            ):
-                raise RuntimeError(
-                    "durable operator START preview was refused: "
-                    f"{receipt.refusal_reason or 'preview_unavailable'}"
-                )
-            confirmed = runtime.confirm_operator_command(
-                receipt.command_id,
-                confirmed_at=clock(),
-            )
-            if (
-                not confirmed.admitted
-                or runtime.projection().runtime_phase is not RuntimePhase.OPERATING
-            ):
-                raise RuntimeError(
-                    "durable operator START confirmation did not enter OPERATING: "
-                    f"{confirmed.refusal_reason or 'confirmation_not_applied'}"
-                )
+            _confirm_paper_start(runtime, seed, at, clock)
 
         assert active_generation_identity is not None
         active_connector = BinancePublicMarketDataConnector(
@@ -1233,6 +1195,48 @@ def _parse_initial_kline_history(
     )
 
 
+def _confirm_paper_start(runtime, seed, at: DomainTime, clock) -> None:
+    assert runtime is not None and seed is not None
+    request_id = uuid.uuid4().hex
+    request_time = at
+    receipt = runtime.admit_operator_command(
+        OperatorCommandRequest(
+            schema_version="operator-command-request/v1",
+            kind=OperatorCommandKind.START,
+            operator_id=f"local-cli:{getpass.getuser()}",
+            environment="ENGINEERING_PAPER",
+            run_id=seed.run_id,
+            idempotency_key=f"engineering-paper-start-{request_id}",
+            nonce=request_id,
+            requested_at=request_time,
+            expires_at=DomainTime(request_time.value + timedelta(minutes=1)),
+        ),
+        admitted_at=request_time,
+    )
+    if (
+        not receipt.admitted
+        or receipt.lifecycle is not OperatorCommandLifecycle.PREVIEW_ISSUED
+        or receipt.preview is None
+        or receipt.preview.availability.value != "PREVIEW_REQUIRED"
+    ):
+        raise RuntimeError(
+            "durable operator START preview was refused: "
+            f"{receipt.refusal_reason or 'preview_unavailable'}"
+        )
+    confirmed = runtime.confirm_operator_command(
+        receipt.command_id,
+        confirmed_at=clock(),
+    )
+    if (
+        not confirmed.admitted
+        or runtime.projection().runtime_phase is not RuntimePhase.OPERATING
+    ):
+        raise RuntimeError(
+            "durable operator START confirmation did not enter OPERATING: "
+            f"{confirmed.refusal_reason or 'confirmation_not_applied'}"
+        )
+
+
 def _await_live_kline_handoff(
     records: Iterator[object],
     *,
@@ -1240,6 +1244,7 @@ def _await_live_kline_handoff(
     expected_sequence: int,
     stop_event: threading.Event,
     backfill: Callable[[int, int], None] | None = None,
+    symbol: str = PAPER_SYMBOL,
 ) -> tuple[MarketDataGeneration, BinancePublicMarketEvent, Iterator[object], int, float]:
     """Require the first live closed Kline to immediately follow the REST history."""
     started = time.monotonic()
@@ -1255,7 +1260,7 @@ def _await_live_kline_handoff(
         generation.source_name != "binance-public"
         or generation.ended_at is not None
         or generation.source_identity != expected_generation_identity
-        or f"{PAPER_SYMBOL.lower()}@kline_1m" not in generation.subscriptions
+        or f"{symbol.lower()}@kline_1m" not in generation.subscriptions
     ):
         raise ValueError("active generation does not match the REST-to-WebSocket handoff")
 
@@ -1295,7 +1300,7 @@ def _await_live_kline_handoff(
             raise ValueError("pre-start market record belongs to a different generation")
         if isinstance(record, BinancePublicMarketEvent) and record.closed_kline is not None:
             candle = record.closed_kline
-            if candle.symbol != PAPER_SYMBOL or candle.interval != "1m":
+            if candle.symbol != symbol or candle.interval != "1m":
                 raise ValueError("live handoff Kline differs from the fixed Paper market")
             if candle.source_sequence != expected_sequence:
                 gap_ms = candle.source_sequence - expected_sequence
@@ -1366,10 +1371,10 @@ def _runtime_seed(
     )
     loss = LossFacts(
         schema_version="loss-facts/v1",
-        initial_equity=SHAKEDOWN_QUOTE_ALLOCATION,
-        risk_day_baseline=SHAKEDOWN_QUOTE_ALLOCATION,
-        run_high_water_mark=SHAKEDOWN_QUOTE_ALLOCATION,
-        conservative_liquidation_equity=SHAKEDOWN_QUOTE_ALLOCATION,
+        initial_equity=capital_policy.source_commitment_value,
+        risk_day_baseline=capital_policy.source_commitment_value,
+        run_high_water_mark=capital_policy.source_commitment_value,
+        conservative_liquidation_equity=capital_policy.source_commitment_value,
         prior_daily_loss_latched=False,
         prior_run_drawdown_latched=False,
         guardrail_recovery_approved=False,
@@ -1449,7 +1454,7 @@ def _runtime_seed(
                 "engineering-paper-zero-virtual-inventory-basis/v1", {"run_id": run_id}
             ),
             source="explicit-engineering-paper-virtual-allocation",
-            base_asset=PAPER_BASE_ASSET,
+            base_asset=capital_policy.base_asset,
             quantity=SHAKEDOWN_INITIAL_BASE,
             authoritative=True,
             reconciled_at=decision_time,

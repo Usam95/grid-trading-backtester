@@ -41,6 +41,17 @@ class CampaignPreview:
     warmups: tuple[PaperGridWarmup, ...]
     budgets: PaperCampaignBudgets
 
+    def validate_start(self, confirmation: str, now: DomainTime):
+        age = now.value - self.decision_time.value
+        if confirmation != self.digest or not timedelta(0) <= age <= timedelta(seconds=3):
+            raise ValueError("invalid or expired Paper confirmation")
+        rebuilt = preview_campaign(self.campaign, self.preflight.grids, self.warmups,
+                                   self.budgets, self.decision_time, self.duration_ms)
+        if rebuilt != self:
+            raise ValueError("Paper preview does not match canonical preflight")
+        if any(now.value - r.observed_at.value > timedelta(seconds=30) for r in self.preflight.rules):
+            raise ValueError("expired venue rules")
+
     @property
     def digest(self):
         return content_identity(
@@ -105,24 +116,7 @@ class PaperCampaign:
     def start(
         cls, path: Path, preview: CampaignPreview, confirmation: str, now: DomainTime, now_ms: int
     ):
-        if confirmation != preview.digest or not timedelta(
-            0
-        ) <= now.value - preview.decision_time.value <= timedelta(seconds=3):
-            raise ValueError("invalid or expired Paper confirmation")
-        rebuilt = preview_campaign(
-            preview.campaign,
-            preview.preflight.grids,
-            preview.warmups,
-            preview.budgets,
-            preview.decision_time,
-            preview.duration_ms,
-        )
-        if rebuilt != preview:
-            raise ValueError("Paper preview does not match canonical preflight")
-        if any(
-            now.value - r.observed_at.value > timedelta(seconds=30) for r in preview.preflight.rules
-        ):
-            raise ValueError("expired venue rules")
+        preview.validate_start(confirmation, now)
         control = _control(preview)
         control.start(now_ms, confirmed=True, preflight_passed=True)
         runs = {

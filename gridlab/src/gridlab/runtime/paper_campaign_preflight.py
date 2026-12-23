@@ -11,6 +11,8 @@ from gridlab.canonical.plan import VenueRuleEvidence
 from gridlab.runtime.binance_safety_source import BinanceExchangeInfoEvidenceV1
 from gridlab.runtime.paper_clock_venue import production_venue_rules_from_exchange_info
 from gridlab.runtime.paper_launch import (
+    MAX_BUFFERED_MARKET_BYTES,
+    MAX_BUFFERED_MARKET_FRAMES,
     SHAKEDOWN_CAPITAL,
     SHAKEDOWN_FEE_RESERVE,
     SHAKEDOWN_PRINCIPAL,
@@ -47,6 +49,37 @@ class PaperCampaignPreflight:
     capital: Decimal
     unallocated: Decimal
     budgets_required: PaperCampaignBudgets
+
+
+def required_paper_campaign_budgets(symbol_count: int) -> PaperCampaignBudgets:
+    """Sum the independently bounded connector, ingress and runner FIFO per grid."""
+    if type(symbol_count) is not int or symbol_count not in (1, 2, 5):
+        raise ValueError("Paper requires one, two or five grids")
+    policy = _market_policy()
+    config = _market_data_config(policy)
+    ingress = _ingress_policy()
+    return PaperCampaignBudgets(
+        connections=symbol_count,
+        rest_weight_per_minute=symbol_count * policy.rest_weight_budget_per_minute,
+        queue_items=symbol_count
+        * (
+            config.max_buffered_frames
+            + config.generation_mailbox_capacity
+            + ingress.max_items
+            + MAX_BUFFERED_MARKET_FRAMES
+        ),
+        queue_bytes=symbol_count
+        * (config.max_buffered_bytes + ingress.max_bytes + MAX_BUFFERED_MARKET_BYTES),
+    )
+
+
+def validate_paper_campaign_budgets(
+    budgets: PaperCampaignBudgets, required: PaperCampaignBudgets
+) -> None:
+    for field in ("connections", "rest_weight_per_minute", "queue_items", "queue_bytes"):
+        available = getattr(budgets, field)
+        if type(available) is not int or available < getattr(required, field):
+            raise ValueError(f"insufficient Paper {field} budget")
 
 
 def preflight_paper_campaign(
@@ -104,18 +137,6 @@ def preflight_paper_campaign(
         total += grid.allocation
     if total > capital:
         raise ValueError("Paper allocations exceed shared quote holdings")
-    policy = _market_policy()
-    config = _market_data_config(policy)
-    ingress = _ingress_policy()
-    n = len(grids)
-    required = PaperCampaignBudgets(
-        connections=n,
-        rest_weight_per_minute=n * policy.rest_weight_budget_per_minute,
-        queue_items=n * config.generation_mailbox_capacity + ingress.max_items,
-        queue_bytes=n * config.max_buffered_bytes + ingress.max_bytes,
-    )
-    for field in ("connections", "rest_weight_per_minute", "queue_items", "queue_bytes"):
-        available = getattr(budgets, field)
-        if type(available) is not int or available < getattr(required, field):
-            raise ValueError(f"insufficient Paper {field} budget")
+    required = required_paper_campaign_budgets(len(grids))
+    validate_paper_campaign_budgets(budgets, required)
     return PaperCampaignPreflight(tuple(grids), tuple(rules), capital, capital - total, required)
