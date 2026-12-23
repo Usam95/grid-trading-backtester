@@ -39,4 +39,46 @@ adaptation, measured five-symbol load and end-to-end recording still need
 verification. Recovery with pending effects remains frozen. No Testnet or
 production orders are authorized by this checkpoint.
 
-Append the tested revision, commands, observed results, limitations and evidence links before resolution. See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).
+### Public Paper checkpoint through 69b36a8b
+
+The campaign preflight reserves 25 USDT outside each grid's committed
+allocation. In the five-grid probe this leaves 375 USDT in the five
+runtime journals and 125 USDT outside them. The control database holds
+exclusive grants and STOP decisions. Each journal alone owns its grid's
+postings. A guard checks grants, run bindings, STOP and freshness before
+local dispatch. Recovery preserves pending effects behind the interlock.
+
+Run from a clean committed source tree with the locked environment and
+`gridlab/src` on PYTHONPATH. Each invocation needs a fresh output directory.
+
+```text
+python -m gridlab.runtime.paper_campaign_probe OUTPUT --count 5 --confirm-local-paper
+```
+
+The diagnostic requests 90 seconds including warmup. No credentials or
+venue orders were used. At 36da3aef a missed closed minute correctly
+blocked handoff. At fc2a3d5d REST backfill succeeded but both initial
+commands failed the canonical capital envelope. At 5eeaef94 two grids
+received simulated acknowledgements and three of five did in a separate
+run. At e03c1d9a the single-grid probe recorded the actual source close
+and a quiet interval. It stopped without dispatch.
+
+At 69b36a8b all five orders were acknowledged once by the simulator.
+ETH stopped early. A depth-derived quote expired before durable admission
+at 3.330500 s event age and 2.765000 s receipt age. The campaign failed.
+All five sources recorded a close and the manifests remain incomplete.
+All five journals recovered FROZEN_READY with OPEN simulated orders.
+The control database recorded stopped. No settlement or resume is inferred.
+The local evidence under `.scratch/t181-opening-five` contains 5,492,004
+gzip bytes and 75,169,792 SQLite bytes. This short run cannot size Linux.
+
+Verification used pytest with `-o addopts= -q --tb=short`. The initial
+181 modules plus 108 Paper launch and 180 paired capture passed 121 tests.
+The backfill subset passed 67. After the reserve correction 54 tests passed
+and three stale fixture expectations failed. The corrected preflight
+module passed all eight. The terminal stream module passed three and the
+108 Binance runner, 181 runner and guard modules passed 33. These checks
+overlap. Full-window coverage, pending-order reconciliation, paired
+manifest binding and stable simultaneous operation still block resolution.
+
+See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).
