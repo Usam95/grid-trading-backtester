@@ -14,13 +14,19 @@ from gridlab.runtime.binance_public import (
     BINANCE_AGGREGATE_TRADES_REST_ENDPOINT,
     BinanceAggregateTradeObservationRecord,
     BinanceConnectorIncident,
+    BinanceDepthDerivedBBOObservationRecord,
     BinanceAggregateTradeRestObservation,
     BinanceGenerationStarted,
     BinancePublicMarketDataConfig,
     normalize_binance_public_message,
 )
 from gridlab.runtime.isolated import RuntimePhase
-from gridlab.runtime.market_data import MarketAggregateTrade, MarketDataGeneration, MarketIncident
+from gridlab.runtime.market_data import (
+    DepthDerivedBBOObservation,
+    MarketAggregateTrade,
+    MarketDataGeneration,
+    MarketIncident,
+)
 from gridlab.runtime.binance_runner import (
     BinancePublicRuntimeRunner,
     BinanceTradeFreshnessCounters,
@@ -179,6 +185,65 @@ def aggregate_record(current_generation: MarketDataGeneration):
     return BinanceAggregateTradeObservationRecord(
         generation=current_generation,
         policy_identity="sha256:policy",
+        observation=observation,
+    )
+
+
+def depth_record(
+    current_generation: MarketDataGeneration,
+    *,
+    event_time: DomainTime = NOW,
+    received_time: DomainTime = NOW,
+) -> BinanceDepthDerivedBBOObservationRecord:
+    event_ms = int(event_time.value.timestamp() * 1000)
+    depth_generation = "sha256:" + "a" * 64
+    payload = json.dumps({
+        "stream": "btceur@depth@100ms",
+        "data": {
+            "e": "depthUpdate",
+            "E": event_ms,
+            "s": "BTCEUR",
+            "U": 100,
+            "u": 101,
+            "b": [["1.0", "2.0"]],
+            "a": [["1.1", "3.0"]],
+        },
+    })
+    source_event = normalize_binance_public_message(
+        payload,
+        config=BinancePublicMarketDataConfig(symbol="BTCEUR"),
+        received_time=received_time,
+        generation_identity=current_generation.source_identity,
+    )
+    observation = DepthDerivedBBOObservation(
+        schema_version="market-depth-derived-bbo/v1",
+        source_event_key=f"binance-depth-derived-bbo:BTCEUR:{depth_generation}:101",
+        source_sequence_scope=f"depth-derived:{depth_generation}",
+        source_sequence=101,
+        symbol="BTCEUR",
+        depth_generation_identity=depth_generation,
+        transport_generation_identity=current_generation.source_identity,
+        snapshot_identity="sha256:" + "b" * 64,
+        snapshot_last_update_id=99,
+        snapshot_limit=2,
+        first_update_id=100,
+        final_update_id=101,
+        event_time=event_time,
+        received_time=received_time,
+        bid_price="1.0",
+        bid_quantity="2.0",
+        ask_price="1.1",
+        ask_quantity="3.0",
+        bid_coverage_bound="0.9",
+        ask_coverage_bound="1.2",
+        coverage_status="WITHIN_INITIAL_SNAPSHOT",
+        derivation_rule_version="binance-depth-derived-bbo/v1",
+        source_payload_identity=source_event.source_payload_sha256,
+    )
+    return BinanceDepthDerivedBBOObservationRecord(
+        generation=current_generation,
+        policy_identity="sha256:policy",
+        source_event=source_event,
         observation=observation,
     )
 
@@ -458,8 +523,11 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
     monkeypatch, fail_after_recovery
 ):
     monkeypatch.setattr("gridlab.runtime.binance_runner.MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE", 1)
-    current_generation = generation()
+    current_generation = replace(
+        generation(), subscriptions=("btceur@aggTrade", "btceur@depth@100ms")
+    )
     initial = aggregate_record(current_generation)
+    initial_depth = depth_record(current_generation)
     now = NOW
     ready = []
     dispatch_times = []
@@ -471,10 +539,20 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
 
     class Runtime(FakeRuntime):
         def process_next_batch(self, *, max_items, clock):
-            return tuple(
-                SimpleNamespace(item=SimpleNamespace(aggregate_trade_observation=ready.pop(0)))
-                for _ in range(max_items)
-            )
+                entries = []
+                for _ in range(max_items):
+                    record = ready.pop(0)
+                    entries.append(SimpleNamespace(item=SimpleNamespace(
+                        aggregate_trade_observation=(
+                            record if isinstance(record, BinanceAggregateTradeObservationRecord) else None
+                        ),
+                        market_event=(
+                            record.observation.aggregate_trade
+                            if isinstance(record, BinanceAggregateTradeObservationRecord)
+                            else record.observation
+                        ),
+                    )))
+                return tuple(entries)
 
         def dispatch_next(self, adapter, *, dispatched_at):
             dispatch_times.append(dispatched_at)
@@ -485,6 +563,7 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
             nonlocal now
             yield BinanceGenerationStarted(current_generation)
             yield initial
+            yield initial_depth
             now = DomainTime(NOW.value + timedelta(seconds=3.001))
             yield BinanceConnectorIncident(
                 generation_identity=current_generation.source_identity,
@@ -500,6 +579,7 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
                     initial.observation, aggregate_trade=trade, response_received_at=now
                 ),
             )
+            yield depth_record(current_generation, event_time=now, received_time=now)
             if fail_after_recovery:
                 raise RuntimeError("connector failed after recovery")
 
@@ -527,6 +607,98 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
     timing = counters.coverage.finish(now)
     assert timing["paused_ms"] == 999
     assert sum(timing.values()) == 4000
+
+
+def test_stale_depth_is_not_admitted_and_dispatch_recovers_after_fresh_market_inputs(monkeypatch):
+    monkeypatch.setattr("gridlab.runtime.binance_runner.MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE", 1)
+    current_generation = replace(
+        generation(), subscriptions=("btceur@aggTrade", "btceur@depth@100ms")
+    )
+    now = NOW
+    queued = []
+    admitted = []
+    dispatch_times = []
+
+    class Ingress(FakeIngress):
+        def admit_batch(self, records, *, clock):
+            admitted.extend(records)
+            queued.extend(records)
+            return tuple(SimpleNamespace(admitted=True, duplicate=False) for _ in records)
+
+    class Runtime(FakeRuntime):
+        def process_next_batch(self, *, max_items, clock):
+            records = [queued.pop(0) for _ in range(max_items)]
+            return tuple(
+                SimpleNamespace(item=SimpleNamespace(
+                    aggregate_trade_observation=(
+                        record if isinstance(record, BinanceAggregateTradeObservationRecord) else None
+                    ),
+                    market_event=(
+                        record.observation.aggregate_trade
+                        if isinstance(record, BinanceAggregateTradeObservationRecord)
+                        else record.observation
+                    ),
+                ))
+                for record in records
+            )
+
+        def dispatch_next(self, adapter, *, dispatched_at):
+            dispatch_times.append(dispatched_at)
+            return None
+
+    fresh_trade = aggregate_record(current_generation)
+    fresh_depth = depth_record(current_generation)
+    stale_at = DomainTime(NOW.value + timedelta(milliseconds=500))
+    stale_depth = depth_record(
+        current_generation, event_time=stale_at, received_time=stale_at
+    )
+    resumed_at = DomainTime(NOW.value + timedelta(seconds=4))
+    resumed_trade = replace(
+        fresh_trade,
+        observation=replace(
+            fresh_trade.observation,
+            aggregate_trade=replace(
+                fresh_trade.observation.aggregate_trade,
+                trade_time=resumed_at,
+                received_time=resumed_at,
+            ),
+            response_received_at=resumed_at,
+        ),
+    )
+    resumed_depth = depth_record(
+        current_generation, event_time=resumed_at, received_time=resumed_at
+    )
+
+    class Connector:
+        def records(self, **_):
+            nonlocal now
+            yield BinanceGenerationStarted(current_generation)
+            yield fresh_trade
+            yield fresh_depth
+            now = resumed_at
+            yield stale_depth
+            yield resumed_trade
+            yield resumed_depth
+
+    runner = BinancePublicRuntimeRunner(
+        connector=Connector(), ingress=Ingress(), runtime=Runtime(), clock=lambda: now,
+        paper_adapter=PaperModeAdapter(), paper_market_policy=_market_policy(),
+    )
+    from gridlab.runtime.paper_campaign_coverage import PaperGridCoverage
+    counters = BinanceTradeFreshnessCounters(coverage=PaperGridCoverage())
+    result = runner.run(
+        operator_start_confirmed=True,
+        stop_event=threading.Event(),
+        max_records=20,
+        max_seconds=10,
+        freshness_counters=counters,
+    )
+
+    assert stale_depth not in admitted
+    assert result.trade_freshness_pauses == 1
+    assert result.trade_freshness_recoveries == 1
+    assert [event["trigger"] for event in counters.pause_events] == ["depth_admission_age"]
+    assert dispatch_times == [NOW, resumed_at]
 
 
 def test_paper_shutdown_does_not_flush_unadmitted_market_batch():

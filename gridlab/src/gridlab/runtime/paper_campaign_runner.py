@@ -93,10 +93,11 @@ def _run_grid(session, prepared, history, recorder):
         if counters.coverage_ended_at is not None:
             summary = counters.coverage.finish(counters.coverage_ended_at)
             launch._write_json_atomically(session.directory / f"{symbol}.coverage.json", {
-                "schema": "paper-grid-trade-freshness/v1",
+                "schema": "paper-grid-market-freshness/v1",
                 "symbol": symbol, "run_id": grid.seed.run_id,
                 "generation": grid.plan.generation_identity,
                 "pauses": counters.pauses, "recoveries": counters.recoveries,
+                "pause_events": counters.pause_events,
                 "timing": summary,
             })
 

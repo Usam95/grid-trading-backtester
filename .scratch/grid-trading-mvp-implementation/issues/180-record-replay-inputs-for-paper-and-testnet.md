@@ -294,3 +294,21 @@ Ticket 180 capture regression module and the new worker test passed (15 cases);
 Ruff and `git diff --check` passed. This is a local correction only. Azure
 retest and the remaining coverage, continuity, storage, and retention evidence
 are still required for pilot acceptance.
+
+### Answer — stale depth admission and dispatch recovery
+
+Paper no longer terminates the campaign when a depth-derived BBO ages past the
+three-second freshness gate before durable admission. It drops that normalized
+decision input, preserves the raw source frame through the campaign recorder,
+and records a market-freshness pause. The dispatch guard checks both the latest
+reconciled aggregate trade and depth event/receive times. Dispatch resumes only
+after both are current; the per-grid coverage report retains pause and recovery
+details. The three-second gate remains unchanged.
+
+`pytest gridlab/tests/test_ticket108_binance_runner.py
+gridlab/tests/test_ticket180_campaign_capture.py
+gridlab/tests/test_ticket180_paper_opening_capture.py -q` passed, including a
+regression proving a delayed BBO is excluded, cannot authorize dispatch, and
+recovers when fresh trade and depth inputs arrive. Ruff on the changed Python
+files and `git diff --check` passed. Azure retest remains required; no pilot
+acceptance or full-coverage claim is made here.

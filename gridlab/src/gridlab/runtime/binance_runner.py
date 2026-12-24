@@ -41,7 +41,7 @@ from gridlab.runtime.isolated import (
     RuntimePhase,
     SQLiteModeIsolatedRuntime,
 )
-from gridlab.runtime.market_data import MarketDataGeneration
+from gridlab.runtime.market_data import DepthDerivedBBOObservation, MarketDataGeneration
 from gridlab.runtime.paper import PaperModeAdapter
 
 
@@ -372,14 +372,16 @@ class BinancePublicRuntimeRunner:
         refresh_executor: ThreadPoolExecutor | None = None
         safety_refresh: Future[tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1]] | None = None
         last_processed_trade: DomainTime | None = None
-        trade_freshness_paused = False
+        last_processed_depth_event: DomainTime | None = None
+        last_processed_depth_received: DomainTime | None = None
+        market_freshness_paused = False
         counters = freshness_counters or BinanceTradeFreshnessCounters()
 
-        def pause_for_trade_freshness(trigger: str, at: DomainTime, detail: str) -> None:
-            nonlocal trade_freshness_paused
-            if trade_freshness_paused:
+        def pause_for_market_freshness(trigger: str, at: DomainTime, detail: str) -> None:
+            nonlocal market_freshness_paused
+            if market_freshness_paused:
                 return
-            trade_freshness_paused = True
+            market_freshness_paused = True
             if counters.coverage is not None and interval.started_at is not None:
                 counters.coverage.pause(at)
             counters.pauses += 1
@@ -389,6 +391,14 @@ class BinancePublicRuntimeRunner:
                     "observed_at": at.identity_payload(),
                     "last_processed_trade_at": (
                         last_processed_trade.identity_payload() if last_processed_trade else None
+                    ),
+                    "last_processed_depth_event_at": (
+                        last_processed_depth_event.identity_payload()
+                        if last_processed_depth_event else None
+                    ),
+                    "last_processed_depth_received_at": (
+                        last_processed_depth_received.identity_payload()
+                        if last_processed_depth_received else None
                     ),
                     "detail": detail,
                 })
@@ -401,35 +411,77 @@ class BinancePublicRuntimeRunner:
         def trade_is_current(at: DomainTime) -> bool:
             if market_policy is None:
                 return True
-            if last_processed_trade is None or trade_freshness_paused:
+            if (
+                last_processed_trade is None
+                or last_processed_depth_event is None
+                or last_processed_depth_received is None
+                or market_freshness_paused
+            ):
                 return False
-            age = (at.value - last_processed_trade.value).total_seconds()
-            if not -market_policy.max_exchange_future_skew_seconds <= age <= (
+            trade_age = (at.value - last_processed_trade.value).total_seconds()
+            if not -market_policy.max_exchange_future_skew_seconds <= trade_age <= (
                 market_policy.max_last_reconciled_aggregate_age_seconds
             ):
-                pause_for_trade_freshness("dispatch_age", at, f"signed_age_seconds={age:.6f}")
+                pause_for_market_freshness(
+                    "dispatch_trade_age", at, f"signed_age_seconds={trade_age:.6f}"
+                )
+                return False
+            depth_event_age = (at.value - last_processed_depth_event.value).total_seconds()
+            depth_receive_age = (at.value - last_processed_depth_received.value).total_seconds()
+            if (
+                depth_event_age > market_policy.max_depth_event_age_seconds
+                or depth_receive_age > market_policy.max_depth_receive_age_seconds
+                or depth_event_age < -market_policy.max_exchange_future_skew_seconds
+                or depth_receive_age < -market_policy.max_exchange_future_skew_seconds
+            ):
+                pause_for_market_freshness(
+                    "dispatch_depth_age",
+                    at,
+                    f"event_age_seconds={depth_event_age:.6f}; "
+                    f"receive_age_seconds={depth_receive_age:.6f}",
+                )
                 return False
             return True
 
-        def note_processed_trade(entry) -> None:
-            nonlocal last_processed_trade, trade_freshness_paused
+        def current_market_inputs(at: DomainTime) -> bool:
+            if (
+                last_processed_trade is None
+                or last_processed_depth_event is None
+                or last_processed_depth_received is None
+            ):
+                return False
+            trade_age = (at.value - last_processed_trade.value).total_seconds()
+            depth_event_age = (at.value - last_processed_depth_event.value).total_seconds()
+            depth_receive_age = (at.value - last_processed_depth_received.value).total_seconds()
+            return (
+                -market_policy.max_exchange_future_skew_seconds <= trade_age
+                <= market_policy.max_last_reconciled_aggregate_age_seconds
+                and -market_policy.max_exchange_future_skew_seconds <= depth_event_age
+                <= market_policy.max_depth_event_age_seconds
+                and -market_policy.max_exchange_future_skew_seconds <= depth_receive_age
+                <= market_policy.max_depth_receive_age_seconds
+            )
+
+        def note_processed_market_observation(entry) -> None:
+            nonlocal last_processed_trade, last_processed_depth_event
+            nonlocal last_processed_depth_received
+            nonlocal market_freshness_paused
             if market_policy is None:
                 return
             item = getattr(entry, "item", None)
-            record = getattr(item, "aggregate_trade_observation", None)
-            if record is None:
-                return
-            last_processed_trade = record.observation.aggregate_trade.trade_time
+            trade_record = getattr(item, "aggregate_trade_observation", None)
+            if trade_record is not None:
+                last_processed_trade = trade_record.observation.aggregate_trade.trade_time
+            market_event = getattr(item, "market_event", None)
+            if isinstance(market_event, DepthDerivedBBOObservation):
+                last_processed_depth_event = market_event.event_time
+                last_processed_depth_received = market_event.received_time
             observed = self._clock()
-            age = (observed.value - last_processed_trade.value).total_seconds()
-            if counters.coverage is not None and interval.started_at is not None:
-                counters.coverage.observe(observed, last_processed_trade)
-            if (
-                trade_freshness_paused
-                and -market_policy.max_exchange_future_skew_seconds <= age
-                <= market_policy.max_last_reconciled_aggregate_age_seconds
-            ):
-                trade_freshness_paused = False
+            if current_market_inputs(observed):
+                if counters.coverage is not None and interval.started_at is not None:
+                    counters.coverage.observe(observed, last_processed_trade)
+            if market_freshness_paused and current_market_inputs(observed):
+                market_freshness_paused = False
                 counters.recoveries += 1
 
         def enabled(projection) -> bool:
@@ -468,9 +520,9 @@ class BinancePublicRuntimeRunner:
                 if counters.coverage is not None:
                     started = self._clock()
                     counters.coverage.start(started)
-                    if trade_freshness_paused:
+                    if market_freshness_paused:
                         counters.coverage.pause(started)
-                if trade_freshness_paused:
+                if market_freshness_paused:
                     interval.invalidate()
                     interval.finish()
             if stop_event.is_set():
@@ -665,22 +717,33 @@ class BinancePublicRuntimeRunner:
             latest_projection = None
 
             if market_policy is not None:
-                now = self._clock().value
+                observed_at = self._clock()
+                now = observed_at.value
+                fresh_batch = []
                 for record in batch:
-                    if not isinstance(record, BinanceDepthDerivedBBOObservationRecord):
-                        continue
-                    observation = record.observation
-                    event_age = (now - observation.event_time.value).total_seconds()
-                    receive_age = (now - observation.received_time.value).total_seconds()
-                    if (
-                        event_age > market_policy.max_depth_event_age_seconds
-                        or receive_age > market_policy.max_depth_receive_age_seconds
-                    ):
-                        raise RuntimeError(
-                            "Paper depth-derived BBO expired before durable admission; "
-                            f"event_age_seconds={event_age:.6f}; "
-                            f"receive_age_seconds={receive_age:.6f}"
-                        )
+                    if isinstance(record, BinanceDepthDerivedBBOObservationRecord):
+                        observation = record.observation
+                        event_age = (now - observation.event_time.value).total_seconds()
+                        receive_age = (now - observation.received_time.value).total_seconds()
+                        if (
+                            event_age > market_policy.max_depth_event_age_seconds
+                            or receive_age > market_policy.max_depth_receive_age_seconds
+                            or event_age < -market_policy.max_exchange_future_skew_seconds
+                            or receive_age < -market_policy.max_exchange_future_skew_seconds
+                        ):
+                            pause_for_market_freshness(
+                                "depth_admission_age",
+                                observed_at,
+                                f"event_age_seconds={event_age:.6f}; "
+                                f"receive_age_seconds={receive_age:.6f}",
+                            )
+                            # The campaign recorder already retained the source frame;
+                            # only the expired normalized decision input is excluded.
+                            continue
+                    fresh_batch.append(record)
+                batch = tuple(fresh_batch)
+                if not batch:
+                    return
 
             admit_batch = getattr(self._ingress, "admit_batch", None)
             if callable(admit_batch):
@@ -726,7 +789,7 @@ class BinancePublicRuntimeRunner:
                     latest_projection = getattr(entries[-1], "projection", None)
                 if allow_paper_dispatch:
                     for entry in entries:
-                        note_processed_trade(entry)
+                        note_processed_market_observation(entry)
                 if was_operating:
                     for entry in entries:
                         projection = getattr(entry, "projection", None)
@@ -881,7 +944,9 @@ class BinancePublicRuntimeRunner:
                     and active_generation is not None
                     and record.generation_identity == active_generation.source_identity
                 ):
-                    pause_for_trade_freshness("reconciliation_quiet", self._clock(), record.incident.detail)
+                    pause_for_market_freshness(
+                        "reconciliation_quiet", self._clock(), record.incident.detail
+                    )
                     flush_market_observations(allow_paper_dispatch=False)
                     last_processed_trade = None
                     continue
@@ -944,7 +1009,7 @@ class BinancePublicRuntimeRunner:
                     # before its simulator acknowledgement can be processed.
                     opening_grid = self._paper_dispatch_guard is not None and not paper_dispatches
                     if opening_grid or len(pending_market_records) >= market_batch_size or (
-                        trade_freshness_paused
+                        market_freshness_paused
                         and isinstance(record, BinanceAggregateTradeObservationRecord)
                     ) or near_freshness_deadline:
                         flush_market_observations()
