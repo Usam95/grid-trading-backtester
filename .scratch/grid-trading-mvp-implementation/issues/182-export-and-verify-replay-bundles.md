@@ -2,9 +2,14 @@
 
 **Type:** evidence / export
 
-**Blocked by:** 29, 180
+**Blocked by:** 29, 180 local milestone
 
-**Status:** open
+**Status:** claimed
+
+**Local milestone:** resolved for 183. Azure acceptance remains open.
+
+The owner approved a local engineering milestone separate from pilot
+acceptance. All Azure checks below remain mandatory.
 
 ## Objective and acceptance
 
@@ -24,3 +29,24 @@ Package the Ticket 180 event streams and matching journal snapshots for verified
 - [ ] During the Azure pilot, report Paper and Testnet separately by symbol and hour. Measure raw and compressed bytes, retained Hot bytes, journal and snapshot overhead, backups, temporary staging, write and read operations, and replay download volume. Project 30-day storage and costs from that evidence, preserving gap and downtime coverage so quiet or failed captures do not understate the budget.
 
 Append the tested revision, commands, observed results, limitations and evidence links before resolution. See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).
+
+## Answer — local engineering handoff
+
+On the 21131bdc baseline the [offline CLI](../../../docs/replay-bundles.md)
+assembled the fcc58c25 WSL Paper run, published it locally and downloaded
+5,523,357 bytes under a 32 MiB budget. Inspection recovered 500 USDT,
+10 BTC and 30 ETH ingress records, one ETH order and zero fills. The ETH
+quiet interval remains excluded. The verified bundle digest was
+`sha256:16172ef3ba9f851e4d81eb8da2f4d93efd409a6ce51d83213978d75156803cb6`.
+All five earlier Paper databases also exported 75 USDT per grid with
+three posting batches each. These short runs establish no hosting budget.
+
+Ticket 182 pytest modules passed 17 cases with one Windows symlink skip.
+WSL rejected a linked member. A subsequent recorded two-grid Testnet
+partial fill exposed incorrect order-state inference. After joining the
+canonical allocation and order owner, the focused bundle, outcome and
+Ticket 169 grid-and-account-stop rerun passed seven cases. Testnet used
+fixtures. Missing terminal financial evidence remains incomplete. The
+offline verifier relies on an independently pinned digest for provenance.
+It does not replay the simulator. No remote publication, expiry enforcement,
+Azure coverage, spending or capacity qualification is claimed.

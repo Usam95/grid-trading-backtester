@@ -737,6 +737,15 @@ def test_pinned_two_grid_preview_dispatch_private_fill_and_rest_overlap(
             event = decode_payload(rows[0]["kind"], rows[0]["payload"])
             assert _decode_execution(event) == observation.execution
             assert "fixture-secret" not in json.dumps(rows)
+            from gridlab.runtime.replay_outcomes import export_outcomes, verify_outcomes
+
+            outcomes = capture / "outcomes-settlements.json"
+            args = {"origin": "testnet", "watermark": report["watermark"]}
+            export_outcomes(path, outcomes, **args)
+            result = verify_outcomes(outcomes, **args)
+            assert result["counts"]["fills"] == 1
+            assert result["counts"]["orders"] >= 1
+            assert "terminal_financial_ledger_missing" in result["issues"]
         persisted = SQLiteTestnetObservationStore(
             path,
             account_scope_id=runner.account_scope_id,
