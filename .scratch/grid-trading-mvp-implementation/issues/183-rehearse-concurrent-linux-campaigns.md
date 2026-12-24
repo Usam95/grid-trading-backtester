@@ -4,7 +4,11 @@
 
 **Blocked by:** 110, 164, 181, 182 local milestone
 
-**Status:** claimed
+**Status:** resolved
+
+**Acceptance boundary:** Bounded Linux rehearsals using recorded transports
+only. This resolves the local dependency for 111 G. Cloud installation,
+credential custody, deployment capacity and pilot acceptance remain open.
 
 ## Objective and acceptance
 
@@ -14,16 +18,16 @@ Compose both Linux services with the recorder, export worker and independent mon
 
 The pilot uses headless services. Ticket 109 owns the optional Studio interface. Ticket 183 owns the combined operator-control proof. A failed or missing check blocks 111 G.
 
-- [ ] Bind both immutable bundles and capture/export tooling to reviewed source, locked dependencies, target, configuration, schemas, scans and test evidence. Verify hashes before offline install. Prove a tampered bundle and incompatible state fail closed. Rehearse side-by-side installation, verified backup, compatible rollback and frozen restore. Require a separate migration review before changing any existing durable schema.
-- [ ] Demonstrate the full operator workflow for each runtime from a restricted, authenticated operator account. Bind audited identity to OS credentials and authorized command scope. Reject caller-supplied identity alone, direct database edits and unauthorized users. Exercise status, health, feed age, recording gaps, preview, digest-bound explicit START, pause, grid and account STOP and global emergency stop. Require durable acknowledgement, reason, expiry and replay protection for applicable commands.
-- [ ] Test wrong environment, grid, run, expired or reused preview, concurrent STOP and disconnected operator. Verify independent alert delivery, STOP access after reconnect, terminal reconciliation and frozen restart. Record individual outcomes for each runtime if global STOP only partially succeeds. Rehearse with recorded transports and no live credentials.
+- [x] Bind both immutable bundles and capture/export tooling to reviewed source, locked dependencies, target, configuration, schemas, scans and test evidence. Verify hashes before offline install. Prove a tampered bundle and incompatible state fail closed. Rehearse side-by-side installation, verified backup, compatible rollback and frozen restore. Require a separate migration review before changing any existing durable schema.
+- [x] Demonstrate the full operator workflow for each runtime from a restricted, authenticated operator account. Bind audited identity to OS credentials and authorized command scope. Reject caller-supplied identity alone, direct database edits and unauthorized users. Exercise status, health, feed age, recording gaps, preview, digest-bound explicit START, pause, grid and account STOP and global emergency stop. Require durable acknowledgement, reason, expiry and replay protection for applicable commands.
+- [x] Test wrong environment, grid, run, expired or reused preview, concurrent STOP and disconnected operator. Verify independent alert delivery, STOP access after reconnect, terminal reconciliation and frozen restart. Record individual outcomes for each runtime if global STOP only partially succeeds. Rehearse with recorded transports and no live credentials.
 
 ### Concurrent workload
 
-- [ ] Package exact releases for both services. Isolate OS users, state directories, SQLite writers, locks, logs, network permissions, resource limits, credentials and STOP scopes. Prove Paper and recorder processes cannot obtain Testnet credentials through files, environment or VM identity. Verify independent manual activation, global emergency stop and frozen reboot.
-- [ ] Support explicitly bounded, renewable-by-new-approval campaign windows in both environments. Respect existing Testnet predecessor, account custody, restart and order-limit rules. Prove duration and combined request budgets are enforceable with recorded transports, including a rejected oversize configuration.
-- [ ] Measure Paper alone, Testnet alone and overlap at one, two and five paired symbols. Include coincident closes, fill bursts, slow storage, export outage, backup, compaction, process kill and restart. Record CPU, memory, disk growth, throughput, queue lag, trade age at commit, coverage and recovery time. Verify non-blocking backup cadence left open in Ticket 30.
-- [ ] Verify checksummed local downloads from both services with Ticket 182 and compare them to the journals. Publish measured sizing, resource limits, failure thresholds, rollback and restart instructions. Label injected evidence and keep real exchange access separately authorized.
+- [x] Package exact releases for both services. Isolate OS users, state directories, SQLite writers, locks, logs, network permissions, resource limits, credentials and STOP scopes. Prove Paper and recorder processes cannot obtain Testnet credentials through files, environment or VM identity. Verify independent manual activation, global emergency stop and frozen reboot.
+- [x] Support explicitly bounded, renewable-by-new-approval campaign windows in both environments. Respect existing Testnet predecessor, account custody, restart and order-limit rules. Prove duration and combined request budgets are enforceable with recorded transports, including a rejected oversize configuration.
+- [x] Measure Paper alone, Testnet alone and overlap at one, two and five paired symbols. Include coincident closes, fill bursts, slow storage, export outage, backup, compaction, process kill and restart. Record CPU, memory, disk growth, throughput, queue lag, trade age at commit, coverage and recovery time. Verify non-blocking backup cadence left open in Ticket 30.
+- [x] Verify checksummed local downloads from both services with Ticket 182 and compare them to the journals. Publish measured sizing, resource limits, failure thresholds, rollback and restart instructions. Label injected evidence and keep real exchange access separately authorized.
 
 ## Implementation record
 
@@ -68,4 +72,64 @@ Independent OS identities, credentials, cgroups, real service overlap,
 alert delivery, reboot and combined operator proof remain open. No signed
 requests, Azure changes or spending occurred.
 
-Append the tested revision, commands, observed results, limitations and evidence links before resolution. See the [implementation order](../map.md#concurrent-azure-engineering-paper-and-testnet-collection).
+### Answer — isolated recorded Linux rehearsal on 2026-12-24
+
+The [rehearsal record](../../../deploy/native-linux/REHEARSAL.md) includes
+the commands, versions, denied access checks, limits, recovery criteria and
+12 worker results from nine scenarios. The independent Ubuntu 24.04 WSL
+distribution ran with systemd. The distribution restarted frozen. The
+shared WSL kernel remained up. No existing distribution was terminated.
+
+The final pair was built from ed0a4ece4906792e68c64deead21a83e2cc1aff4.
+The venue-independent gridlab/src tree matched a64109be byte for byte.
+SHA-256 identities for the local rehearsal are listed below.
+
+| Artifact | Digest |
+|---|---|
+| Source inventory | 90046e0b412b6b15ea8ef56cc4779f3ed7f7c77762df5d4b1ef59d32d32a5e93 |
+| Source tar | a066eece8da88483357a07a1ebfdb8f823e3c0c3c4ccd8357203cca8a94d761a |
+| Paper tar | 2ef32da61ed3911a0b5670a51adf08a000f3696d13835dadebee15c9bf4fbe30 |
+| Paper build | 5a1f55eee36f55187164cf6c87178afe3fa98ad457930d7463c1cee069259b4a |
+
+Verified the archive before and after extraction. Both installations used
+the locked offline inputs on the disposable host. The side-by-side Paper
+install and rollback each recovered all five t181-recovery-five journals
+twice at 500 USDT under UID 28183. The earlier t181-opening-five copy
+lacked preview.json and was rejected. Incompatible recorded operator state
+was refused. No schema migration was attempted. The packaged Linux command
+below passed 56 tests and six subtests in a restricted network namespace.
+
+```sh
+.checks/bin/python -IB -m pytest -c /dev/null -p no:cacheprovider -q --tb=short \
+  deploy/native-linux/test_{combined*,fixture*,host*,recorded_operator,release_inventory,paper_release}.py \
+  gridlab/tests/test_testnet_executable_transport_rehearsal.py
+```
+
+The packaged host_controls.sh repeat used versioned roots, a private
+read-only bind of the new Paper release and fresh state. Both applications
+acknowledged 478810d6-9902-444f-a6f3-f689f32b6ed1. The recorded Testnet
+campaign used 90 metered fixture calls, reconciled all four fills and stopped
+with no authority. The Paper session stopped both grids. The separate
+deadline case and the application restore checks passed. Testnet and Paper
+replay downloads matched independently checked bundles from stopped fixture
+journals. The additional test_fixture_backup.py passed on Linux with source
+commits observed during both online backups and restored schema checks.
+
+The limits above apply to bounded offline drills. Request weights were
+injected, recorder traffic was synthetic and no exchange connection or
+cloud identity was exercised. The source tar needs a verified Linux
+dependency cache. Do not copy the disposable UID policy to a cloud host,
+enable fixture services there or infer daily growth or host suitability
+from this run. A change to a release, target or policy requires rebinding
+and verification. Keep every 111 H, 33, 34, 180, 182, 184 and 185 pilot
+condition. No Azure resource or authenticated venue order was created.
+
+The supplemental test_fixture_pause.py passed two Linux cases under the
+operator UID. Its recorded transport rejected POST before activation, after
+scoped pause on BTC, after STOP and on frozen restart. ETH remained separate
+and reads and cancellations stayed available. This is a scripted transport
+check, not an installed exchange control. The Testnet backup from the new
+build also passed identity and integrity verification with both installed
+versions. Restore from a private writable copy of the backup set because
+the gzip verifier needs temporary space beside the manifest. The original
+read-only attempt failed closed. Neither recovery granted authority.
