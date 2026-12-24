@@ -258,6 +258,7 @@ dependencies = [
     { name = "pandas" },
     { name = "pyarrow" },
     { name = "tzdata" },
+    { name = "websockets" },
 ]
 
 [package.optional-dependencies]
@@ -290,6 +291,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'all'", specifier = ">=4.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.0" },
     { name = "tzdata", specifier = ">=2024.1" },
+    { name = "websockets", specifier = ">=16.1.1,<17" },
 ]
 provides-extras = ["fast", "dev", "all"]
 

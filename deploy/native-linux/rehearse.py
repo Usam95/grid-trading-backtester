@@ -246,9 +246,16 @@ def observer(path):
     for crash in (True, False):
         with subprocess.Popen(command, stdout=subprocess.DEVNULL) as process:
             try:
-                wait_for(lambda: sock.exists() and process.poll() is None)
-                if not crash:
-                    time.sleep(.25)
+                def listening():
+                    if process.poll() is not None:
+                        raise RuntimeError("observer exited before accepting requests")
+                    try:
+                        return get("health") == 200
+                    except (FileNotFoundError, ConnectionRefusedError):
+                        # A killed observer leaves its old socket until restart.
+                        return False
+
+                wait_for(listening)
                 assert get("health") == 200 and get("metrics") == 200 and get("ready") == 503
                 assert subprocess.run(command, stderr=subprocess.DEVNULL, timeout=3).returncode != 0
                 assert get("health") == 200

@@ -54,7 +54,7 @@ cd "$release"
 printf '%s\n' "$rev" > REVISION
 sha256sum uv.lock
 uv sync --locked --no-dev --no-editable --package gridlab --python 3.12.13
-.venv/bin/python -IB -c 'import gridlab.runtime.testnet_campaign_application'
+.venv/bin/python -IB -c 'from websockets.sync.client import connect; import gridlab.runtime.testnet_campaign_application, gridlab.runtime.replay_bundle'
 .venv/bin/python -B deploy/native-linux/rehearse.py
 ```
 
