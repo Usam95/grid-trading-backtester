@@ -1,7 +1,7 @@
 # Ticket 164 — Binance Spot Testnet strategy execution, accounting, and recovery
 
 **Type:** runtime / Binance Spot Testnet / execution accounting / reconciliation
-**Status:** claimed
+**Status:** resolved
 
 ## Concurrent Azure collection scope
 
@@ -419,3 +419,19 @@ retry. Network access was disabled in the test. The test substitutes
 healthy market and fee checks and observes a mocked STOP request.
 This verifies the placement interlock only. The six-hour result still
 falls below the readiness threshold. No new authenticated access occurred.
+
+## Answer — bounded functional qualification
+
+The M0–M2 passes and the later [M3 confirmation, continuation and STOP](../../../analysis-reports/testnet/ticket-164-extended-strategy-execution-report.md#external-m3-qualification-on-2026-12-10)
+meet the functional milestones. Attempt 3 supersedes the earlier blocked
+preview. The retained preview, START and restart records support the
+accepted order 2007244 and reconciliation with zero unresolved commands.
+The original SQLite integrity check is report evidence. The journal was
+unavailable for a new check. The later authenticated BUY and cancellation
+of its paired rung sell are documented above. The wire interlock and
+recorded overlap tests cover isolation and duplicate handling through d24afdb7.
+
+The owner directed sustained validation to Azure. The first-hour and
+six-hour readiness gates remain failed at 99.167519% simultaneous readiness
+over the six-hour baseline. This closure covers bounded strategy operation
+only. It grants no further order authority, endurance pass or deployment.
