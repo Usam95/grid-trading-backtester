@@ -6,6 +6,8 @@
 
 **Status:** claimed
 
+**Local milestone:** resolved for the Ticket 182 dependency. Azure pilot acceptance remains mandatory.
+
 ## Objective and acceptance
 
 Use the existing public connector and authoritative runtime journals. Add bounded capture around both runtimes. The December 17 campaign retained orders and outcomes but disabled trade streams. A market recorder must cover the entire window, including periods with no orders.
@@ -265,3 +267,17 @@ produced 254,359 gzip bytes and 257,444 bytes with manifests. These local
 measurements cannot qualify the Azure budget. Full paired runtime continuity
 and pilot measurements remain open. Terminal export and watermark limits
 are diagnostic bounds, not a sustained collection envelope.
+
+### Answer — local handoff on fcc58c25
+
+The owner approved separate local and pilot milestones for 180 and 182.
+The local interface is available for bundle engineering. The rebuilt Linux
+archive recovered five journals twice at 500 USDT. In the WSL public probe
+BTC and ETH operated at quote ages 479 and 601 ms. BTC scoped STOP left
+ETH operating. Account STOP sealed both. Offline verification matched
+10 and 30 ingress records and both terminal watermarks. BTC had 15,561
+public observations with no findings. ETH had 6,699 and a quiet aggregate
+interval. Keep this exclusion. The Testnet opening and settlement checks
+used fixtures. Paired live coverage, authenticated qualification, Azure
+measurements, cost and retention checks remain mandatory before final
+acceptance. This milestone grants no order or provisioning authority.
