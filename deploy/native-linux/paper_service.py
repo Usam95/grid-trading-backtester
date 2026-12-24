@@ -106,6 +106,30 @@ def freshness(path, now):
         return result
 
 
+def campaign_outcome_payload(
+    *, run_id, preview_digest, duration_ms, source_identity, build_identity, worker_results
+):
+    """Keep normal worker exits inspectable after the campaign is sealed."""
+    return {
+        "schema": "paper-campaign-outcome/v1",
+        "run_id": run_id,
+        "preview_digest": preview_digest,
+        "duration_ms": duration_ms,
+        "source_identity": source_identity,
+        "build_identity": build_identity,
+        "worker_results": {
+            symbol: {
+                "stop_reason": result.stop_reason,
+                "start_confirmed": result.start_confirmed,
+                "paper_dispatches": result.paper_dispatches,
+                "records_seen": result.records_seen,
+                "trade_freshness_pauses": result.trade_freshness_pauses,
+            }
+            for symbol, result in sorted(worker_results.items())
+        },
+    }
+
+
 class Controller:
     """One serialized operator endpoint. Only runtime APIs can mutate grid journals."""
 
@@ -267,8 +291,23 @@ class Controller:
         def execute():
             outcome = "failed"
             try:
-                run_isolated_campaign(path/"runtime", prepared, confirmation=preview.digest,
-                                      **self.identities, on_ready=ready, operator_id=f"linux-uid:{uid}")
+                worker_results = run_isolated_campaign(
+                    path/"runtime", prepared, confirmation=preview.digest,
+                    **self.identities, on_ready=ready, operator_id=f"linux-uid:{uid}"
+                )
+                from gridlab.runtime.paper_launch import _write_json_atomically
+
+                _write_json_atomically(
+                    path/"runtime"/"campaign-outcome.json",
+                    campaign_outcome_payload(
+                        run_id=run,
+                        preview_digest=preview.digest,
+                        duration_ms=preview.duration_ms,
+                        source_identity=self.identities["source_identity"],
+                        build_identity=self.identities["build_identity"],
+                        worker_results=worker_results,
+                    ),
+                )
                 outcome = "closed"
             finally:
                 with self.lock, closing(sqlite3.connect(self.db)) as conn, conn:
@@ -285,6 +324,11 @@ class Controller:
             row = db.execute("SELECT outcome FROM launches WHERE run=?", (run,)).fetchone()
             if row:
                 reply["outcome"] = row[0]
+            campaign_outcome = self.state/run/"runtime"/"campaign-outcome.json"
+            if campaign_outcome.is_file():
+                reply["campaign_outcome"] = json.loads(
+                    campaign_outcome.read_text(encoding="utf-8")
+                )
             if action == "incidents":
                 reply["incidents"] = [
                     {"at": at, "action": req["action"], "result":json.loads(result)}

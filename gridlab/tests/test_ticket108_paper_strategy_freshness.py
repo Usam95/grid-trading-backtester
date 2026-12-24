@@ -17,6 +17,7 @@ from gridlab.runtime.isolated import (
     RuntimeIngressItem,
 )
 from gridlab.runtime.market_data import DepthDerivedBBOObservation
+from gridlab.runtime.paper_launch import _market_policy
 from gridlab.runtime.paper_strategy_freshness import derive_strategy_input_freshness
 
 from test_ticket108_aggregate_trade_provenance_ingress import _record
@@ -58,8 +59,8 @@ def _receipt(
     )
 
 
-def _inputs(*, depth_event_offset: float = 0.6):
-    policy = _aggregate_trade_policy()
+def _inputs(*, depth_event_offset: float = 0.6, policy=None):
+    policy = policy or _aggregate_trade_policy()
     record = replace(_record(), policy_identity=policy.identity)
     generation = record.generation
     aggregate_event = BinancePublicMarketDataRuntimeIngress._aggregate_trade_event(record)
@@ -166,6 +167,18 @@ def test_strategy_input_freshness_rejects_stale_and_future_observations() -> Non
     inputs = _inputs()
     assert _derive(inputs, decision_time=_time(10)).condition is EvidenceCondition.STALE
     assert _derive(inputs, decision_time=_time(0.4)).condition is EvidenceCondition.STALE
+
+
+def test_paper_commit_grace_accepts_3s_delay_but_keeps_a_4s_ceiling() -> None:
+    policy = replace(
+        _market_policy(),
+        max_depth_event_age_seconds=6.0,
+        max_depth_receive_age_seconds=6.0,
+    )
+    inputs = _inputs(policy=policy)
+
+    assert _derive(inputs, decision_time=_time(3.55)).condition is EvidenceCondition.HEALTHY
+    assert _derive(inputs, decision_time=_time(4.51)).condition is EvidenceCondition.STALE
 
 
 def test_strategy_input_freshness_rejects_aggregate_depth_event_skew() -> None:

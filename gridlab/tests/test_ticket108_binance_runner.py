@@ -407,7 +407,9 @@ def test_paper_keeps_book_tickers_out_of_the_durable_batch_boundary(monkeypatch,
     records = [BinanceGenerationStarted(current_generation), trade, wire, trade, wire, trade]
     if urgent:
         records.extend([trade] * 46)
-    now = DomainTime(NOW.value + timedelta(seconds=2.1)) if urgent else NOW
+    # The four-second Paper trade window flushes urgently inside its one-second
+    # processing reserve, at three seconds of event age.
+    now = DomainTime(NOW.value + timedelta(seconds=3.1)) if urgent else NOW
     ingress = BatchFakeIngress()
     runtime = BatchFakeRuntime()
     runtime.projection = lambda: SimpleNamespace(

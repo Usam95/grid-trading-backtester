@@ -123,3 +123,35 @@ def test_health_uses_calibrated_time_only_and_retains_source_timestamp(tmp_path)
         frozen = service.freshness(db_path, now)
         assert frozen["quote_age_ms"] is None and frozen["quote_at"] == stamp
     assert service.freshness(db_path, NOW+timedelta(milliseconds=700))["quote_age_ms"] == 700
+
+
+def test_status_reports_persisted_campaign_worker_stop_reason(tmp_path):
+    ctl = new(tmp_path)
+    runtime = tmp_path/"pilot"/"runtime"
+    runtime.mkdir(parents=True)
+    result = SimpleNamespace(
+        stop_reason="runtime_disabled",
+        start_confirmed=True,
+        paper_dispatches=1,
+        records_seen=3199,
+        trade_freshness_pauses=2,
+    )
+    payload = service.campaign_outcome_payload(
+        run_id="pilot",
+        preview_digest="sha256:"+"a"*64,
+        duration_ms=3_600_000,
+        source_identity=ctl.identities["source_identity"],
+        build_identity=ctl.identities["build_identity"],
+        worker_results={"BTCUSDT": result},
+    )
+    (runtime/"campaign-outcome.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    status = ctl.request(1000, {"action":"status", "run_id":"pilot"})
+
+    assert status["campaign_outcome"]["worker_results"]["BTCUSDT"] == {
+        "stop_reason":"runtime_disabled",
+        "start_confirmed":True,
+        "paper_dispatches":1,
+        "records_seen":3199,
+        "trade_freshness_pauses":2,
+    }
