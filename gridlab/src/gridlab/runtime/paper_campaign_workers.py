@@ -8,7 +8,7 @@ from threading import Timer
 import time
 from types import MappingProxyType
 
-from gridlab.runtime.paired_capture import capture_writer
+from gridlab.runtime.paired_capture import MAX_HOURLY_STREAM_BYTES, capture_writer
 from gridlab.runtime.paper_campaign_recovery import writer_lease
 from gridlab.runtime.paper_campaign_runner import _run_grid
 from gridlab.runtime.paper_campaign_runtime import recover_grid_runtime
@@ -85,6 +85,7 @@ def _run_owned_grid(directory, prepared, binding, runs, deadline, history, manif
         symbol,
         manifest=manifest,
         hourly=True,
+        max_bytes=MAX_HOURLY_STREAM_BYTES,
         utc_clock=lambda: prepared.clock.now().value,
     ) as write:
 

@@ -281,3 +281,16 @@ interval. Keep this exclusion. The Testnet opening and settlement checks
 used fixtures. Paired live coverage, authenticated qualification, Azure
 measurements, cost and retention checks remain mandatory before final
 acceptance. This milestone grants no order or provisioning authority.
+
+### Answer — Azure hourly Paper capture budget correction
+
+The Azure BTCUSDT Paper run stopped after about 75 seconds because the Paper
+worker called the hourly writer without its larger stream budget, so it fell
+back to the 64 MiB short-capture default. The worker now passes the existing
+64 GiB hourly ceiling; `HourlyCapture` still seals independent 64 MiB parts at
+record boundaries and preserves its incomplete manifest on interruption. A
+focused worker regression proves this argument reaches the recorder. The
+Ticket 180 capture regression module and the new worker test passed (15 cases);
+Ruff and `git diff --check` passed. This is a local correction only. Azure
+retest and the remaining coverage, continuity, storage, and retention evidence
+are still required for pilot acceptance.
