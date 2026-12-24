@@ -20,6 +20,9 @@ from gridlab.runtime.paired_replay_codec import decode_payload, encode_payload
 MAX_SYMBOLS = 5
 MAX_CAPTURE_BYTES = 64 * 1024 * 1024
 MAX_PUBLIC_CAMPAIGN_BYTES = 64 * 1024 ** 3
+# Terminal journals need more room than a short diagnostic capture. Keep each
+# campaign export below one third of the pilot VM's 30 GB OS disk.
+MAX_JOURNAL_EXPORT_BYTES = 8 * 1024 ** 3
 
 
 def _journal_time(value: str) -> datetime:
@@ -49,8 +52,18 @@ def _validate_private_payload(value: object) -> None:
             raise ValueError("private capture contains forbidden transport material")
 
 
-def export_journal(database: Path, output: Path, *, testnet: bool, hourly: bool = False) -> int:
+def export_journal(
+    database: Path,
+    output: Path,
+    *,
+    testnet: bool,
+    hourly: bool = False,
+    max_bytes: int | None = None,
+) -> int:
     """Stream typed durable facts from a consistent read-only SQLite snapshot."""
+    byte_budget = MAX_CAPTURE_BYTES if max_bytes is None else max_bytes
+    if type(byte_budget) is not int or not 1 <= byte_budget <= MAX_PUBLIC_CAMPAIGN_BYTES:
+        raise ValueError("invalid journal export byte budget")
     statement = (
         "SELECT execution_json, status, recorded_at FROM testnet_campaign_executions ORDER BY rowid"
         if testnet
@@ -98,7 +111,7 @@ def export_journal(database: Path, output: Path, *, testnet: bool, hourly: bool 
                 + b"\n"
             )
             written += len(line)
-            if written > MAX_CAPTURE_BYTES:
+            if written > byte_budget:
                 raise RuntimeError("runtime journal export exceeded its byte budget")
             if isinstance(target, HourlyCapture):
                 target.write(line, at=recorded_at)
@@ -116,7 +129,13 @@ def export_terminal_journal(database, output, *, mode, campaign_id, generation_i
         database, mode=mode, campaign_id=campaign_id, generation_id=generation_id,
         control_path=control_path,
     )
-    rows = export_journal(database, output, testnet=mode == "testnet", hourly=True)
+    rows = export_journal(
+        database,
+        output,
+        testnet=mode == "testnet",
+        hourly=True,
+        max_bytes=MAX_JOURNAL_EXPORT_BYTES,
+    )
     verify_watermarks(database, watermark, control_path=control_path)
     table = "testnet_campaign_executions" if mode == "testnet" else "runtime_journal"
     if rows != watermark["tables"][table]["rows"]:

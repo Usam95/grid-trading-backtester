@@ -214,3 +214,54 @@ def test_export_uses_durable_journal_clock_and_rejects_naive_time(tmp_path, monk
         connection.execute("UPDATE runtime_journal SET committed_at = '2026-12-23T12:00:00'")
     with pytest.raises(ValueError, match="UTC"):
         capture.export_journal(db, tmp_path / "bad", testnet=False)
+
+
+def test_terminal_journal_export_uses_campaign_budget(tmp_path, monkeypatch):
+    from gridlab.runtime import capture_watermarks
+
+    db = tmp_path / "journal.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "CREATE TABLE runtime_journal (item_json, transition_json, journal_fingerprint, committed_at, processing_sequence)"
+        )
+        connection.execute(
+            "INSERT INTO runtime_journal VALUES (?, ?, ?, ?, ?)",
+            ('{"value":"' + "x" * 100 + '"}', None, "fingerprint", NOW.identity_payload(), 1),
+        )
+    monkeypatch.setattr(capture, "_decode_ingress_item", lambda value: value)
+    monkeypatch.setattr(capture, "encode_payload", lambda kind, value: value)
+    monkeypatch.setattr(capture, "decode_payload", lambda kind, value: value)
+    monkeypatch.setattr(capture, "MAX_CAPTURE_BYTES", 1)
+    monkeypatch.setattr(capture, "MAX_JOURNAL_EXPORT_BYTES", 4096, raising=False)
+    watermark = {"tables": {"runtime_journal": {"rows": 1}}}
+    monkeypatch.setattr(capture_watermarks, "record_watermarks", lambda *args, **kwargs: watermark)
+    monkeypatch.setattr(capture_watermarks, "verify_watermarks", lambda *args, **kwargs: True)
+
+    export_journal = capture.export_journal
+    budgets = []
+
+    def export_with_budget(database, output, *, testnet, hourly=False, max_bytes=None):
+        budgets.append(max_bytes)
+        return export_journal(
+            database, output, testnet=testnet, hourly=hourly, max_bytes=max_bytes
+        )
+
+    monkeypatch.setattr(capture, "export_journal", export_with_budget)
+    report = capture.export_terminal_journal(
+        db, tmp_path / "terminal", mode="paper", campaign_id="run", generation_id="generation"
+    )
+
+    assert budgets == [4096]
+    assert report["rows"] == 1
+    assert report["watermark"] is watermark
+    assert len(list(verified_lines(tmp_path / "terminal"))) == 1
+
+    monkeypatch.setattr(capture, "MAX_JOURNAL_EXPORT_BYTES", 1)
+    incomplete = tmp_path / "over-budget"
+    with pytest.raises(RuntimeError, match="journal export exceeded its byte budget"):
+        capture.export_terminal_journal(
+            db, incomplete, mode="paper", campaign_id="run", generation_id="generation"
+        )
+    manifest = json.loads((incomplete / "segments.json").read_text())
+    assert manifest["complete"] is False
+    assert list(verified_lines(incomplete, require_complete=False)) == []

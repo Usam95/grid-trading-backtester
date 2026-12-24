@@ -857,11 +857,15 @@ def launch_local_engineering_paper(
     )
     evidence["production_clock"] = clock_report
     if capture_directory is not None:
-        from gridlab.runtime.campaign_capture import export_journal
+        from gridlab.runtime.campaign_capture import MAX_JOURNAL_EXPORT_BYTES, export_journal
 
         try:
             count = export_journal(
-                database_path, capture_directory / "runtime-journal", testnet=False, hourly=True
+                database_path,
+                capture_directory / "runtime-journal",
+                testnet=False,
+                hourly=True,
+                max_bytes=MAX_JOURNAL_EXPORT_BYTES,
             )
         except Exception as exc:
             evidence["recording"] = {"journal_exported": False, "error_type": type(exc).__name__}

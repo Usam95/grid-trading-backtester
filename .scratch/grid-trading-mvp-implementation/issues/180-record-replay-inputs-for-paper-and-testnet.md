@@ -282,9 +282,10 @@ used fixtures. Paired live coverage, authenticated qualification, Azure
 measurements, cost and retention checks remain mandatory before final
 acceptance. This milestone grants no order or provisioning authority.
 
-### Answer — Azure hourly Paper capture budget correction
+### Answer — earlier Azure public-capture budget correction (about 75-second run)
 
-The Azure BTCUSDT Paper run stopped after about 75 seconds because the Paper
+This checkpoint concerns an earlier Azure BTCUSDT Paper run. It stopped after
+about 75 seconds because the Paper
 worker called the hourly writer without its larger stream budget, so it fell
 back to the 64 MiB short-capture default. The worker now passes the existing
 64 GiB hourly ceiling; `HourlyCapture` still seals independent 64 MiB parts at
@@ -293,7 +294,9 @@ focused worker regression proves this argument reaches the recorder. The
 Ticket 180 capture regression module and the new worker test passed (15 cases);
 Ruff and `git diff --check` passed. This is a local correction only. Azure
 retest and the remaining coverage, continuity, storage, and retention evidence
-are still required for pilot acceptance.
+are still required for pilot acceptance. This earlier public-capture issue
+does not identify the later `pilot-btc-04` run's premature termination reason;
+its terminal export failed separately during closeout, as recorded below.
 
 ### Answer — stale depth admission and dispatch recovery
 
@@ -312,3 +315,21 @@ regression proving a delayed BBO is excluded, cannot authorize dispatch, and
 recovers when fresh trade and depth inputs arrive. Ruff on the changed Python
 files and `git diff --check` passed. Azure retest remains required; no pilot
 acceptance or full-coverage claim is made here.
+
+### Answer — bounded terminal journal export correction
+
+The December 24 BTCUSDT Paper run ended before its requested hour. During
+closeout, terminal journal export also failed because it reused the 64 MiB
+short-capture limit. The export now has an 8 GiB per-campaign ceiling; normal
+diagnostic exports retain 64 MiB. The ceiling stays below one third of the
+pilot VM's 30 GB OS disk and remains finite. Hourly capture keeps its existing
+64 MiB record-boundary segments. A focused regression verifies both successful
+terminal export above the short-capture default and an over-budget export's
+incomplete manifest. The failure itself is surfaced to the caller.
+
+`pytest gridlab/tests/test_ticket180_campaign_capture.py
+gridlab/tests/test_ticket108_binance_runner.py -q` passed 42 tests. Ruff and
+`git diff --check` passed. This fixes terminal evidence export only; the
+earlier runtime termination reason remains unconfirmed and requires a new
+Azure run with captured outcome evidence. Ticket 180's Azure continuity,
+coverage and capacity acceptance remains open.
