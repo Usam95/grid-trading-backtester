@@ -30,6 +30,11 @@ and traversable by the service with no service write access. The installer
 requires no network. It verifies all members, installs a venv without pip,
 and rejects archive traversal and unexpected members. Never add dependencies
 to the installed venv. Keep operator executables under a root-owned path.
+Check the resolved interpreter and its shared libraries inside the service
+sandbox. A venv symlink into /opt/gridlab fails with systemd 203/EXEC because
+the Paper unit hides that tree. Use a separately maintained interpreter under
+/opt/gridlab-paper or an accessible system installation. Keep the isolation
+rule in place.
 
 On an approved host use a dedicated non-login gridlab-paper account and
 gridlab-paper-ops group. Limit group membership to approved operators. Keep

@@ -1,6 +1,8 @@
 """Offline tests for the transport-independent global STOP coordinator."""
 
 from datetime import datetime, timedelta, timezone
+import json
+import sqlite3
 import threading
 import time
 
@@ -51,17 +53,17 @@ def test_scopes_are_attempted_independently_and_failures_are_durable(tmp_path):
 
     def slow_paper(**_):
         entered.set()
-        time.sleep(0.2)
+        time.sleep(0.3)
         finished.set()
         return {"ok": True}
 
     def failed_testnet(**_):
-        assert entered.wait(0.03)
+        assert entered.wait(0.1)
         raise OSError("offline transport")
 
     database = tmp_path / "combined.sqlite3"
     coordinator = CombinedStopCoordinator(
-        database, slow_paper, failed_testnet, now=lambda: NOW, timeout_seconds=0.01
+        database, slow_paper, failed_testnet, now=lambda: NOW, timeout_seconds=0.15
     )
     result = coordinator.request(REQUEST, "emergency", expiry())
 
@@ -73,6 +75,74 @@ def test_scopes_are_attempted_independently_and_failures_are_durable(tmp_path):
     assert result["status"] == "partial_failure"
     persisted = coordinator.get(REQUEST)
     assert persisted["runtimes"] == result["runtimes"]
+
+
+def test_late_second_ack_cannot_use_a_fresh_timeout_window(tmp_path):
+    late_finished = threading.Event()
+
+    def paper_stop(**_):
+        time.sleep(0.035)
+        return {"ok": True, "phase": "stop_requested"}
+
+    def testnet_stop(**_):
+        time.sleep(0.07)
+        late_finished.set()
+        return {"ok": True, "phase": "recorded_stop"}
+
+    coordinator = CombinedStopCoordinator(
+        tmp_path / "combined.sqlite3", paper_stop, testnet_stop,
+        now=lambda: NOW, timeout_seconds=0.05,
+    )
+    result = coordinator.request(REQUEST, "emergency", expiry())
+
+    assert result["runtimes"]["paper"]["status"] == "acknowledged"
+    assert result["runtimes"]["testnet"] == {"status": "timeout"}
+    assert late_finished.wait(0.2)
+    assert coordinator.get(REQUEST)["runtimes"]["testnet"] == {"status": "timeout"}
+
+
+def test_fast_scope_is_persisted_while_other_transport_is_still_waiting(tmp_path):
+    release_paper = threading.Event()
+    result = {}
+    database = tmp_path / "combined.sqlite3"
+
+    def paper_stop(**_):
+        assert release_paper.wait(1)
+        return {"ok": True, "phase": "stop_requested"}
+
+    def testnet_stop(**_):
+        return {"ok": True, "phase": "recorded_stop"}
+
+    coordinator = CombinedStopCoordinator(
+        database, paper_stop, testnet_stop, now=lambda: NOW, timeout_seconds=0.5
+    )
+    request_thread = threading.Thread(
+        target=lambda: result.update(coordinator.request(REQUEST, "emergency", expiry())),
+        daemon=True,
+    )
+    request_thread.start()
+    deadline = time.monotonic() + 0.3
+    testnet_status = "pending"
+    paper_status = {"status": "pending"}
+    while time.monotonic() < deadline:
+        with sqlite3.connect(database) as db:
+            row = db.execute("SELECT paper_json,testnet_json FROM combined_stops WHERE request_id=?",
+                             (REQUEST,)).fetchone()
+        if row is None:
+            time.sleep(0.005)
+            continue
+        paper_status, testnet_json = row
+        testnet_status = json.loads(testnet_json)["status"]
+        if testnet_status == "acknowledged":
+            break
+        time.sleep(0.005)
+
+    assert testnet_status == "acknowledged"
+    assert json.loads(paper_status) == {"status": "pending"}
+    release_paper.set()
+    request_thread.join(1)
+    assert not request_thread.is_alive()
+    assert result["status"] == "acknowledged"
 
 
 @pytest.mark.parametrize("seconds", [0, 301])

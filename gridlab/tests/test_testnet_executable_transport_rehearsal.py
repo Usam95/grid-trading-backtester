@@ -34,12 +34,26 @@ from test_ticket168_testnet_shared_admission import NOW
 class RehearsalVenue(FixtureVenue):
     """Recorded HTTP wire peer; the campaign composes its real REST/clock clients."""
 
+    def __init__(self, *args, admit_request=None, **kwargs):
+        self.request_records: list[tuple[str, str]] = []
+        self.admit_request = admit_request
+        super().__init__(*args, **kwargs)
+
+    def record_request(self, method, path):
+        if self.admit_request is not None:
+            self.admit_request()
+        clean_path = urlsplit(path).path
+        if not method or not clean_path or "?" in clean_path:
+            raise ValueError("request summary requires method and path only")
+        self.request_records.append((str(method).upper(), clean_path))
+
     def clock(self):
         if hasattr(self, "runtime_clock"):
             return self.runtime_clock()
         return super().clock()
 
     def request(self, method, path, *, query="", api_key=None, **kwargs):
+        self.record_request(method, path)
         if path == "/api/v3/time":
             observed = getattr(self, "runtime_clock", lambda: NOW)()
             stamp = int(observed.value.timestamp() * 1000)
@@ -164,9 +178,7 @@ class RawPublicPump:
         self._records.clear()
 
 
-def test_executable_campaign_reaches_signed_post_and_deadline_reconcile_with_real_campaign_io(
-    monkeypatch, tmp_path,
-):
+def run_recorded_campaign(monkeypatch, tmp_path, confirm=None, admit_request=None, stop=None):
     import urllib.request
 
     from gridlab.runtime.testnet_profiles import load_testnet_account_manifest
@@ -174,8 +186,10 @@ def test_executable_campaign_reaches_signed_post_and_deadline_reconcile_with_rea
     manifest_path = ("gridlab/examples/testnet-multi-grid/supervised/stage-a.json")
     manifest = load_testnet_account_manifest(manifest_path, executable_campaign=True)
     directory = tmp_path / "real-io-rehearsal"
-    venue = RehearsalVenue(manifest, directory)
+    venue = RehearsalVenue(manifest, directory, admit_request=admit_request)
     elapsed = 0.001
+    confirmed = False
+    stopped = False
 
     def monotonic():
         return elapsed
@@ -184,13 +198,20 @@ def test_executable_campaign_reaches_signed_post_and_deadline_reconcile_with_rea
         return DomainTime(NOW.value + timedelta(seconds=elapsed))
 
     def sleep(seconds):
-        nonlocal elapsed
+        nonlocal elapsed, confirmed, stopped
         # Confirm on the owner's wait boundary after durable preview publication.
         preview_path = directory / "preview.json"
-        if preview_path.is_file() and not (directory / "start.json").exists():
+        if preview_path.is_file() and not confirmed:
             digest = json.loads(preview_path.read_text(encoding="utf-8"))["preview_set_digest"]
-            main(["start", "--directory", str(directory), "--preview-digest", digest,
-                  "--operator", "offline-rehearsal"])
+            if confirm is None:
+                main(["start", "--directory", str(directory), "--preview-digest", digest,
+                      "--operator", "offline-rehearsal"])
+            else:
+                confirm(directory, digest)
+            confirmed = True
+        if stop and not stopped and len(venue.trades) == 4 and len(venue.placement_params) == 4:
+            stop(directory, local_clock())
+            stopped = True
         # Give the private stream real time to run. The fixture
         # clock does not age signed evidence while coverage instruments a write.
         time.sleep(seconds)
@@ -225,6 +246,7 @@ def test_executable_campaign_reaches_signed_post_and_deadline_reconcile_with_rea
     class KlineOpener:
         def open(self, request, timeout=None):
             parsed = urlsplit(request.full_url)
+            venue.record_request(request.get_method(), parsed.path)
             assert parsed.scheme == "https"
             assert parsed.netloc == "testnet.binance.vision"
             assert parsed.path == "/api/v3/klines"
@@ -271,8 +293,10 @@ def test_executable_campaign_reaches_signed_post_and_deadline_reconcile_with_rea
             ),
         )
         status = json.loads((directory / "status.json").read_text(encoding="utf-8"))
-        assert clean, {key: status.get(key) for key in ("state", "reason", "failure_sites")}
-        assert status["reason"] == "deadline" and status["reconciled"] is True
+        # Manual STOP must reconcile but can never count as a completed deadline.
+        assert clean is (stop is None), {key: status.get(key) for key in ("state", "reason", "failure_sites")}
+        expected_reason = "account_stop" if stop else "deadline"
+        assert status["reason"] == expected_reason and status["reconciled"] is True
         assert status["order_authority"] is False
         assert all(grid.last_quote_event is not None and grid.last_quote_event.exchange_event_time_ms is None
                    for grid in io.grids.values())
@@ -328,10 +352,29 @@ def test_executable_campaign_reaches_signed_post_and_deadline_reconcile_with_rea
             ):
                 assert original.execute(sql).fetchall() == restored_database.execute(sql).fetchall()
         assert status["state"] == "STOPPED" and status["reconciled"] is True
-        assert status["reason"] == "deadline"
+        assert status["reason"] == expected_reason
         assert io.clock_discipline.placement_ready
+        counts = {}
+        for method, path in venue.request_records:
+            key = (method, path)
+            counts[key] = counts.get(key, 0) + 1
+        requests = [{"method": method, "path": path, "count": count}
+                    for (method, path), count in sorted(counts.items())]
+        assert all("?" not in request["path"] for request in requests)
+        assert all(set(request) == {"method", "path", "count"} for request in requests)
+        return {"status": status, "venue_request_count": len(venue.request_records),
+                "venue_requests": requests}
     finally:
         io.close()
+
+
+def test_executable_campaign_reaches_signed_post_and_deadline_reconcile_with_real_campaign_io(
+    monkeypatch, tmp_path,
+):
+    report = run_recorded_campaign(monkeypatch, tmp_path)
+    assert report["status"]["state"] == "STOPPED"
+    assert report["venue_request_count"] > 0
+    assert report["venue_requests"]
 
 
 def _klines(now: DomainTime, symbol: str) -> list[list[object]]:

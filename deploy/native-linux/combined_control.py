@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Empty, Queue
 import sqlite3
 import threading
+import time
 from uuid import UUID
 
 
@@ -98,36 +99,63 @@ class CombinedStopCoordinator:
                 )
 
             request = {"request_id": request_id, "reason": reason, "expires_at": expires_at}
-            # Daemon workers ensure a stuck transport cannot block process exit
-            # or prevent the other scoped STOP from being attempted.
-            results = {scope: Queue(maxsize=1) for scope in _SCOPES}
+            # One deadline applies to both concurrently invoked transports.
+            # A shared completion queue lets either result be persisted without
+            # waiting for the other runtime's socket to return.
+            results = Queue()
+            deadline = time.monotonic() + self.timeout_seconds
             def invoke(scope):
                 try:
-                    results[scope].put((True, self.transports[scope](**request)))
+                    acknowledgement = self.transports[scope](**request)
+                    results.put((scope, time.monotonic(), True, acknowledgement))
                 except BaseException as exc:
-                    results[scope].put((False, type(exc).__name__))
+                    results.put((scope, time.monotonic(), False, type(exc).__name__))
             for scope in _SCOPES:
                 threading.Thread(target=invoke, args=(scope,), daemon=True,
                                  name=f"combined-stop-{scope}").start()
-            for scope in _SCOPES:
-                try:
-                    succeeded, acknowledgement = results[scope].get(timeout=self.timeout_seconds)
-                    if not succeeded:
-                        outcome = {"status": "transport_error", "error": acknowledgement}
-                    elif not isinstance(acknowledgement, dict) or type(acknowledgement.get("ok")) is not bool:
-                        outcome = {"status": "invalid_acknowledgement"}
-                    else:
-                        safe_ack = {"ok": acknowledgement["ok"]}
-                        phase = acknowledgement.get("phase")
-                        if isinstance(phase, str) and phase.isprintable() and len(phase) <= 80:
-                            safe_ack["phase"] = phase
-                        outcome = {"status": "acknowledged" if safe_ack["ok"] else "rejected",
-                                   "acknowledgement": safe_ack}
-                except Empty:
+            pending_scopes = set(_SCOPES)
+
+            def persist_completion(scope, completed_at, succeeded, payload):
+                if scope not in pending_scopes:
+                    return
+                if completed_at > deadline:
                     outcome = {"status": "timeout"}
-                except BaseException as exc:
-                    outcome = {"status": "transport_error", "error": type(exc).__name__}
+                elif not succeeded:
+                    outcome = {"status": "transport_error", "error": payload}
+                elif not isinstance(payload, dict) or type(payload.get("ok")) is not bool:
+                    outcome = {"status": "invalid_acknowledgement"}
+                else:
+                    safe_ack = {"ok": payload["ok"]}
+                    phase = payload.get("phase")
+                    if isinstance(phase, str) and phase.isprintable() and len(phase) <= 80:
+                        safe_ack["phase"] = phase
+                    outcome = {"status": "acknowledged" if safe_ack["ok"] else "rejected",
+                               "acknowledgement": safe_ack}
                 self._save_scope(request_id, scope, outcome)
+                pending_scopes.remove(scope)
+
+            while pending_scopes:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    completion = results.get(timeout=remaining)
+                except Empty:
+                    break
+                persist_completion(*completion)
+
+            # A transport can finish between the timeout wake-up and this drain.
+            # Its own completion timestamp, not dequeue order, decides whether
+            # it met the shared deadline.
+            while True:
+                try:
+                    completion = results.get_nowait()
+                except Empty:
+                    break
+                persist_completion(*completion)
+            for scope in tuple(pending_scopes):
+                self._save_scope(request_id, scope, {"status": "timeout"})
+                pending_scopes.remove(scope)
             return self.get(request_id)
 
     def _save_scope(self, request_id: str, scope: str, outcome: dict) -> None:
