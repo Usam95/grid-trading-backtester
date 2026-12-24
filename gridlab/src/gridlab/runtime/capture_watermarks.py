@@ -13,8 +13,11 @@ from pathlib import Path
 import sqlite3
 
 _VERSION = "capture-journal-watermark/v1"
-_MAX_ROWS = 200_000
-_MAX_BYTES = 64 * 1024 * 1024
+# A single hourly Paper campaign may retain the full 64 GiB capture envelope.
+# Watermarking streams rows and hashes them incrementally, so its aggregate
+# ceiling must not remain at the old 64 MiB diagnostic size.
+_MAX_ROWS = 1_000_000
+_MAX_BYTES = 64 * 1024 ** 3
 _PAPER = {
     "runtime_metadata": "singleton", "runtime_ingress": "ingress_sequence",
     "runtime_journal": "processing_sequence", "runtime_projection": "singleton",

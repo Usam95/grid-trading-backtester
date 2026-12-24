@@ -38,6 +38,40 @@ def test_paper_runtime_snapshot_binds_grid_and_stopped_grant(tmp_path):
         verify_watermarks(path, watermark, control_path=control)
 
 
+def test_paper_watermark_accepts_hourly_capture_above_diagnostic_limit(tmp_path):
+    request = preview(2)
+    directory = tmp_path / "paper-large-capture"
+    session = PaperRuntimeSession.create(directory, request, confirmation=request.digest, now=NOW,
+                                         source_identity="sha256:" + "1" * 64,
+                                         build_identity="sha256:" + "2" * 64)
+    grid = session.runtimes["BTCUSDT"]
+    run = grid.seed.run_id
+    generation = next(plan.generation_identity for plan in request.plans if plan.symbol == "BTCUSDT")
+    path = directory / "BTCUSDT.sqlite3"
+    control = directory / "grants.sqlite3"
+    session.stop(reason="fixture")
+
+    item_json = json.dumps({"payload": "x" * (1024 * 1024 - 20)})
+    with sqlite3.connect(path) as db:
+        db.executemany(
+            """INSERT INTO runtime_ingress (
+                   item_id, source_system, source_stream, source_generation_identity,
+                   source_event_key, admitted_at, item_json, item_bytes
+               ) VALUES (?, 'fixture', 'trade', ?, ?, ?, ?, ?)""",
+            [
+                (f"large-{index}", generation, f"large-event-{index}", str(NOW),
+                 item_json, len(item_json.encode()))
+                for index in range(65)
+            ],
+        )
+
+    watermark = record_watermarks(
+        path, mode="paper", campaign_id=run, generation_id=generation, control_path=control
+    )
+    assert watermark["tables"]["runtime_ingress"]["rows"] >= 65
+    assert "unprocessed_paper_ingress" in watermark["issues"]
+
+
 def test_testnet_snapshot_binds_postings_and_detects_missing_tail(tmp_path):
     path = tmp_path / "testnet.sqlite3"
     _, store = _open_store(path)
