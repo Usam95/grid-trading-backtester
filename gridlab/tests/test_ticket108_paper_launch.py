@@ -48,6 +48,9 @@ from gridlab.runtime.binance_public import (
     BinancePublicProtocolError,
     BinancePublicTransportError,
     BinanceSourceTimeError,
+    _FrameBuffer,
+    _FrameQueueError,
+    _ReceivedFrame,
     normalize_binance_public_message,
 )
 from gridlab.runtime.binance_safety_source import BinanceServerTimeEvidenceV1
@@ -965,9 +968,54 @@ def test_live_freshness_policies_share_the_validated_clock_skew_bound():
     assert "btcusdt@aggTrade" in connector_config.stream_names
     assert "btcusdt@depth@100ms" in connector_config.stream_names
     assert "btcusdt@kline_1m" in connector_config.stream_names
-    assert connector_config.max_buffered_frames == 1024
+    assert connector_config.max_buffered_frames == 8192
     assert connector_config.max_buffered_bytes == 2 * 1024 * 1024
     assert connector_config.max_snapshot_bytes == 2 * 1024 * 1024
+
+
+def test_engineering_paper_frame_queue_absorbs_a_burst_within_its_memory_bound():
+    config = _market_data_config(_market_policy())
+    buffer = _FrameBuffer(
+        max_frames=config.max_buffered_frames,
+        max_bytes=config.max_buffered_bytes,
+        max_message_bytes=config.max_message_bytes,
+    )
+
+    for arrival_order in range(1, config.max_buffered_frames + 1):
+        raw = f'{{"frame":{arrival_order}}}'
+        encoded = raw.encode("utf-8")
+        assert buffer.append(
+            _ReceivedFrame(
+                raw_message=raw,
+                received_time=DomainTime(AT),
+                received_monotonic=float(arrival_order),
+                arrival_order=arrival_order,
+                byte_count=len(encoded),
+                payload_sha256=hashlib.sha256(encoded).hexdigest(),
+            )
+        )
+
+    observed, peak_frames, peak_bytes, queued_bytes, queued_frames = buffer.stats()
+    assert observed == config.max_buffered_frames
+    assert peak_frames == queued_frames == config.max_buffered_frames
+    assert peak_bytes == queued_bytes < config.max_buffered_bytes
+
+    raw = '{"frame":overflow}'
+    encoded = raw.encode("utf-8")
+    assert not buffer.append(
+        _ReceivedFrame(
+            raw_message=raw,
+            received_time=DomainTime(AT),
+            received_monotonic=float(config.max_buffered_frames + 1),
+            arrival_order=config.max_buffered_frames + 1,
+            byte_count=len(encoded),
+            payload_sha256=hashlib.sha256(encoded).hexdigest(),
+        )
+    )
+    with pytest.raises(_FrameQueueError) as overflow:
+        buffer.snapshot()
+    assert overflow.value.failure.kind == "BACKPRESSURE_OVERFLOW"
+    assert f"{config.max_buffered_frames}-frame" in overflow.value.failure.detail
 
 
 def test_engineering_paper_normalizer_accepts_depth_event_inside_clock_skew_bound():
