@@ -13,10 +13,12 @@ from gridlab.runtime.paper_campaign_preflight import (
     PaperGridPreflight,
     preflight_paper_campaign,
     required_paper_campaign_budgets,
+    required_launch_budgets,
+    validate_paper_campaign_budgets,
 )
 
 NOW = DomainTime(datetime(2026, 12, 24, tzinfo=timezone.utc))
-BUDGET = PaperCampaignBudgets(25, 5853, 40000, 256 * 1024 * 1024)
+BUDGET = PaperCampaignBudgets(25, 6603, 110000, 256 * 1024 * 1024, 225)
 
 
 @pytest.mark.parametrize("count", [1, 2, 5])
@@ -39,7 +41,10 @@ def test_required_budgets_include_each_connector_ingress_and_runner_fifo(count):
         + MAX_BUFFERED_MARKET_FRAMES
     )
     assert required.queue_bytes == count * (
-        config.max_buffered_bytes + ingress.max_bytes + MAX_BUFFERED_MARKET_BYTES
+        config.max_buffered_bytes
+        + config.max_snapshot_bytes
+        + ingress.max_bytes
+        + MAX_BUFFERED_MARKET_BYTES
     )
     grids = tuple(grid(base, "75") for base in ("BTC", "ETH", "SOL", "BNB", "XRP")[:count])
     for field in ("queue_items", "queue_bytes"):
@@ -47,6 +52,36 @@ def test_required_budgets_include_each_connector_ingress_and_runner_fifo(count):
             preflight_paper_campaign(
                 grids, now=NOW, budgets=replace(required, **{field: getattr(required, field) - 1})
             )
+
+
+def test_launch_budget_includes_configured_depth_snapshot_recovery():
+    from gridlab.runtime.binance_public import BINANCE_DEPTH_SNAPSHOT_REQUEST_WEIGHT
+    from gridlab.runtime.paper_campaign_preflight import (
+        CAMPAIGN_SNAPSHOT_ATTEMPTS,
+        PAPER_SAFETY_REFRESH_SECONDS,
+    )
+    from gridlab.runtime.paper_launch import _market_data_config, _market_policy
+
+    config = _market_data_config(_market_policy())
+    base = required_paper_campaign_budgets(1)
+    required = required_launch_budgets(1)
+    fixed_auxiliary = 3 + (20 + 1 + 2) + (1 + 2) + (
+        1 + 60 // PAPER_SAFETY_REFRESH_SECONDS
+    ) * (1 + 20)
+    expected_depth_weight = (
+        CAMPAIGN_SNAPSHOT_ATTEMPTS + config.max_depth_snapshot_recoveries
+    ) * BINANCE_DEPTH_SNAPSHOT_REQUEST_WEIGHT
+
+    assert config.max_depth_snapshot_recoveries == 3
+    assert required.rest_weight_per_minute == (
+        base.rest_weight_per_minute + fixed_auxiliary + expected_depth_weight
+    )
+    assert required.depth_recovery_seconds == 45
+    with pytest.raises(ValueError, match="depth_recovery_seconds"):
+        validate_paper_campaign_budgets(
+            replace(BUDGET, depth_recovery_seconds=0),
+            required,
+        )
 
 
 def grid(base, allocation="80"):

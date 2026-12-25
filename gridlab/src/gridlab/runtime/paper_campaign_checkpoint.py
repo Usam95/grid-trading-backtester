@@ -197,7 +197,14 @@ def read_preview(path: Path, expected_digest: str) -> CampaignPreview:
                 raise ValueError("checkpoint requires klines")
             warmups.append(PaperGridWarmup(w["symbol"], w["generation_identity"], candles))
         _keys(
-            doc["budgets"], {"connections", "rest_weight_per_minute", "queue_items", "queue_bytes"}
+            doc["budgets"],
+            {
+                "connections",
+                "rest_weight_per_minute",
+                "queue_items",
+                "queue_bytes",
+                "depth_recovery_seconds",
+            },
         )
         preview = preview_campaign(
             doc["campaign"],

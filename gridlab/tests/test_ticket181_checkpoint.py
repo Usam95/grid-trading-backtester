@@ -15,6 +15,10 @@ def test_preview_checkpoint_reconstructs_exact_inputs(tmp_path, count):
     assert recovered == original
     assert recovered.digest == original.digest
     assert (
+        recovered.budgets.depth_recovery_seconds
+        == original.budgets.depth_recovery_seconds
+    )
+    assert (
         recovered.preflight.grids[0].exchange_info.raw_payload
         == original.preflight.grids[0].exchange_info.raw_payload
     )

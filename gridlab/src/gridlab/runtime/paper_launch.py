@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Callable, Iterator, TypedDict, cast
+from typing import Callable, Iterator, Mapping, TypedDict, cast
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationObservation
@@ -464,6 +464,19 @@ def launch_local_engineering_paper(
     active_generation_identity: str | None = None
     pre_start_records_discarded = 0
     backfilled_histories: list[_InitialKlineHistory] = []
+    depth_recovery_diagnostics: list[dict[str, int | str]] = []
+
+    def retain_depth_recovery_diagnostic(event: Mapping[str, int | str]) -> None:
+        if event.get("event") not in {
+            "depth_book_invalidated",
+            "depth_resnapshot_started",
+            "depth_resnapshot_received",
+            "depth_resnapshot_failed",
+        }:
+            return
+        if len(depth_recovery_diagnostics) < 32:
+            depth_recovery_diagnostics.append(dict(event))
+
     live_kline_handoff_seconds: float | None = None
     startup_preparation_seconds: float | None = None
     database_path: Path | None = None
@@ -678,6 +691,7 @@ def launch_local_engineering_paper(
             aggregate_trade_rest_transport=aggregate_transport,
             wall_clock=clock,
             generation_identity_factory=lambda: active_generation_identity,
+            diagnostic_observer=retain_depth_recovery_diagnostic,
         )
         active_records_iterator = market_resources.enter_context(
             buffer_paper_market_records(
@@ -855,6 +869,7 @@ def launch_local_engineering_paper(
         plan=plan,
         requested_duration_seconds=duration,
         failure=failure,
+        depth_recovery_diagnostics=tuple(depth_recovery_diagnostics),
         clock=clock,
     )
     evidence["production_clock"] = clock_report
@@ -961,6 +976,9 @@ def _market_data_config(
         max_exchange_future_skew_seconds=policy.max_exchange_future_skew_seconds,
         depth_bridge_timeout_seconds=5.0,
         max_snapshot_attempts=3,
+        # A bounded in-generation snapshot refresh repairs exhausted initial
+        # price coverage while preserving the existing market event stream.
+        max_depth_snapshot_recoveries=3,
         max_reconnects=0,
         connection_timeout_seconds=10.0,
         receive_poll_seconds=0.25,
@@ -1537,6 +1555,7 @@ def _collect_run_evidence(
     plan: EngineeringPaperShakedownPlan,
     requested_duration_seconds: int,
     failure: str | None,
+    depth_recovery_diagnostics: tuple[dict[str, int | str], ...],
     clock: Callable[[], DomainTime],
 ) -> dict[str, object]:
     allocation_before_recovery = runtime.allocation_projection()
@@ -1854,6 +1873,7 @@ def _collect_run_evidence(
             "recovered_phase": recovered.runtime_phase.value,
             "restart_frozen_no_replay_verified": recovery_ok,
         },
+        "depth_recovery_diagnostics": list(depth_recovery_diagnostics),
         "failure": failure,
         "qualification_credit": False,
     }

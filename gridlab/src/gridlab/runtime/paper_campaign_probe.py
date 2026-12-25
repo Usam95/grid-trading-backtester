@@ -36,7 +36,7 @@ def main():
     prepared = prepare_paper_campaign(
         "probe-" + uuid.uuid4().hex,
         {s: Decimal(75) for s in symbols},
-        budgets=PaperCampaignBudgets(25, 5853, 40000, 256 * 1024 * 1024),
+        budgets=PaperCampaignBudgets(25, 6603, 110000, 256 * 1024 * 1024, 225),
         duration_ms=90000,
     )
     launch._write_json_atomically(
