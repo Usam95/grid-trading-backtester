@@ -169,20 +169,53 @@ def test_strategy_input_freshness_rejects_stale_and_future_observations() -> Non
     assert _derive(inputs, decision_time=_time(0.4)).condition is EvidenceCondition.STALE
 
 
-def test_paper_commit_grace_accepts_3s_delay_but_keeps_a_4s_ceiling() -> None:
-    policy = replace(
-        _market_policy(),
-        max_depth_event_age_seconds=6.0,
-        max_depth_receive_age_seconds=6.0,
-    )
+def test_paper_freshness_keeps_four_second_receive_age_and_five_second_event_age() -> None:
+    policy = _market_policy()
     inputs = _inputs(policy=policy)
 
     assert _derive(inputs, decision_time=_time(3.55)).condition is EvidenceCondition.HEALTHY
-    assert _derive(inputs, decision_time=_time(4.51)).condition is EvidenceCondition.STALE
+    # Event age is 4.01 s while received age is 3.91 s: the Paper valuation
+    # guard also permits this event timestamp, and the received-age limit stays
+    # at four seconds.
+    assert _derive(inputs, decision_time=_time(4.61)).condition is EvidenceCondition.HEALTHY
+    assert _derive(inputs, decision_time=_time(4.71)).condition is EvidenceCondition.STALE
 
 
-def test_strategy_input_freshness_rejects_aggregate_depth_event_skew() -> None:
-    assert _derive(_inputs(depth_event_offset=-0.1)).condition is EvidenceCondition.STALE
+def test_paper_freshness_accepts_captured_cross_stream_skew_within_four_seconds() -> None:
+    policy = _market_policy()
+    assert policy.max_aggregate_depth_event_skew_seconds == 4.0
+    # The Azure pilot saw a 1.526 s difference between a reconciled trade and
+    # the latest depth event while both inputs remained individually fresh.
+    inputs = list(_inputs(depth_event_offset=2.026, policy=policy))
+    inputs[3] = replace(inputs[3], committed_at=_time(2.2))
+    evidence = _derive(inputs, decision_time=_time(4.0))
+
+    assert evidence.condition is EvidenceCondition.HEALTHY
+
+
+def test_paper_freshness_still_rejects_cross_stream_skew_over_four_seconds() -> None:
+    inputs = list(_inputs(depth_event_offset=4.51, policy=_market_policy()))
+    inputs[3] = replace(inputs[3], committed_at=_time(4.7))
+    evidence = _derive(inputs, decision_time=_time(5.0))
+
+    assert evidence.condition is EvidenceCondition.STALE
+
+
+def test_paper_freshness_rejects_event_age_over_five_seconds_when_receipt_is_fresh() -> None:
+    inputs = list(_inputs(policy=_market_policy()))
+    depth_item = inputs[2]
+    received_at = _time(1.61)
+    inputs[2] = replace(
+        depth_item,
+        event=replace(depth_item.event, received_time=received_at),
+        market_event=replace(depth_item.market_event, received_time=received_at),
+    )
+    inputs[3] = replace(
+        inputs[3], item_id=inputs[2].item_id, committed_at=_time(1.7)
+    )
+
+    # Event age is 5.01 s while receipt age is exactly four seconds.
+    assert _derive(tuple(inputs), decision_time=_time(5.61)).condition is EvidenceCondition.STALE
 
 
 def test_declared_ingress_gap_produces_gapped_strategy_input() -> None:

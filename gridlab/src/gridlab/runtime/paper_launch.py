@@ -902,18 +902,23 @@ def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
         # Pilot 08 measured 5.171 s from a fresh trade to the end of a 381-row
         # REST page's journal drain. Keep a finite ten-second Paper processing
         # window. Pilot 10 measured depth event/receive ages of 3.319/3.186 s
-        # at the same safety evaluation, so allow four seconds for bounded
-        # journal residence while retaining the independent depth and REST
-        # freshness checks.
+        # at the same safety evaluation. Preserve a four-second receive-age
+        # bound, and allow up to five seconds for the exchange event timestamp
+        # so source-to-receive delay does not make an otherwise fresh
+        # observation fail before the existing five-second valuation guard.
         max_aggregate_event_age_seconds=10.0,
         max_websocket_receive_age_seconds=3.0,
         max_rest_response_duration_seconds=3.0,
         max_rest_latest_trade_age_seconds=3.0,
         max_last_reconciled_aggregate_age_seconds=10.0,
         reconciliation_deadline_seconds=5.0,
-        max_depth_event_age_seconds=4.0,
+        max_depth_event_age_seconds=5.0,
         max_depth_receive_age_seconds=4.0,
-        max_aggregate_depth_event_skew_seconds=1.0,
+        # Aggregate trades and depth updates are independent public streams.
+        # Preserve their separate freshness bounds, but do not freeze a run
+        # merely because a fresh trade and fresh depth observation are more
+        # than one second apart in event time.
+        max_aggregate_depth_event_skew_seconds=4.0,
         max_exchange_future_skew_seconds=MAX_ENGINEERING_PAPER_CLOCK_SKEW.total_seconds(),
         # Release reconciled trades sooner during a burst. The poller still
         # allows only one request in flight and enforces the rolling budget.
