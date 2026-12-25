@@ -469,6 +469,8 @@ def _aggregate_rest_page(
     *,
     requested_from_id: int | None,
     response_received_at: DomainTime,
+    limit: int = 1000,
+    max_response_bytes: int = 4096,
 ):
     raw_payload = json.dumps(rows, separators=(",", ":"))
     return parse_binance_aggregate_trade_rest_page(
@@ -479,11 +481,11 @@ def _aggregate_rest_page(
         ),
         symbol="BTCUSDT",
         requested_from_id=requested_from_id,
-        limit=1000,
+        limit=limit,
         request_started_at=DomainTime(response_received_at.value - timedelta(milliseconds=125)),
         response_received_at=response_received_at,
         request_duration_seconds=0.125,
-        max_response_bytes=4096,
+        max_response_bytes=max_response_bytes,
     )
 
 
@@ -1031,6 +1033,120 @@ def test_aggregate_trade_reconciliation_verifies_anchor_and_matches_across_gener
     )
     assert duplicate.snapshot.locally_ready is True
     assert duplicate.newly_reconciled == ()
+
+
+def _reconciler_after_rest_overlap_evicted_trade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> BinanceAggregateTradeReconciler:
+    monkeypatch.setattr(binance_public, "BINANCE_AGGREGATE_TRADES_MAX_PAGE_SIZE", 2)
+    reconciler = BinanceAggregateTradeReconciler(
+        symbol="BTCUSDT",
+        policy=_aggregate_trade_policy(),
+    )
+    for requested_from_id, rows, at in (
+        (None, [_aggregate_rest_row(100)], 0),
+        (100, [_aggregate_rest_row(100)], 100),
+        (101, [_aggregate_rest_row(101), _aggregate_rest_row(102)], 200),
+        (103, [_aggregate_rest_row(103), _aggregate_rest_row(104)], 300),
+        (105, [_aggregate_rest_row(105), _aggregate_rest_row(106)], 400),
+    ):
+        observed_at = DomainTime(_RECEIVED.value + timedelta(milliseconds=at))
+        reconciler.apply_rest_page(
+            _aggregate_rest_page(
+                rows,
+                requested_from_id=requested_from_id,
+                response_received_at=observed_at,
+                limit=2,
+            ),
+            now=observed_at,
+            monotonic_now=1.0 + at / 1000,
+        )
+    return reconciler
+
+
+def test_delayed_websocket_trade_is_rechecked_after_rest_overlap_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reconciler = _reconciler_after_rest_overlap_evicted_trade(monkeypatch)
+    assert reconciler.snapshot(now=_RECEIVED, monotonic_now=2.0).cursor == 106
+    assert 101 not in reconciler._rest_records
+
+    observed_at = DomainTime(_RECEIVED.value + timedelta(milliseconds=400))
+    delayed = reconciler.observe_websocket(
+        _aggregate_event(101, received_time=observed_at, generation_identity="generation-delayed"),
+        now=observed_at,
+        monotonic_now=2.4,
+    )
+
+    assert delayed.snapshot.state == "OBSERVED"
+    assert delayed.snapshot.pending_aggregate_ids == (101,)
+    assert delayed.snapshot.next_from_id == 101
+
+    verified_at = DomainTime(_RECEIVED.value + timedelta(milliseconds=500))
+    transport = _FakeAggregateTradesRestTransport(
+        [
+            BinanceHttpResponse(
+                status_code=200,
+                headers={},
+                body=json.dumps([_aggregate_rest_row(101)], separators=(",", ":")).encode(),
+            )
+        ]
+    )
+    poller = BinanceAggregateTradeRestPoller(
+        reconciler=reconciler,
+        transport=transport,
+        max_response_bytes=4096,
+        wall_clock=lambda: verified_at,
+        monotonic_clock=lambda: 2.5,
+    )
+    outcome = poller.poll_once()
+    assert outcome.reconciliation is not None
+    verified = outcome.reconciliation
+
+    assert transport.calls[0]["from_id"] == 101
+    assert verified.snapshot.locally_ready is True
+    assert verified.snapshot.state == "CROSS_SOURCE_MATCHED"
+    assert verified.snapshot.cursor == 106
+    assert verified.snapshot.pending_aggregate_ids == ()
+    assert verified.snapshot.next_from_id == 107
+    assert verified.newly_reconciled == ()
+
+
+@pytest.mark.parametrize(
+    ("rest_rows", "expected_state"),
+    [
+        ([_aggregate_rest_row(101, price="0.00101")], "CONFLICT"),
+        ([], "UNRECOVERABLE"),
+    ],
+)
+def test_delayed_websocket_trade_requires_exact_rest_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    rest_rows: list[dict[str, object]],
+    expected_state: str,
+) -> None:
+    reconciler = _reconciler_after_rest_overlap_evicted_trade(monkeypatch)
+    observed_at = DomainTime(_RECEIVED.value + timedelta(milliseconds=400))
+    reconciler.observe_websocket(
+        _aggregate_event(101, received_time=observed_at, generation_identity="generation-delayed"),
+        now=observed_at,
+        monotonic_now=2.4,
+    )
+
+    verified_at = DomainTime(_RECEIVED.value + timedelta(milliseconds=500))
+    result = reconciler.apply_rest_page(
+        _aggregate_rest_page(
+            rest_rows,
+            requested_from_id=101,
+            response_received_at=verified_at,
+            limit=2,
+        ),
+        now=verified_at,
+        monotonic_now=2.5,
+    )
+
+    assert result.snapshot.state == expected_state
+    assert result.snapshot.cursor == 106
+    assert not result.snapshot.locally_ready
 
 
 def test_aggregate_trade_rest_conflict_cannot_partially_advance_the_cursor() -> None:

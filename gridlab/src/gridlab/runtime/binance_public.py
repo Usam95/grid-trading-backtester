@@ -3573,6 +3573,11 @@ class BinanceAggregateTradeReconciler:
             return self._anchor_trade.aggregate_id
         if self._cursor is None:
             return min(self._pending) if self._pending else None
+        delayed_pending = [
+            aggregate_id for aggregate_id in self._pending if aggregate_id <= self._cursor
+        ]
+        if delayed_pending:
+            return min(delayed_pending)
         return self._cursor + 1
 
     def begin_recovery(
@@ -3710,10 +3715,18 @@ class BinanceAggregateTradeReconciler:
                 )
             return self._result(now=now, monotonic_now=monotonic_now)
         if self._cursor is not None and aggregate_id <= self._cursor:
-            self._fail(
-                BinanceAggregateTradeReconciliationState.UNRECOVERABLE,
-                f"aggregate trade {aggregate_id} is older than the retained REST overlap",
+            if len(self._pending) >= self.policy.max_pending_aggregate_events:
+                self._fail(
+                    BinanceAggregateTradeReconciliationState.UNVERIFIED,
+                    "aggregate-trade WebSocket buffer exceeded its configured limit",
+                )
+                return self._result(now=now, monotonic_now=monotonic_now)
+            self._pending[aggregate_id] = _PendingAggregateTrade(
+                event=event,
+                first_observed_monotonic=monotonic_now,
             )
+            self._state = BinanceAggregateTradeReconciliationState.OBSERVED
+            self._detail = "waiting for exact REST verification of delayed aggregate trade"
             return self._result(now=now, monotonic_now=monotonic_now)
         if len(self._pending) >= self.policy.max_pending_aggregate_events:
             self._fail(
@@ -3756,6 +3769,19 @@ class BinanceAggregateTradeReconciler:
                 "aggregate-trade REST response exceeded its configured duration",
             )
             return self._result(now=now, monotonic_now=monotonic_now)
+        delayed_pending_floor = min(
+            (
+                aggregate_id
+                for aggregate_id in self._pending
+                if self._cursor is not None and aggregate_id <= self._cursor
+            ),
+            default=None,
+        )
+        delayed_recheck = (
+            self._overlap_verified
+            and delayed_pending_floor is not None
+            and page.requested_from_id == delayed_pending_floor
+        )
         if page.observations:
             newest_trade = page.observations[-1].aggregate_trade
             trade_age_seconds = (now.value - newest_trade.trade_time.value).total_seconds()
@@ -3763,7 +3789,7 @@ class BinanceAggregateTradeReconciler:
                 newest_trade.trade_time,
                 now,
                 max_age=self.policy.max_rest_latest_trade_age_seconds,
-            ):
+            ) and not delayed_recheck:
                 if (
                     self.policy.pause_on_quiet_source
                     and not self._bootstrap_started
@@ -3841,6 +3867,52 @@ class BinanceAggregateTradeReconciler:
                 now=now,
                 monotonic_now=monotonic_now,
             )
+
+        if delayed_recheck:
+            if not self._validate_rest_page_observations(
+                page,
+                now=now,
+                uncommitted=False,
+            ):
+                return self._result(now=now, monotonic_now=monotonic_now)
+            page_ids = {observation.aggregate_trade.aggregate_id for observation in page.observations}
+            if page.requested_from_id not in page_ids:
+                self._fail(
+                    BinanceAggregateTradeReconciliationState.UNRECOVERABLE,
+                    "delayed WebSocket aggregate is absent from its exact-ID REST recheck",
+                )
+                return self._result(now=now, monotonic_now=monotonic_now)
+            last_page_id = max(page_ids)
+            for aggregate_id in tuple(self._pending):
+                if (
+                    aggregate_id <= self._cursor
+                    and aggregate_id <= last_page_id
+                    and aggregate_id not in page_ids
+                ):
+                    self._fail(
+                        BinanceAggregateTradeReconciliationState.UNRECOVERABLE,
+                        f"delayed WebSocket aggregate {aggregate_id} is absent from its REST recheck",
+                    )
+                    return self._result(now=now, monotonic_now=monotonic_now)
+            for observation in page.observations:
+                self._remember_rest_observation(
+                    observation,
+                    now=now,
+                    uncommitted=False,
+                )
+                if self._failed:
+                    break
+            if not self._failed:
+                if any(aggregate_id <= self._cursor for aggregate_id in self._pending):
+                    self._detail = "waiting for exact REST verification of delayed aggregate trade"
+                elif self._pending:
+                    self._detail = "waiting for REST reconciliation of buffered aggregate trade"
+                elif self._cursor is not None:
+                    self._detail = (
+                        f"REST-observed through aggregate trade {self._cursor}; "
+                        "delayed WebSocket evidence rechecked"
+                    )
+            return self._result(now=now, monotonic_now=monotonic_now)
 
         expected_from_id = self._cursor + 1 if self._cursor is not None else None
         if page.requested_from_id != expected_from_id:
