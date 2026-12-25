@@ -7,41 +7,48 @@ Blocked by: 186, 189
 
 ## Observed failure
 
-Azure pilot `pilot-btc-21` ran the Ticket 189 release and requested a 3,600
-second BTCUSDT Engineering Paper campaign. At 2026-12-25 06:27:30 UTC, the
-last depth observation was 4.605 seconds past receipt, beyond the unchanged
-four-second Paper receive-age bound. The depth event had been received at
-06:27:25.890 UTC and admitted at 06:27:29.283 UTC; the following REST aggregate
-trade observations were admitted up to 4.451 seconds after receipt. The runtime
-correctly latched its frozen dispatch interlock. The runner then returned
-`runtime_disabled`, closed the market source with `STOP_REQUESTED`, and stopped
-capturing before the campaign deadline.
+The first local fix was deployed for Azure revalidation in `pilot-btc-22`.
+That one-hour campaign froze after the public depth input became stale, then
+the worker exited on a later market-ingress backpressure refusal instead of
+keeping its raw capture open until the campaign deadline.
 
-The campaign stayed supervised until its one-hour deadline, but had only
-2,669,332 ms of decision-ready coverage and one simulated Paper dispatch. Its
-terminal journal watermark was complete, with no recorded incidents, and the
-service had zero restarts. The source capture did not report an external
-disconnect. The failure was the runner stopping the Paper worker when a safety
-boundary disabled the runtime, despite the frozen posture still allowing
-evidence gathering.
+The persisted freshness report records a pause at
+`2026-12-25T07:43:09.014771Z`: the latest depth event was
+`2026-12-25T07:43:00.014Z` (8.900771 seconds old) and had been received at
+`2026-12-25T07:43:00.230231Z` (8.646284 seconds old). The five-second depth
+age gate correctly froze the runtime. The separate four-second policy is the
+aggregate/depth event-time skew limit; it was not the receive-age bound or the
+cause of this freeze. Both depth age limits and valuation remain five seconds.
+
+At `07:47:06Z`, the worker raised
+`Binance market-data ingress batch was refused by runtime backpressure`. The
+durable runtime ingress ended at `07:43:11.279504Z`; raw capture ended at
+`07:43:16.392051Z` with `complete=false`. The terminal journal watermark was
+complete, but the campaign outcome was failed and did not satisfy its requested
+one-hour duration. The refusal receipt was not persisted, so its specific
+backpressure dimension is unavailable. The last accepted snapshot showed one
+pending item and more than 58 GB disk headroom; disk exhaustion was not
+indicated.
 
 ## Acceptance criteria
 
-- [x] After a Paper run enters a frozen or interlocked posture, the worker keeps
-  recording, admitting, and journaling later market observations until the
-  campaign deadline or an explicit stop.
-- [x] The freshness refusal and dispatch interlock remain fail-closed. Fresh
-  market data does not silently clear the interlock, and no new Paper command
-  is dispatched while the runtime is frozen.
-- [x] The campaign deadline still stops the worker and produces complete
-  terminal capture and journal evidence. A freshness freeze remains visible in
-  the worker outcome and decision-ready coverage ends at the freeze boundary.
-- [x] A focused regression uses the Paper runner's durable operating-boundary
-  path, triggers a freeze, proves later market inputs are retained and
-  processed, proves dispatch stays blocked, and proves an explicit deadline
-  still ends the capture.
-- [x] Non-Paper stop behavior and the four-second depth receive-age, five-second
-  depth event-age, and five-second valuation limits remain unchanged.
+- [x] After a Paper run freezes, its raw source capture remains open until the
+  campaign deadline or an explicit stop, subject to existing capture bounds.
+- [x] Durable ingress remains fail-closed. A rejected normalized observation
+  is not processed or dispatched; when the Paper runtime is already frozen,
+  that refusal does not terminate raw source capture.
+- [x] Fresh market observations never clear the frozen dispatch interlock, and
+  no new Paper command is dispatched while the runtime is frozen.
+- [x] The campaign deadline stops the worker and seals complete terminal
+  capture and journal evidence. A freshness freeze remains visible in worker
+  outcome and decision-ready coverage ends at the freeze boundary.
+- [x] A focused regression uses the durable operating-boundary path, triggers
+  a freeze, simulates a later ingress refusal, proves later source records are
+  captured and admitted records are processed without dispatch, and proves the
+  deadline still ends capture.
+- [x] Non-Paper stop behavior and the five-second depth event, receive, and
+  valuation limits remain unchanged; four-second cross-stream skew remains
+  unchanged.
 
 ## Boundaries
 
@@ -53,17 +60,15 @@ evidence gathering.
 
 ## Answer
 
-Paper runs now keep the connector, market admission, and journal processing
-alive after a durable disabled boundary. The runtime remains frozen and the
-outbox drain continues to reject dispatch. The campaign deadline still sets
-the worker stop event; the worker outcome keeps `runtime_disabled` visible,
-and the coverage accumulator pauses at the freeze boundary. Non-Paper stop
-behavior and all freshness limits are unchanged.
+Paper raw capture now continues through a frozen safety posture even if a later
+normalized market observation is refused by durable ingress backpressure. Only
+the admitted prefix is processed. A refusal outside an already frozen Paper
+run still fails closed, and no new Paper dispatch is allowed after freeze.
+Depth event, receive, and valuation bounds remain five seconds; the four-second
+cross-stream event-time skew is unchanged.
 
-Verification: `python -m pytest gridlab/tests/test_ticket108_binance_runner.py
--q` passed (29 tests); `ruff check` passed for the runner and focused test
-module. The new regression exercises a durable-boundary freeze, continued
-capture/admission/processing, blocked dispatch, paused decision-ready coverage,
-and a campaign deadline. Azure revalidation remains pending; no Azure resource
-was changed for this ticket.
-
+Verification: `python -m pytest
+gridlab/tests/test_ticket108_binance_runner.py -q` passed (29 tests), including
+the regression that first reproduced the post-freeze refusal failure. Ruff
+passed for the runner and focused test module. Azure revalidation remains
+pending; pilot22 remains retained as an incomplete failed attempt.

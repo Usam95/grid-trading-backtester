@@ -771,9 +771,10 @@ class BinancePublicRuntimeRunner:
                 receipts = tuple(
                     self._ingress.admit(record, committed_at=self._clock()) for record in batch
                 )
-            observations_admitted += sum(
+            admitted_count = sum(
                 bool(getattr(receipt, "admitted", True)) for receipt in receipts
             )
+            observations_admitted += admitted_count
             refusal = next(
                 (
                     receipt
@@ -785,7 +786,7 @@ class BinancePublicRuntimeRunner:
             )
 
             remaining_items = max_records - ingress_items_processed
-            batch_limit = min(len(batch), remaining_items)
+            batch_limit = min(admitted_count, remaining_items)
             if batch_limit > 0:
                 was_operating = interval.started_at is not None
                 process_batch = getattr(self._runtime, "process_next_batch", None)
@@ -818,7 +819,12 @@ class BinancePublicRuntimeRunner:
                                 break
                 elif market_policy is None:
                     maybe_start_after_baseline()
-            if refusal is not None:
+            # The recorder has already retained the source observation. If a
+            # Paper run is frozen, a refused normalized observation cannot
+            # dispatch and must not end the still-authorized capture interval.
+            if refusal is not None and not (
+                market_policy is not None and runtime_disabled.is_set()
+            ):
                 raise RuntimeError(
                     "Binance market-data ingress batch was refused by runtime backpressure"
                 )

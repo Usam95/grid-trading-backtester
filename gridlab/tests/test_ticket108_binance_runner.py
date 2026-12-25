@@ -786,6 +786,7 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
     stop_event = threading.Event()
     captured = []
     admitted = []
+    refused = []
     pending = []
     processed = []
     now = NOW
@@ -793,6 +794,11 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
     class Ingress(BatchFakeIngress):
         def admit_batch(self, records, *, clock):
             batch = tuple(records)
+            if runtime.interlocked and not refused:
+                refused.extend(batch)
+                return tuple(
+                    SimpleNamespace(admitted=False, duplicate=False) for _ in batch
+                )
             admitted.extend(batch)
             pending.extend(batch)
             return super().admit_batch(batch, clock=clock)
@@ -871,6 +877,8 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
         depth_record(current_generation),
         aggregate_record(current_generation),
         depth_record(current_generation),
+        aggregate_record(current_generation),
+        depth_record(current_generation),
     ]
 
     class Connector:
@@ -909,9 +917,10 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
     )
 
     assert captured == records
-    assert admitted == records[1:]
-    assert processed == records[1:]
-    assert runtime.batch_sizes == [1, 1, 1, 1]
+    assert admitted == records[1:4] + records[5:]
+    assert refused == [records[4]]
+    assert processed == admitted
+    assert runtime.batch_sizes == [1, 1, 1, 1, 1]
     assert runtime.interlocked is True
     assert runtime.dispatch_calls == 0
     assert result.stop_reason == "runtime_disabled"
