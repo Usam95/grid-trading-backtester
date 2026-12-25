@@ -16,7 +16,7 @@ import re
 import socket
 import threading
 import time
-from typing import Any, Callable, Generator, Iterator, Mapping, Protocol, TypeVar
+from typing import Any, Callable, Generator, Iterable, Iterator, Mapping, Protocol, TypeVar
 import urllib.error
 import urllib.request
 import uuid
@@ -49,6 +49,7 @@ BINANCE_TESTNET_AGGREGATE_TRADES_REST_ENDPOINT = (
 )
 BINANCE_AGGREGATE_TRADES_MAX_PAGE_SIZE = 1000
 BINANCE_AGGREGATE_TRADES_REQUEST_WEIGHT = 4
+BINANCE_DEPTH_SNAPSHOT_REQUEST_WEIGHT = 50
 BINANCE_REST_WEIGHT_WINDOW_SECONDS = 60.0
 BINANCE_DEPTH_MAX_SNAPSHOT_LEVELS = 1000
 # The tracked book includes post-snapshot price levels learned from sequence-valid diffs.
@@ -1136,6 +1137,7 @@ class BinancePublicMarketDataConfig:
     depth_bridge_timeout_seconds: float = 5.0
     max_snapshot_attempts: int = 3
     max_reconnects: int = 3
+    max_depth_snapshot_recoveries: int = 0
     reconnect_initial_seconds: float = 0.25
     reconnect_max_seconds: float = 5.0
     connection_timeout_seconds: float = 10.0
@@ -1260,6 +1262,11 @@ class BinancePublicMarketDataConfig:
             raise ValueError("reconnect_initial_seconds cannot exceed reconnect_max_seconds")
         if type(self.max_reconnects) is not int or self.max_reconnects < 0:
             raise ValueError("max_reconnects must be a non-negative integer")
+        if (
+            type(self.max_depth_snapshot_recoveries) is not int
+            or not 0 <= self.max_depth_snapshot_recoveries <= 8
+        ):
+            raise ValueError("max_depth_snapshot_recoveries must be between 0 and 8")
         if self.connection_lifetime_seconds >= 24 * 60 * 60:
             raise ValueError("connection_lifetime_seconds must be below Binance's 24-hour limit")
         if self.connection_lifetime_seconds + self.rotation_overlap_timeout_seconds >= 24 * 60 * 60:
@@ -2009,6 +2016,15 @@ class BinanceDepthDerivedBBOBook:
         except BinancePublicProtocolError as exc:
             return self._invalidate(f"depth diff levels are invalid: {exc}")
         if not bids or not asks:
+            affected_side = "both" if not bids and not asks else "bid" if not bids else "ask"
+            self._record_invalidation_diagnostic(
+                event,
+                affected_side=affected_side,
+                bid_level_count=len(bids),
+                ask_level_count=len(asks),
+                bid_level_count_before=len(self._bids),
+                ask_level_count_before=len(self._asks),
+            )
             return self._invalidate("depth diff exhausted known levels on one side")
         if (
             len(bids) > BINANCE_DEPTH_MAX_TRACKED_LEVELS
@@ -2018,6 +2034,15 @@ class BinanceDepthDerivedBBOBook:
         best_bid = max(bids)
         best_ask = min(asks)
         if best_bid < self._bid_coverage or best_ask > self._ask_coverage:
+            affected_side = "bid" if best_bid < self._bid_coverage else "ask"
+            self._record_invalidation_diagnostic(
+                event,
+                affected_side=affected_side,
+                bid_level_count=len(bids),
+                ask_level_count=len(asks),
+                bid_level_count_before=len(self._bids),
+                ask_level_count_before=len(self._asks),
+            )
             return self._invalidate("depth-derived best quote exceeds initial snapshot coverage")
         if best_bid >= best_ask:
             return self._invalidate("depth-derived book is crossed or locked")
@@ -2153,6 +2178,43 @@ class BinanceDepthDerivedBBOBook:
         self._applied_diffs: OrderedDict[int, tuple[str, tuple[int, int], str]] = OrderedDict()
         self._applied_diff_keys: dict[str, tuple[int, int, str]] = {}
         self._invalid_detail: str | None = None
+        self._last_invalidation_diagnostic: dict[str, int | str] | None = None
+
+    @property
+    def last_invalidation_diagnostic(self) -> Mapping[str, int | str] | None:
+        if self._last_invalidation_diagnostic is None:
+            return None
+        return dict(self._last_invalidation_diagnostic)
+
+    def _record_invalidation_diagnostic(
+        self,
+        event: BinancePublicMarketEvent,
+        *,
+        affected_side: str,
+        bid_level_count: int,
+        ask_level_count: int,
+        bid_level_count_before: int,
+        ask_level_count_before: int,
+    ) -> None:
+        if event.depth_update_range is None:
+            return
+        first_update_id, final_update_id = event.depth_update_range
+        self._last_invalidation_diagnostic = {
+            "transport_generation_identity": self._transport_generation_identity,
+            "depth_generation_identity": self._depth_generation_identity,
+            "snapshot_identity": self._snapshot_identity,
+            "snapshot_last_update_id": self._snapshot_last_update_id,
+            "bid_coverage_bound": self._bid_coverage_text,
+            "ask_coverage_bound": self._ask_coverage_text,
+            "diff_first_update_id": first_update_id,
+            "diff_final_update_id": final_update_id,
+            "source_event_identity": event.source_event_key,
+            "affected_side": affected_side,
+            "bid_level_count": bid_level_count,
+            "ask_level_count": ask_level_count,
+            "bid_level_count_before": bid_level_count_before,
+            "ask_level_count_before": ask_level_count_before,
+        }
 
     def _freshness_failure(
         self,
@@ -4610,6 +4672,9 @@ class _BinanceGenerationObservationPipeline:
         rest_executor: ThreadPoolExecutor,
         wall_clock: Callable[[], DomainTime],
         monotonic_clock: Callable[[], float],
+        depth_rest_transport: BinancePublicDepthRestTransport | None = None,
+        stop_event: threading.Event | None = None,
+        diagnostic_observer: Callable[[Mapping[str, int | str]], None] | None = None,
         bootstrap_observer: Callable[[BinanceAggregateTradeObservationRecord], None] | None = None,
         page_observer: Callable[[str, BinanceAggregateTradeRestPage], None] | None = None,
     ) -> None:
@@ -4622,6 +4687,9 @@ class _BinanceGenerationObservationPipeline:
         self._wall_clock = wall_clock
         self._monotonic = monotonic_clock
         self._rest_executor = rest_executor
+        self._depth_rest_transport = depth_rest_transport
+        self._stop_event = stop_event
+        self._diagnostic_observer = diagnostic_observer
         self._bootstrap_observer = bootstrap_observer
         self._page_observer = page_observer
         self._reconciler = BinanceAggregateTradeReconciler(
@@ -4640,6 +4708,9 @@ class _BinanceGenerationObservationPipeline:
             policy=policy,
             max_dedupe_entries=config.max_dedupe_entries,
         )
+        self._depth_snapshot_recoveries = 0
+        self._pending_depth_snapshot: BinanceDepthSnapshotRecord | None = None
+        self._pending_depth_snapshot_since: float | None = None
         self._rest_future: Future[_BinanceAggregateTradeRestRequest] | None = None
         self._next_poll_monotonic = monotonic_clock()
         self._rest_page_attempted = False
@@ -4669,18 +4740,36 @@ class _BinanceGenerationObservationPipeline:
         if self._quiet_notice is not None:
             records.append(self._quiet_notice)
             self._quiet_notice = None
+        if (
+            self._pending_depth_snapshot is not None
+            and self._pending_depth_snapshot_since is not None
+            and self._monotonic() - self._pending_depth_snapshot_since
+            > self.config.depth_bridge_timeout_seconds
+        ):
+            records.extend(
+                self._fail_pending_depth_snapshot(
+                    "DEPTH_RESNAPSHOT_BRIDGE_TIMEOUT",
+                    "fresh depth snapshot was not bridged before the bounded deadline",
+                )
+            )
         records.extend(self._complete_rest_request(wait=False))
         if self._failure is None:
             self._check_aggregate_freshness()
             if check_depth_freshness:
                 self._check_depth_freshness()
         if self._failure is not None:
-            incidents = tuple(
+            retained = tuple(
                 record
                 for record in records
-                if isinstance(record, BinanceConnectorIncident) and record.fatal
+                if (
+                    isinstance(record, BinanceConnectorIncident) and record.fatal
+                )
+                or (
+                    isinstance(record, BinanceDepthSnapshotRecord)
+                    and record.bridge_status is DepthDecision.FAIL
+                )
             )
-            return incidents or self._take_failure()
+            return retained or self._take_failure()
         if (
             not self._finished
             and self._rest_future is None
@@ -4757,21 +4846,258 @@ class _BinanceGenerationObservationPipeline:
                 )
             else:
                 if outcome.state is BinanceDepthDerivedBBOState.INVALIDATED:
+                    diagnostic = self._depth_book.last_invalidation_diagnostic
+                    if diagnostic is not None:
+                        _emit_market_diagnostic(
+                            self._diagnostic_observer,
+                            "depth_book_invalidated",
+                            reason=outcome.detail or "depth book invalidated",
+                            **diagnostic,
+                        )
+                    recovery_records = self._recover_depth_snapshot(event, outcome.detail)
+                    if recovery_records is not None:
+                        return recovery_records
                     self._fail(
                         "DEPTH_DERIVED_BBO_INVALID",
                         outcome.detail or "depth book invalidated",
                         event_identity=event.source_event_key,
                     )
+                elif outcome.snapshot_covered:
+                    return ()
                 elif outcome.observation is not None:
-                    return (
-                        BinanceDepthDerivedBBOObservationRecord(
+                    records: list[BinanceConnectorRecord] = []
+                    if self._pending_depth_snapshot is not None:
+                        records.append(
+                            replace(
+                                self._pending_depth_snapshot,
+                                bridge_status=DepthDecision.ACCEPT,
+                            )
+                        )
+                        self._pending_depth_snapshot = None
+                        self._pending_depth_snapshot_since = None
+                    records.append(BinanceDepthDerivedBBOObservationRecord(
                             generation=self.generation,
                             policy_identity=self.policy.identity,
                             source_event=event,
                             observation=outcome.observation,
-                        ),
-                    )
+                        ))
+                    return tuple(records)
         return self._take_failure()
+
+    def _recover_depth_snapshot(
+        self,
+        event: BinancePublicMarketEvent,
+        invalidation_detail: str | None,
+    ) -> tuple[BinanceConnectorRecord, ...] | None:
+        recoverable = invalidation_detail in {
+            "depth diff exhausted known levels on one side",
+            "depth-derived best quote exceeds initial snapshot coverage",
+        }
+        if not recoverable or self.config.max_depth_snapshot_recoveries == 0:
+            return None
+        if self._depth_rest_transport is None:
+            self._fail(
+                "DEPTH_RESNAPSHOT_UNAVAILABLE",
+                "no depth REST transport is configured for bounded recovery",
+                event_identity=event.source_event_key,
+            )
+            self._emit_depth_resnapshot_failure(
+                "DEPTH_RESNAPSHOT_UNAVAILABLE", event.source_event_key
+            )
+            return self._take_failure()
+        if self._depth_snapshot_recoveries >= self.config.max_depth_snapshot_recoveries:
+            self._fail(
+                "DEPTH_RESNAPSHOT_RETRY_EXHAUSTED",
+                "bounded depth snapshot recovery attempts were exhausted",
+                event_identity=event.source_event_key,
+            )
+            self._emit_depth_resnapshot_failure(
+                "DEPTH_RESNAPSHOT_RETRY_EXHAUSTED", event.source_event_key
+            )
+            return self._take_failure()
+        if self._stop_event is not None and self._stop_event.is_set():
+            self._fail(
+                "DEPTH_RESNAPSHOT_STOP_REQUESTED",
+                "operator stop arrived before the bounded depth snapshot recovery",
+                event_identity=event.source_event_key,
+            )
+            self._emit_depth_resnapshot_failure(
+                "DEPTH_RESNAPSHOT_STOP_REQUESTED", event.source_event_key
+            )
+            return self._take_failure()
+
+        self._depth_snapshot_recoveries += 1
+        attempt = self._depth_snapshot_recoveries
+        started = self._monotonic()
+        _emit_market_diagnostic(
+            self._diagnostic_observer,
+            "depth_resnapshot_started",
+            generation_identity=self.generation.source_identity,
+            attempt=attempt,
+            attempt_limit=self.config.max_depth_snapshot_recoveries,
+            diff_final_update_id=(event.depth_update_range[1] if event.depth_update_range else 0),
+        )
+        try:
+            response = self._depth_rest_transport.get_depth_snapshot(
+                symbol=self.config.symbol,
+                limit=self.config.depth_snapshot_limit,
+                timeout_seconds=self.config.connection_timeout_seconds,
+                max_response_bytes=self.config.max_snapshot_bytes,
+            )
+            request_duration = self._monotonic() - started
+            if request_duration > self.config.connection_timeout_seconds:
+                raise TimeoutError("depth snapshot recovery exceeded its request deadline")
+            snapshot = parse_binance_depth_snapshot(
+                response,
+                symbol=self.config.symbol,
+                limit=self.config.depth_snapshot_limit,
+                max_response_bytes=self.config.max_snapshot_bytes,
+                received_time=self._wall_clock(),
+            )
+        except BinancePublicTransportError as exc:
+            if exc.status_code == 418:
+                kind = "DEPTH_RESNAPSHOT_BAN"
+            elif exc.status_code == 429:
+                kind = "DEPTH_RESNAPSHOT_RATE_LIMIT"
+            else:
+                kind = "DEPTH_RESNAPSHOT_TRANSPORT_ERROR"
+            self._fail(kind, str(exc), event_identity=event.source_event_key)
+            self._emit_depth_resnapshot_failure(kind, event.source_event_key)
+            return self._take_failure()
+        except TimeoutError as exc:
+            self._fail(
+                "DEPTH_RESNAPSHOT_TIMEOUT",
+                str(exc),
+                event_identity=event.source_event_key,
+            )
+            self._emit_depth_resnapshot_failure(
+                "DEPTH_RESNAPSHOT_TIMEOUT", event.source_event_key
+            )
+            return self._take_failure()
+        except BinancePublicProtocolError as exc:
+            self._fail(
+                "DEPTH_RESNAPSHOT_INVALID",
+                str(exc),
+                event_identity=event.source_event_key,
+            )
+            self._emit_depth_resnapshot_failure(
+                "DEPTH_RESNAPSHOT_INVALID", event.source_event_key
+            )
+            return self._take_failure()
+        except Exception as exc:
+            self._fail(
+                "DEPTH_RESNAPSHOT_TRANSPORT_ERROR",
+                f"depth snapshot recovery raised {type(exc).__name__}",
+                event_identity=event.source_event_key,
+            )
+            self._emit_depth_resnapshot_failure(
+                "DEPTH_RESNAPSHOT_TRANSPORT_ERROR", event.source_event_key
+            )
+            return self._take_failure()
+
+        if self._stop_event is not None and self._stop_event.is_set():
+            self._fail(
+                "DEPTH_RESNAPSHOT_STOP_REQUESTED",
+                "operator stop arrived while the bounded depth snapshot recovery was in flight",
+                event_identity=event.source_event_key,
+            )
+            self._emit_depth_resnapshot_failure(
+                "DEPTH_RESNAPSHOT_STOP_REQUESTED", event.source_event_key
+            )
+            return self._take_failure()
+
+        replacement = BinanceDepthSnapshotRecord(
+            generation_identity=self.generation.source_identity,
+            snapshot=snapshot,
+            bridge_status=DepthDecision.ACCEPT,
+        )
+        installed = self._depth_book.install_snapshot(replacement, now=self._wall_clock())
+        if installed.state is BinanceDepthDerivedBBOState.INVALIDATED:
+            self._fail(
+                "DEPTH_RESNAPSHOT_INVALID",
+                installed.detail or "replacement depth snapshot did not initialize a valid book",
+                event_identity=event.source_event_key,
+            )
+            self._emit_depth_resnapshot_failure(
+                "DEPTH_RESNAPSHOT_INVALID", event.source_event_key
+            )
+            return (
+                replace(replacement, bridge_status=DepthDecision.FAIL),
+                *self._take_failure(),
+            )
+        self._pending_depth_snapshot = replacement
+        self._pending_depth_snapshot_since = self._monotonic()
+        _emit_market_diagnostic(
+            self._diagnostic_observer,
+            "depth_resnapshot_received",
+            generation_identity=self.generation.source_identity,
+            attempt=attempt,
+            snapshot_last_update_id=snapshot.last_update_id,
+            request_duration_ms=max(0, int(request_duration * 1000)),
+            response_bytes=len(response.body),
+        )
+        outcome = self._depth_book.apply_diff(event, now=self._wall_clock())
+        if outcome.state is BinanceDepthDerivedBBOState.INVALIDATED:
+            return self._fail_pending_depth_snapshot(
+                "DEPTH_RESNAPSHOT_BRIDGE_INVALID",
+                outcome.detail or "invalidating depth update did not bridge the replacement snapshot",
+                event_identity=event.source_event_key,
+            )
+        if outcome.snapshot_covered:
+            return ()
+        if outcome.observation is None:
+            return ()
+        snapshot_record = replace(
+            self._pending_depth_snapshot,
+            bridge_status=DepthDecision.ACCEPT,
+        )
+        self._pending_depth_snapshot = None
+        self._pending_depth_snapshot_since = None
+        return (
+            snapshot_record,
+            BinanceDepthDerivedBBOObservationRecord(
+                generation=self.generation,
+                policy_identity=self.policy.identity,
+                source_event=event,
+                observation=outcome.observation,
+            ),
+        )
+
+    def _fail_pending_depth_snapshot(
+        self,
+        kind: str,
+        detail: str,
+        *,
+        event_identity: str | None = None,
+    ) -> tuple[BinanceConnectorRecord, ...]:
+        records: list[BinanceConnectorRecord] = []
+        if self._pending_depth_snapshot is not None:
+            records.append(
+                replace(
+                    self._pending_depth_snapshot,
+                    bridge_status=DepthDecision.FAIL,
+                )
+            )
+            self._pending_depth_snapshot = None
+            self._pending_depth_snapshot_since = None
+        self._fail(kind, detail, event_identity=event_identity)
+        self._emit_depth_resnapshot_failure(kind, event_identity)
+        records.extend(self._take_failure())
+        return tuple(records)
+
+    def _emit_depth_resnapshot_failure(
+        self,
+        kind: str,
+        event_identity: str | None,
+    ) -> None:
+        _emit_market_diagnostic(
+            self._diagnostic_observer,
+            "depth_resnapshot_failed",
+            generation_identity=self.generation.source_identity,
+            attempt=self._depth_snapshot_recoveries,
+            failure_kind=kind,
+            source_event_identity=event_identity or "unknown",
+        )
 
     def finish(
         self,
@@ -4782,6 +5108,13 @@ class _BinanceGenerationObservationPipeline:
             return self._take_failure()
         self._finished = True
         records = list(self._complete_rest_request(wait=True))
+        if self._pending_depth_snapshot is not None:
+            records.extend(
+                self._fail_pending_depth_snapshot(
+                    "DEPTH_RESNAPSHOT_BRIDGE_INCOMPLETE",
+                    "generation closed before the replacement depth snapshot was bridged",
+                )
+            )
         if self._failure is None:
             snapshot = self._reconciler.snapshot(
                 now=self._wall_clock(),
@@ -4800,12 +5133,18 @@ class _BinanceGenerationObservationPipeline:
             if check_depth_freshness:
                 self._check_depth_freshness()
         if self._failure is not None:
-            incidents = tuple(
+            retained = tuple(
                 record
                 for record in records
-                if isinstance(record, BinanceConnectorIncident) and record.fatal
+                if (
+                    isinstance(record, BinanceConnectorIncident) and record.fatal
+                )
+                or (
+                    isinstance(record, BinanceDepthSnapshotRecord)
+                    and record.bridge_status is DepthDecision.FAIL
+                )
             )
-            return incidents or self._take_failure()
+            return retained or self._take_failure()
         records.extend(self._take_failure())
         return tuple(records)
 
@@ -5056,6 +5395,7 @@ class BinancePublicMarketDataConnector:
         observation_pipeline: _BinanceGenerationObservationPipeline | None = None
         observation_generation_identity: str | None = None
         rest_executor: ThreadPoolExecutor | None = None
+        pipeline_extra_source_bytes = 0
         source_pipeline_failed = False
         source_pipeline_failure_reason: str | None = None
         active = self._new_generation_worker(
@@ -5067,12 +5407,26 @@ class BinancePublicMarketDataConnector:
         active_start: BinanceGenerationStarted | None = None
         active_closed: BinanceGenerationClosed | None = None
 
+        def account_pipeline_records(
+            records: Iterable[BinanceConnectorRecord],
+        ) -> tuple[BinanceConnectorRecord, ...]:
+            nonlocal pipeline_extra_source_bytes
+            materialized = tuple(records)
+            pipeline_extra_source_bytes += sum(
+                len(record.snapshot.source_payload.encode("utf-8"))
+                for record in materialized
+                if isinstance(record, BinanceDepthSnapshotRecord)
+            )
+            return materialized
+
         def tick_observation_pipeline() -> Iterator[BinanceConnectorRecord]:
             nonlocal source_pipeline_failed, source_pipeline_failure_reason
             if observation_pipeline is None:
                 return
             stop_requested = stop_event is not None and stop_event.is_set()
-            yield from observation_pipeline.tick(check_depth_freshness=not stop_requested)
+            yield from account_pipeline_records(
+                observation_pipeline.tick(check_depth_freshness=not stop_requested)
+            )
             if observation_pipeline.failed:
                 source_pipeline_failed = True
                 failure = observation_pipeline.failure_incident
@@ -5125,7 +5479,7 @@ class BinancePublicMarketDataConnector:
                     continue
                 if isinstance(item, _PlannedRotationRequested):
                     if observation_pipeline is not None:
-                        yield from observation_pipeline.finish()
+                        yield from account_pipeline_records(observation_pipeline.finish())
                         if observation_pipeline.failed:
                             failure = observation_pipeline.failure_incident
                             source_pipeline_failure_reason = (
@@ -5239,9 +5593,12 @@ class BinancePublicMarketDataConnector:
                                 generation=active_start.generation,
                                 config=self.config,
                                 rest_transport=self._aggregate_trade_rest_transport,
+                                depth_rest_transport=self._depth_rest_transport,
                                 rest_executor=rest_executor,
                                 wall_clock=self._wall_clock,
                                 monotonic_clock=self._monotonic,
+                                stop_event=stop_event,
+                                diagnostic_observer=self._diagnostic_observer,
                                 bootstrap_observer=self._bootstrap_observer,
                                 page_observer=self._page_observer,
                             )
@@ -5251,7 +5608,7 @@ class BinancePublicMarketDataConnector:
                         else:
                             raise RuntimeError("aggregate REST executor exists without a pipeline")
                 elif isinstance(item, BinanceDepthSnapshotRecord):
-                    pipeline_records = (
+                    pipeline_records = account_pipeline_records(
                         observation_pipeline.install_depth_snapshot(item)
                         if observation_pipeline is not None
                         else ()
@@ -5270,8 +5627,10 @@ class BinancePublicMarketDataConnector:
                         stop_requested = item.generation.closure_reason == "STOP_REQUESTED"
                         # The BBO may naturally age while a stopped generation
                         # flushes REST; no observations are used after this boundary.
-                        yield from observation_pipeline.finish(
-                            check_depth_freshness=not stop_requested
+                        yield from account_pipeline_records(
+                            observation_pipeline.finish(
+                                check_depth_freshness=not stop_requested
+                            )
                         )
                         if observation_pipeline.failed:
                             source_pipeline_failed = True
@@ -5280,6 +5639,18 @@ class BinancePublicMarketDataConnector:
                                 failure.incident.kind if failure is not None else None
                             )
                         observation_pipeline = None
+                    if pipeline_extra_source_bytes:
+                        item = replace(
+                            item,
+                            metrics=replace(
+                                item.metrics,
+                                source_bytes_retained=(
+                                    item.metrics.source_bytes_retained
+                                    + pipeline_extra_source_bytes
+                                ),
+                            ),
+                        )
+                        pipeline_extra_source_bytes = 0
                     active_closed = self._with_generation_continuity(
                         item,
                         active.incoming_continuity,
@@ -5354,7 +5725,7 @@ class BinancePublicMarketDataConnector:
                                 fatal=True,
                             )
                             continue
-                    pipeline_records = (
+                    pipeline_records = account_pipeline_records(
                         observation_pipeline.observe_event(
                             item.event,
                             received_monotonic=item.received_monotonic,
@@ -5362,8 +5733,23 @@ class BinancePublicMarketDataConnector:
                         if observation_pipeline is not None
                         else ()
                     )
+                    accepted_depth_snapshots = tuple(
+                        record
+                        for record in pipeline_records
+                        if isinstance(record, BinanceDepthSnapshotRecord)
+                        and record.bridge_status is DepthDecision.ACCEPT
+                    )
+                    if accepted_depth_snapshots:
+                        # The snapshot is emitted only after its bridge was
+                        # proven, but must precede that bridge diff in capture
+                        # order so replay starts its depth cursor at the new ID.
+                        yield from accepted_depth_snapshots
                     yield item.event
-                    yield from pipeline_records
+                    yield from (
+                        record
+                        for record in pipeline_records
+                        if record not in accepted_depth_snapshots
+                    )
                     if observation_pipeline is not None and observation_pipeline.failed:
                         source_pipeline_failed = True
                         failure = observation_pipeline.failure_incident
@@ -6471,7 +6857,13 @@ class BinancePublicMarketDataConnector:
                                 while pending_records:
                                     yield pending_records.pop(0)
                                 break
-                            elif first_update_id > last_depth_update_id + 1:
+                            elif (
+                                first_update_id > last_depth_update_id + 1
+                                and not (
+                                    config.aggregate_trade_stream_enabled
+                                    and config.max_depth_snapshot_recoveries > 0
+                                )
+                            ):
                                 fatal = True
                                 depth_decision = DepthDecision.FAIL
                                 closure_reason = "DEPTH_SEQUENCE_GAP"
@@ -6484,8 +6876,16 @@ class BinancePublicMarketDataConnector:
                                 while pending_records:
                                     yield pending_records.pop(0)
                                 break
-                            elif not (
-                                first_update_id <= last_depth_update_id + 1 <= final_update_id
+                            elif (
+                                not (
+                                    config.aggregate_trade_stream_enabled
+                                    and config.max_depth_snapshot_recoveries > 0
+                                )
+                                and not (
+                                    first_update_id
+                                    <= last_depth_update_id + 1
+                                    <= final_update_id
+                                )
                             ):
                                 fatal = True
                                 depth_decision = DepthDecision.FAIL

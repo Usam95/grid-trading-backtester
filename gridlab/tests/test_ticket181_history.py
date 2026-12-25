@@ -117,7 +117,7 @@ def test_five_grid_launch_counts_public_requests_beyond_aggregate_trades():
     from gridlab.runtime.paper_campaign_preflight import required_launch_budgets
 
     required = required_launch_budgets(5)
-    assert required.rest_weight_per_minute == 3 + 5 * (960 + 2 * 50 + 4 * 21 + 23 + 3)
+    assert required.rest_weight_per_minute == 3 + 5 * (960 + 5 * 50 + 4 * 21 + 23 + 3)
     assert required.connections == 25
     transport = PublicFixture()
     for field in ("rest_weight_per_minute", "connections"):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal
@@ -9,6 +10,7 @@ from decimal import Decimal
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.plan import VenueRuleEvidence
 from gridlab.runtime.binance_safety_source import BinanceExchangeInfoEvidenceV1
+from gridlab.runtime.binance_public import BINANCE_DEPTH_SNAPSHOT_REQUEST_WEIGHT
 from gridlab.runtime.paper_clock_venue import production_venue_rules_from_exchange_info
 from gridlab.runtime.paper_launch import (
     MAX_BUFFERED_MARKET_BYTES,
@@ -23,6 +25,7 @@ from gridlab.runtime.paper_launch import (
 )
 
 SUPPORTED_SYMBOLS = frozenset({"BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"})
+CAMPAIGN_SNAPSHOT_ATTEMPTS = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +44,7 @@ class PaperCampaignBudgets:
     rest_weight_per_minute: int
     queue_items: int
     queue_bytes: int
+    depth_recovery_seconds: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,11 +74,13 @@ def required_paper_campaign_budgets(symbol_count: int) -> PaperCampaignBudgets:
             + MAX_BUFFERED_MARKET_FRAMES
         ),
         queue_bytes=symbol_count
-        * (config.max_buffered_bytes + ingress.max_bytes + MAX_BUFFERED_MARKET_BYTES),
+        * (
+            config.max_buffered_bytes
+            + config.max_snapshot_bytes
+            + ingress.max_bytes
+            + MAX_BUFFERED_MARKET_BYTES
+        ),
     )
-
-
-CAMPAIGN_SNAPSHOT_ATTEMPTS = 2
 
 
 def required_launch_budgets(symbol_count: int) -> PaperCampaignBudgets:
@@ -84,24 +90,39 @@ def required_launch_budgets(symbol_count: int) -> PaperCampaignBudgets:
     if config.depth_snapshot_limit > 1000 or config.max_reconnects != 0:
         raise ValueError("unbudgeted Paper market configuration")
     # Binance Spot GET time=1, exchangeInfo=20, klines=2, depth(1000)=50.
-    # Charge all startup calls in the same minute as the maximum polling load.
+    # Charge startup and the bounded in-generation depth recovery together with
+    # the maximum polling load; a recovery cannot exceed its declared budget.
     calibration = 3
     initial = 20 + 1 + 2
     handoff_backfill = 1 + 2
     safety = (1 + 60 // PAPER_SAFETY_REFRESH_SECONDS) * (1 + 20)
-    auxiliary = initial + handoff_backfill + safety + CAMPAIGN_SNAPSHOT_ATTEMPTS * 50
+    depth_snapshots = (
+        CAMPAIGN_SNAPSHOT_ATTEMPTS + config.max_depth_snapshot_recoveries
+    ) * BINANCE_DEPTH_SNAPSHOT_REQUEST_WEIGHT
+    auxiliary = initial + handoff_backfill + safety + depth_snapshots
     return replace(
         base,
         # WebSocket, aggregate REST, depth, time, and rules or candle REST.
         connections=5 * symbol_count,
         rest_weight_per_minute=base.rest_weight_per_minute + calibration + symbol_count * auxiliary,
+        depth_recovery_seconds=(
+            symbol_count
+            * config.max_depth_snapshot_recoveries
+            * math.ceil(config.connection_timeout_seconds + config.depth_bridge_timeout_seconds)
+        ),
     )
 
 
 def validate_paper_campaign_budgets(
     budgets: PaperCampaignBudgets, required: PaperCampaignBudgets
 ) -> None:
-    for field in ("connections", "rest_weight_per_minute", "queue_items", "queue_bytes"):
+    for field in (
+        "connections",
+        "rest_weight_per_minute",
+        "queue_items",
+        "queue_bytes",
+        "depth_recovery_seconds",
+    ):
         available = getattr(budgets, field)
         if type(available) is not int or available < getattr(required, field):
             raise ValueError(f"insufficient Paper {field} budget")

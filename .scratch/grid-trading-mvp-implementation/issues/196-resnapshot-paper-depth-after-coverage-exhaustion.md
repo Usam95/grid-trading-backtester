@@ -1,0 +1,106 @@
+# 196 — Resnapshot Paper depth after coverage exhaustion
+
+Type: runtime correctness / Paper market-data recovery
+Status: resolved
+Label: ready-for-agent
+Blocked by: None
+
+## Observed failure
+
+Local Engineering Paper pilot `pilot-btc-29` closed before its one-hour
+deadline. Its worker trace contains
+`DEPTH_DERIVED_BBO_INVALID: depth diff exhausted known levels on one side`.
+At `2026-12-25T14:22:22.601502Z`, the runner also recorded a depth-admission
+freshness pause: event age 9.666502 seconds and receive age 8.425640 seconds.
+The campaign recorded one safety incident, stopped with `runtime_disabled`,
+and had 28m38s of coverage. The complete raw capture was retained until the
+failed-run summary was written; the 1.43 GB of pilot data was then removed.
+
+The derived depth book installs one REST snapshot with fixed price-coverage
+bounds. When a later diff exhausts the known levels on either side, the
+observation pipeline emits a fatal connector incident. Paper requests zero
+reconnects, and its launch budget currently requires that setting. The runtime
+therefore has no bounded way to rebuild the depth book even when a fresh REST
+snapshot and buffered depth diffs can prove a valid continuation. The retained
+summary does not identify the offending update range, snapshot bounds, or
+remaining levels, so it cannot distinguish price movement beyond the snapshot
+coverage from inconsistent source data.
+
+## Acceptance criteria
+
+- [x] A depth-book invalidation records bounded diagnostic evidence containing
+  the installed snapshot identity and update ID, coverage bounds, offending
+  diff update range and source identity, affected side, and level counts. Raw
+  payloads remain in the existing bounded capture path.
+- [x] When snapshot coverage is exhausted, Paper can request a bounded fresh
+  REST depth snapshot and prove a new snapshot bridge from buffered depth
+  updates before emitting a new depth-derived BBO observation.
+- [x] The replacement snapshot has a new snapshot and depth-derived identity
+  and is retained in capture under the existing transport generation. Source
+  event order, depth update continuity, duplicate handling, and replay
+  provenance remain exact.
+- [x] The invalidating diff and any unbridged or stale input are never admitted
+  as decision inputs. Paper dispatch remains blocked until the replacement
+  book is bridged and aggregate-trade/depth inputs both pass existing
+  freshness and reconciliation checks.
+- [x] A previously latched canonical dispatch interlock is never cleared merely
+  because the depth book recovered. Existing explicit recovery authority stays
+  in force.
+- [x] Recovery attempts, depth REST request weight, response bytes, elapsed
+  time, and buffering are bounded and included in launch preflight. Rate limit,
+  stale snapshot, bridge gap, stop request, and retry exhaustion fail closed
+  with a classified incident and preserve capture through the existing stop or
+  deadline path.
+- [x] Focused behavior tests prove successful snapshot replacement and
+  sequence bridge, no dispatch while replacement evidence is incomplete,
+  unchanged aggregate-trade cursor continuity, and fail-closed behavior on
+  retry exhaustion or invalid bridging.
+- [x] Engineering Paper retains the current five-second freshness bounds.
+  Testnet and live policies, Azure resources, allocation, and trading authority
+  do not change.
+
+## Boundaries
+
+- Do not infer missing depth levels, accept a stale or unbridged snapshot, or
+  weaken sequence, coverage, or freshness checks.
+- Preserve event, generation, timestamp, receipt, snapshot, and source-payload
+  identities; preserve existing pilot evidence.
+- A Paper run with a frozen dispatch interlock is incomplete even if raw
+  capture reaches its wall-time deadline.
+
+## Answer
+
+Resolved on `codex/ticket-196-paper-depth-recovery`. When a Paper depth book
+exhausts its initial snapshot coverage, the connector can make up to three
+bounded REST resnapshot attempts in the same transport generation. It holds
+depth-derived BBO admission until a sequence-valid diff bridges the replacement
+snapshot, then derives a new BBO under a new snapshot/depth identity. The
+invalidating diff remains in source capture but produces no strategy BBO. The
+existing canonical interlock is not cleared by the refresh. If a replacement
+snapshot is stale, cannot bridge, misses its bridge deadline, receives a REST
+ban/rate limit, or the retry count is exhausted, the connector records a
+classified fatal incident and preserves the failed snapshot evidence.
+
+The Paper final report now keeps up to 32 depth-recovery diagnostics with the
+snapshot identity/update ID, coverage bounds, invalidating source event and
+range, affected side, level counts, request timing, response size, and outcome.
+Campaign preflight includes each recovery's 50 request-weight charge, one
+2 MiB response buffer per symbol, and the 15-second request-plus-bridge bound
+per recovery (45 seconds per Paper symbol at the current three-attempt limit).
+The existing frame/mailbox/runner queues remain bounded. Aggregate-trade
+reconciliation and its cursor are unchanged; Testnet/live policy and Azure
+resources are unchanged.
+
+Focused checks passed:
+
+```text
+pytest gridlab/tests/test_ticket108_binance_public.py -q
+pytest gridlab/tests/test_ticket181_preflight.py gridlab/tests/test_ticket181_plan.py gridlab/tests/test_ticket181_manifest.py gridlab/tests/test_ticket181_history.py -q
+pytest gridlab/tests/test_ticket108_paper_launch.py gridlab/tests/test_ticket108_binance_runner.py gridlab/tests/test_ticket108_paper_market_buffer.py gridlab/tests/test_ticket180_paired_capture.py gridlab/tests/test_ticket180_campaign_capture.py -q
+ruff check deploy/native-linux/paper_service.py gridlab/src/gridlab/runtime/binance_public.py gridlab/src/gridlab/runtime/paper_campaign_preflight.py gridlab/src/gridlab/runtime/paper_campaign_probe.py gridlab/src/gridlab/runtime/paper_launch.py gridlab/tests/test_ticket108_binance_public.py gridlab/tests/test_ticket181_preflight.py gridlab/tests/test_ticket181_history.py gridlab/tests/test_ticket108_paper_launch.py
+git diff --check
+```
+
+These are local focused checks. The new one-hour Paper duration rerun and the
+three-hour follow-up remain pending; Pilot 29 still did not pass its one-hour
+goal.

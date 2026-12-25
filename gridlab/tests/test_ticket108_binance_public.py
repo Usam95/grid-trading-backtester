@@ -15,6 +15,7 @@ import urllib.request
 import pytest
 
 import gridlab.runtime.binance_public as binance_public
+from gridlab.runtime.paired_capture import capture_records, verify_capture
 from gridlab.canonical.events import DomainTime
 from gridlab.runtime.binance_public import (
     BinanceAggregateTradeReconciliationPolicy,
@@ -542,7 +543,7 @@ def test_aggregate_pipeline_uses_frame_receive_monotonic_for_pending_event() -> 
     generation = MarketDataGeneration(
         schema_version="market-data-generation/v1",
         source_name="binance-public",
-        endpoint="wss://data-stream.binance.vision/stream",
+        endpoint=config.websocket_endpoint,
         subscriptions=config.stream_names,
         source_identity="generation-delayed-observe",
         predecessor_identity=None,
@@ -592,6 +593,204 @@ def test_aggregate_pipeline_uses_frame_receive_monotonic_for_pending_event() -> 
 
         assert reconciled.snapshot.locally_ready
         assert not pipeline.failed
+
+
+@pytest.mark.parametrize(
+    ("replacement_snapshot_id", "replacement_bridges"),
+    [(103, True), (100, False)],
+    ids=["fresh-snapshot-bridges", "stale-snapshot-fails-closed"],
+)
+def test_observation_pipeline_resnapshots_after_depth_coverage_exhaustion(
+    replacement_snapshot_id: int,
+    replacement_bridges: bool,
+    tmp_path,
+) -> None:
+    policy = _aggregate_trade_policy()
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        aggregate_trade_stream_enabled=True,
+        aggregate_trade_reconciliation_policy=policy,
+        max_depth_snapshot_recoveries=1,
+    )
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-public",
+        endpoint=config.websocket_endpoint,
+        subscriptions=config.stream_names,
+        source_identity="generation-depth-resnapshot",
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_RECEIVED,
+        ended_at=None,
+    )
+    now = DomainTime(_RECEIVED.value + timedelta(milliseconds=300))
+    depth_rest = _FakeDepthRestTransport(replacement_snapshot_id)
+    diagnostics: list[dict[str, int | str]] = []
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pipeline = _BinanceGenerationObservationPipeline(
+            generation=generation,
+            config=config,
+            rest_transport=_FakeAggregateTradesRestTransport([]),
+            depth_rest_transport=depth_rest,
+            rest_executor=executor,
+            wall_clock=lambda: now,
+            monotonic_clock=lambda: 3.0,
+            diagnostic_observer=lambda event: diagnostics.append(dict(event)),
+        )
+        initial_snapshot = _depth_snapshot_record(
+            generation_identity=generation.source_identity,
+            limit=2,
+        )
+        pipeline.install_depth_snapshot(initial_snapshot)
+        initial = normalize_binance_public_message(
+            _depth(100, 101),
+            config=config,
+            received_time=now,
+            generation_identity=generation.source_identity,
+        )
+        initial_records = pipeline.observe_event(initial, received_monotonic=1.0)
+        initial_observation = next(
+            item.observation
+            for item in initial_records
+            if isinstance(item, BinanceDepthDerivedBBOObservationRecord)
+        )
+
+        exhausted = normalize_binance_public_message(
+            _combined(
+                "btcusdt@depth@100ms",
+                {
+                    "e": "depthUpdate",
+                    "E": 1796166000200,
+                    "s": "BTCUSDT",
+                    "U": 102,
+                    "u": 102,
+                    "b": [["0.1000", "0"], ["0.0900", "0"]],
+                    "a": [],
+                },
+            ),
+            config=config,
+            received_time=now,
+            generation_identity=generation.source_identity,
+        )
+        recovery_records = pipeline.observe_event(exhausted, received_monotonic=1.1)
+
+        assert depth_rest.requests == [("BTCUSDT", 500, 10.0, 2 * 1024 * 1024)]
+
+        if not replacement_bridges:
+            failed_snapshot = next(
+                item for item in recovery_records
+                if isinstance(item, BinanceDepthSnapshotRecord)
+            )
+            failure = next(
+                item for item in recovery_records
+                if isinstance(item, binance_public.BinanceConnectorIncident)
+            )
+            assert failed_snapshot.bridge_status is DepthDecision.FAIL
+            assert failure.incident.kind == "DEPTH_RESNAPSHOT_BRIDGE_INVALID"
+            assert pipeline.failed
+            return
+
+        assert not pipeline.failed
+        assert recovery_records == ()
+        assert not any(isinstance(item, BinanceDepthDerivedBBOObservationRecord)
+                       for item in recovery_records)
+
+        bridge = normalize_binance_public_message(
+            _depth(104, 104),
+            config=config,
+            received_time=now,
+            generation_identity=generation.source_identity,
+        )
+        bridged_records = pipeline.observe_event(bridge, received_monotonic=1.2)
+
+    snapshot_records = [
+        item for item in bridged_records if isinstance(item, BinanceDepthSnapshotRecord)
+    ]
+    observations = [
+        item for item in bridged_records
+        if isinstance(item, BinanceDepthDerivedBBOObservationRecord)
+    ]
+    assert len(snapshot_records) == 1
+    assert len(observations) == 1
+    assert snapshot_records[0].bridge_status is DepthDecision.ACCEPT
+    assert snapshot_records[0].snapshot.last_update_id == replacement_snapshot_id
+    assert observations[0].observation.snapshot_identity != initial_observation.snapshot_identity
+    assert observations[0].observation.transport_generation_identity == generation.source_identity
+    assert observations[0].observation.depth_generation_identity != initial_observation.depth_generation_identity
+    assert observations[0].observation.final_update_id == 104
+    assert not pipeline.failed
+    invalidation = next(item for item in diagnostics if item["event"] == "depth_book_invalidated")
+    assert invalidation["snapshot_last_update_id"] == 100
+    assert invalidation["diff_first_update_id"] == 102
+    assert invalidation["diff_final_update_id"] == 102
+    assert invalidation["affected_side"] == "bid"
+    assert invalidation["bid_level_count"] == 0
+    assert invalidation["bid_level_count_before"] == 2
+    assert any(item["event"] == "depth_resnapshot_received" for item in diagnostics)
+
+    exhausted_again = normalize_binance_public_message(
+        _combined(
+            "btcusdt@depth@100ms",
+            {
+                "e": "depthUpdate",
+                "E": 1796166000200,
+                "s": "BTCUSDT",
+                "U": 105,
+                "u": 105,
+                "b": [["0.1000", "0"]],
+                "a": [],
+            },
+        ),
+        config=config,
+        received_time=now,
+        generation_identity=generation.source_identity,
+    )
+    failed_records = pipeline.observe_event(exhausted_again, received_monotonic=1.3)
+    assert pipeline.failed
+    assert any(
+        isinstance(item, binance_public.BinanceConnectorIncident)
+        and item.incident.kind == "DEPTH_RESNAPSHOT_RETRY_EXHAUSTED"
+        for item in failed_records
+    )
+
+    closed_generation = replace(
+        generation,
+        closure_reason="STOP_REQUESTED",
+        ended_at=now,
+    )
+    capture_path = tmp_path / "depth-resnapshot.jsonl"
+    capture_records(
+        capture_path,
+        config.market_data_environment,
+        "BTCUSDT",
+        (
+            BinanceGenerationStarted(generation),
+            initial_snapshot,
+            initial,
+            exhausted,
+            snapshot_records[0],
+            bridge,
+            observations[0],
+            BinanceGenerationClosed(
+                generation=closed_generation,
+                depth_decision=DepthDecision.ACCEPT,
+                quality=CaptureQuality.HEALTHY,
+                metrics=BinanceCaptureMetrics(
+                    observed_frames=3,
+                    retained_events=3,
+                    deduplicated_events=0,
+                    anomalies=0,
+                    source_bytes_retained=0,
+                    maximum_buffered_frames=1,
+                    maximum_buffered_bytes=0,
+                    maximum_queue_age_milliseconds=0,
+                ),
+            ),
+        ),
+    )
+    capture_report = verify_capture(capture_path)
+    assert "depth diff sequence gap" not in capture_report["issues"]
 
 
 @pytest.mark.parametrize(
@@ -4538,6 +4737,129 @@ def test_connector_record_loop_reconciles_aggregate_and_derives_depth_bbo() -> N
     )
     assert depth_observations[0].policy_identity == policy.identity
     assert [call["from_id"] for call in aggregate_rest.calls[:2]] == [None, 100]
+
+
+def test_connector_emits_bounded_depth_resnapshot_before_bridge_diff() -> None:
+    policy = replace(_aggregate_trade_policy(), rest_poll_interval_seconds=0.005)
+    aggregate_rest = _FakeAggregateTradesRestTransport(
+        [
+            BinanceHttpResponse(
+                status_code=200,
+                headers={},
+                body=json.dumps([_aggregate_rest_row(100)], separators=(",", ":")).encode(),
+            ),
+            BinanceHttpResponse(
+                status_code=200,
+                headers={},
+                body=json.dumps(
+                    [_aggregate_rest_row(100), _aggregate_rest_row(101)],
+                    separators=(",", ":"),
+                ).encode(),
+            ),
+        ],
+        delay_seconds=0.01,
+    )
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        aggregate_trade_stream_enabled=True,
+        aggregate_trade_reconciliation_policy=policy,
+        max_depth_snapshot_recoveries=1,
+        max_reconnects=0,
+    )
+
+    def depth(first: int, final: int, bids: list[list[str]], asks: list[list[str]]) -> str:
+        return _combined(
+            "btcusdt@depth@100ms",
+            {
+                "e": "depthUpdate",
+                "E": 1796166000200,
+                "s": "BTCUSDT",
+                "U": first,
+                "u": final,
+                "b": bids,
+                "a": asks,
+            },
+        )
+
+    messages = [
+        depth(100, 101, [["0.1000", "2.00"]], [["0.2000", "3.00"]]),
+        depth(102, 102, [["0.1000", "0"]], []),
+        _combined(
+            "btcusdt@aggTrade",
+            {
+                "e": "aggTrade",
+                "E": 1796166000123,
+                "s": "BTCUSDT",
+                "a": 101,
+                "p": "0.00100",
+                "q": "2.00",
+                "f": 202,
+                "l": 203,
+                "T": 1796166000000,
+                "m": True,
+                "M": True,
+            },
+        ),
+        depth(104, 104, [["0.1000", "2.00"]], []),
+    ]
+    depth_rest = _FakeDepthRestTransport([100, 103])
+    connector = BinancePublicMarketDataConnector(
+        config,
+        websocket_transport=_FakeWebSocketTransport(
+            [_FakeSession(messages, idle_delay_seconds=0.05)]
+        ),
+        depth_rest_transport=depth_rest,
+        aggregate_trade_rest_transport=aggregate_rest,
+        wall_clock=lambda: _RECEIVED,
+        monotonic_clock=time.monotonic,
+        generation_identity_factory=lambda: "generation-depth-resnapshot-record-loop",
+    )
+
+    records = list(connector.records(max_reconnects=0))
+    snapshots = [item for item in records if isinstance(item, BinanceDepthSnapshotRecord)]
+    depth_observations = [
+        item
+        for item in records
+        if isinstance(item, BinanceDepthDerivedBBOObservationRecord)
+    ]
+    aggregate_observations = [
+        item
+        for item in records
+        if isinstance(
+            getattr(item, "observation", None),
+            BinanceAggregateTradeRestObservation,
+        )
+    ]
+    bridge_event = next(
+        item
+        for item in records
+        if isinstance(item, BinancePublicMarketEvent)
+        and item.source_event_key == "btcusdt@depth@100ms:update:104"
+    )
+    closed = next(item for item in records if isinstance(item, BinanceGenerationClosed))
+
+    assert [item.snapshot.last_update_id for item in snapshots] == [100, 103]
+    assert len(depth_observations) == 2
+    assert len(aggregate_observations) == 1
+    assert aggregate_observations[0].observation.aggregate_trade.aggregate_id == 101
+    assert snapshots[1] is not snapshots[0]
+    assert records.index(snapshots[1]) < records.index(bridge_event)
+    assert depth_observations[0].observation.depth_generation_identity != (
+        depth_observations[1].observation.depth_generation_identity
+    )
+    assert depth_rest.requests == [
+        ("BTCUSDT", 500, 10.0, 2 * 1024 * 1024),
+        ("BTCUSDT", 500, 10.0, 2 * 1024 * 1024),
+    ]
+    assert [call["from_id"] for call in aggregate_rest.calls[:2]] == [None, 100]
+    expected_source_bytes = sum(
+        len(item.snapshot.source_payload.encode("utf-8")) for item in snapshots
+    ) + sum(
+        len(item.source_payload.encode("utf-8"))
+        for item in records
+        if isinstance(item, BinancePublicMarketEvent)
+    )
+    assert closed.metrics.source_bytes_retained == expected_source_bytes
 
 
 def test_connector_emits_depth_records_while_aggregate_rest_is_blocked() -> None:

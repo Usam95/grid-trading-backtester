@@ -206,7 +206,7 @@ class Controller:
 
         return prepare_paper_campaign(
             request["run_id"], {s:Decimal(75) for s in request["symbols"]},
-            budgets=PaperCampaignBudgets(25,5853,40000,256*1024*1024),
+            budgets=PaperCampaignBudgets(25, 6603, 110000, 256 * 1024 * 1024, 225),
             duration_ms=request["duration_seconds"]*1000,
         )
 

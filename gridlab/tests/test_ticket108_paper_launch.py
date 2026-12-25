@@ -581,10 +581,17 @@ def test_paper_launch_without_a_safety_baseline_persists_unqualified_evidence(
 
     class FixtureConnector:
         def __init__(
-            self, _config, *, generation_identity_factory, wall_clock, aggregate_trade_rest_transport
+            self,
+            _config,
+            *,
+            generation_identity_factory,
+            wall_clock,
+            aggregate_trade_rest_transport,
+            diagnostic_observer,
         ):
             self.generation_identity = generation_identity_factory()
             assert wall_clock() == DomainTime(AT)
+            assert callable(diagnostic_observer)
             assert isinstance(
                 aggregate_trade_rest_transport,
                 paper_launch.PersistentBinancePublicAggregateTradesRestTransport,
@@ -623,6 +630,7 @@ def test_paper_launch_without_a_safety_baseline_persists_unqualified_evidence(
     report, = tmp_path.glob("analysis-reports/engineering-paper/reports/*shakedown-*.json")
     evidence = json.loads(report.read_text(encoding="utf-8"))
     assert evidence["run_state"] != "BOUNDED_PAPER_RUN_COMPLETED"
+    assert evidence["depth_recovery_diagnostics"] == []
     assert evidence["market"]["live_kline_handoff"]["gap_free"] is handoff_available
     assert evidence["evidence_authority"] == "NON_QUALIFYING"
     assert evidence["persistence"]["managed_orders"] == 0
