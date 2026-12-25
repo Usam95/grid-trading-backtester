@@ -177,8 +177,8 @@ def test_paper_trade_polling_fits_its_weight_budget_with_bounded_commit_grace():
     from gridlab.runtime.binance_public import BINANCE_AGGREGATE_TRADES_REQUEST_WEIGHT
 
     policy = paper_launch._market_policy()
-    assert policy.max_aggregate_event_age_seconds == 4
-    assert policy.max_last_reconciled_aggregate_age_seconds == 4
+    assert policy.max_aggregate_event_age_seconds == 5
+    assert policy.max_last_reconciled_aggregate_age_seconds == 5
     assert policy.max_depth_event_age_seconds == 3
     assert policy.max_rest_latest_trade_age_seconds == 3
     assert policy.rest_poll_interval_seconds == 0.25
@@ -949,9 +949,9 @@ def test_live_freshness_policies_share_the_validated_clock_skew_bound():
     clock_policy = _safety_source_policy()
 
     assert market_policy.max_exchange_future_skew_seconds == 1.5
-    assert market_policy.max_aggregate_event_age_seconds == 4.0
+    assert market_policy.max_aggregate_event_age_seconds == 5.0
     assert market_policy.max_rest_latest_trade_age_seconds == 3.0
-    assert market_policy.max_last_reconciled_aggregate_age_seconds == 4.0
+    assert market_policy.max_last_reconciled_aggregate_age_seconds == 5.0
     assert clock_policy.max_clock_skew == timedelta(milliseconds=1500)
     assert (
         market_policy.max_exchange_future_skew_seconds

@@ -899,13 +899,14 @@ def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
     return BinanceAggregateTradeReconciliationPolicy(
         # Paper's single-writer journal can add several seconds of bounded
         # residence to otherwise fresh reconciled trades during REST bursts.
-        # Keep the economic commit window finite at four seconds; REST response
-        # freshness, depth freshness, and dispatch checks retain their own gates.
-        max_aggregate_event_age_seconds=4.0,
+        # Pilot 07 measured a 3.704 s page-processing tail after a fresh REST
+        # response. Keep a finite five-second economic commit window while the
+        # independent REST response, depth, and dispatch checks stay stricter.
+        max_aggregate_event_age_seconds=5.0,
         max_websocket_receive_age_seconds=3.0,
         max_rest_response_duration_seconds=3.0,
         max_rest_latest_trade_age_seconds=3.0,
-        max_last_reconciled_aggregate_age_seconds=4.0,
+        max_last_reconciled_aggregate_age_seconds=5.0,
         reconciliation_deadline_seconds=5.0,
         max_depth_event_age_seconds=3.0,
         max_depth_receive_age_seconds=3.0,
