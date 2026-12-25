@@ -55,6 +55,8 @@ coverage from inconsistent source data.
   sequence bridge, no dispatch while replacement evidence is incomplete,
   unchanged aggregate-trade cursor continuity, and fail-closed behavior on
   retry exhaustion or invalid bridging.
+- [x] The durable campaign preview checkpoint round-trips the added recovery
+  budget, so a service restart reads the exact preview it wrote.
 - [x] Engineering Paper retains the current five-second freshness bounds.
   Testnet and live policies, Azure resources, allocation, and trading authority
   do not change.
@@ -104,3 +106,12 @@ git diff --check
 These are local focused checks. The new one-hour Paper duration rerun and the
 three-hour follow-up remain pending; Pilot 29 still did not pass its one-hour
 goal.
+
+The first WSL deployment exposed a restart-path regression before a valid
+duration run could begin: the campaign preview writer persisted
+`depth_recovery_seconds`, while the strict checkpoint reader's budget-key
+allowlist did not accept it. The Ticket 181 checkpoint round-trip test went
+red on that exact field; the reader now accepts and reconstructs the complete
+budget, and the checkpoint, restart, Paper service, and release tests pass.
+Pilot 31 is incomplete and its partial evidence is retained. The next one-hour
+attempt must use a fresh run ID after installing this checkpoint fix.
