@@ -1249,6 +1249,70 @@ def test_current_safety_does_not_select_future_admitted_depth(tmp_path, monkeypa
     assert observed == [DomainTime(AT.value + timedelta(milliseconds=650)), at]
 
 
+def test_stale_current_safety_refuses_dispatch_without_stopping_market_processing(tmp_path) -> None:
+    booted = _boot_runtime_with_accepted_initial_buy(tmp_path)
+    stale_at = DomainTime(AT.value + timedelta(seconds=6))
+    stale_trade = _later_aggregate_trade_record(
+        generation=booted.generation,
+        policy=booted.market_policy,
+        price="100",
+        event_time=stale_at,
+        aggregate_id=24,
+    )
+    assert booted.ingress.admit(stale_trade, committed_at=stale_at).admitted
+
+    refusal = booted.runtime.process_next(committed_at=stale_at)
+
+    assert refusal is not None
+    assert refusal.transition_payload["kind"] == "paper-canonical-order-decision/v1"
+    assert (
+        refusal.transition_payload["refusal_reason"]
+        == "engineering_paper_current_safety_market_data_stale"
+    )
+    assert refusal.transition_payload["safety_refusal"]["reason_code"] == (
+        "engineering_paper_current_safety_market_data_stale"
+    )
+    assert refusal.changed_commands == ()
+    assert booted.runtime.projection().safety_posture is SafetyPosture.FROZEN
+    assert booted.runtime.projection().dispatch_interlock_active
+    assert booted.runtime.projection().runtime_phase is RuntimePhase.OPERATING
+
+    next_at = DomainTime(stale_at.value + timedelta(seconds=1))
+    fresh_depth = _depth_item_at(
+        event_time=next_at,
+        received_time=next_at,
+        source_sequence=1003,
+    )
+    fresh_depth_event = CanonicalEvent.create(
+        schema=fresh_depth.event.schema,
+        source=fresh_depth.event.source,
+        source_event_key=fresh_depth.event.source_event_key,
+        source_sequence=fresh_depth.event.source_sequence,
+        event_time=fresh_depth.event.event_time,
+        received_time=fresh_depth.event.received_time,
+        correlation_id=fresh_depth.event.correlation_id,
+        causation_id=fresh_depth.event.causation_id,
+        payload={
+            **fresh_depth.event.payload,
+            "market_data_policy_identity": booted.market_policy.identity,
+        },
+    )
+    fresh_depth = replace(
+        fresh_depth,
+        event=fresh_depth_event,
+        market_data_generation=booted.generation,
+    )
+    receipt = booted.runtime.admit_transport_observation(fresh_depth, committed_at=next_at)
+    assert receipt.admitted
+
+    continued = booted.runtime.process_next(committed_at=next_at)
+
+    assert continued is not None
+    assert booted.runtime.pending_ingress() == ()
+    assert booted.runtime.projection().dispatch_interlock_active
+    assert booted.runtime.projection().runtime_phase is RuntimePhase.OPERATING
+
+
 @pytest.mark.parametrize("corruption", ["watermark", "generation"])
 def test_current_evidence_rebuild_and_binding_refusal(tmp_path, corruption) -> None:
     booted = _boot_runtime_with_accepted_initial_buy(tmp_path)

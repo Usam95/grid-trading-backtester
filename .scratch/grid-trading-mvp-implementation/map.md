@@ -2,11 +2,11 @@
 
 ## Concurrent Azure Engineering Paper and Testnet collection
 
-Tickets 179–185 are reserved in this map and the Azure worktree map. Inventory
-covered 172 local and remote-tracking refs, three published heads and 99
-worktree registrations sharing one Git store. The missing Ticket 95 checkout
-is marked prunable and its branch was inspected. Highest active ticket was
-178. Previously withdrawn provisional numbers remain historical.
+Tickets 179–185 are reserved across this map and the Azure worktree map.
+Ticket 186 was allocated after inspecting both repositories' issue maps and
+files, all 193 local and remote refs, and 121 linked worktrees. The highest
+active or reserved number was 185. Previously withdrawn provisional numbers
+remain historical.
 
 **Goal.** Run independent Engineering Paper and Spot Testnet services with
 one active grid per symbol, progressing to five paired symbols. Collect and
@@ -22,6 +22,7 @@ Simulator replay and comparison UI are deferred. Collection starts at warmup.
 | [183 — Rehearse concurrent Paper and Testnet campaigns on Linux](issues/183-rehearse-concurrent-linux-campaigns.md) | 110, 164, 181, 182 | Open, blocked |
 | [184 — Validate concurrent multi-symbol operation on Azure](issues/184-validate-concurrent-azure-pilot.md) | 33 pilot, 34 pilot, 111 G, 183 | Open, blocked |
 | [185 — Collect and deliver paired Azure evidence](issues/185-collect-and-deliver-paired-azure-evidence.md) | 184 | Open, blocked |
+| [186 — Keep stale Paper market data from crashing the campaign](issues/186-keep-stale-paper-market-data-from-crashing-campaign.md) | None | Resolved |
 
 ### Implementation order
 
@@ -29,7 +30,7 @@ Simulator replay and comparison UI are deferred. Collection starts at warmup.
 2. Build 180 after 179, then 182 after 29 and 180. In parallel build 181 after 108 and 179, then package the Paper service and secure CLI in 110.
 3. After 110, 164, 181 and 182, prove both CLI control paths, release integrity, recovery and combined capacity locally in 183. Missing CLI proof blocks this step. Studio work in 109 can proceed independently after its own prerequisites.
 4. Use 183 measurements and 174 design inputs for the combined 111 G preview. Record separate approval under 111 H before any cloud mutation. Execute the pilot sections of [33](issues/33-provision-secure-minimal-azure-node.md) and [34](issues/34-connect-azure-evidence-secrets-monitoring.md) in order.
-5. Validate both runtimes and downloaded evidence on Azure in 184. Proceed to 185 only at the accepted concurrency and within approved campaign windows.
+5. Ticket 186 now refuses stale Paper inputs before valuation while retaining capture processing. Validate both runtimes and downloaded evidence on Azure in 184 only after the local Linux prerequisites are met; proceed to 185 only at the accepted concurrency and within approved campaign windows.
 
 **Scope of acceptance.** A pilot milestone requires an evidence-backed entry for the exact release and host in its owning ticket. The pilot uses 110 and 183 for bounded release checks. Full qualification still follows 31 → 32 → formal 33 → formal 34 → 35 → 36 with each ticket's other prerequisites. Pilot completion leaves those formal decisions open.
 
