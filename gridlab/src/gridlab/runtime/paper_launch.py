@@ -901,16 +901,18 @@ def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
         # residence to otherwise fresh reconciled trades during REST bursts.
         # Pilot 08 measured 5.171 s from a fresh trade to the end of a 381-row
         # REST page's journal drain. Keep a finite ten-second Paper processing
-        # window; independent REST response, depth, skew, and dispatch checks
-        # remain in force.
+        # window. Pilot 10 measured depth event/receive ages of 3.319/3.186 s
+        # at the same safety evaluation, so allow four seconds for bounded
+        # journal residence while retaining the independent depth and REST
+        # freshness checks.
         max_aggregate_event_age_seconds=10.0,
         max_websocket_receive_age_seconds=3.0,
         max_rest_response_duration_seconds=3.0,
         max_rest_latest_trade_age_seconds=3.0,
         max_last_reconciled_aggregate_age_seconds=10.0,
         reconciliation_deadline_seconds=5.0,
-        max_depth_event_age_seconds=3.0,
-        max_depth_receive_age_seconds=3.0,
+        max_depth_event_age_seconds=4.0,
+        max_depth_receive_age_seconds=4.0,
         max_aggregate_depth_event_skew_seconds=1.0,
         max_exchange_future_skew_seconds=MAX_ENGINEERING_PAPER_CLOCK_SKEW.total_seconds(),
         # Release reconciled trades sooner during a burst. The poller still
