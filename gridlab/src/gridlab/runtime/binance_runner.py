@@ -335,10 +335,14 @@ class BinancePublicRuntimeRunner:
         def stop_for_time_budget() -> None:
             try:
                 poll_boundaries()
-                if runtime_disabled.is_set():
+                if runtime_disabled.is_set() and market_policy is None:
                     return
                 time_budget_expired.set()
-                if interval.clock_domain is not None and callable(operation_freezer):
+                if (
+                    not runtime_disabled.is_set()
+                    and interval.clock_domain is not None
+                    and callable(operation_freezer)
+                ):
                     if not operation_freezer(stopped_at=self._clock()):
                         time_budget_expired.clear()
                     poll_boundaries()
@@ -478,7 +482,11 @@ class BinancePublicRuntimeRunner:
                 last_processed_depth_received = market_event.received_time
             observed = self._clock()
             if current_market_inputs(observed):
-                if counters.coverage is not None and interval.started_at is not None:
+                if (
+                    counters.coverage is not None
+                    and interval.started_at is not None
+                    and interval.ended_at is None
+                ):
                     counters.coverage.observe(observed, last_processed_trade)
             if market_freshness_paused and current_market_inputs(observed):
                 market_freshness_paused = False
@@ -541,9 +549,11 @@ class BinancePublicRuntimeRunner:
                 if boundary_cursor is not None:
                     poll_boundaries()
                 else:
+                    pause_coverage_at_freeze(self._clock())
                     interval.finish()
                     runtime_disabled.set()
-                    stop_event.set()
+                    if market_policy is None:
+                        stop_event.set()
 
         def poll_boundaries() -> None:
             nonlocal boundary_cursor, boundary_pending
@@ -564,7 +574,8 @@ class BinancePublicRuntimeRunner:
                             boundary_pending = True
                             if not boundary.enabled:
                                 runtime_disabled.set()
-                                stop_event.set()
+                                if market_policy is None:
+                                    stop_event.set()
                             return
                         boundary_cursor = boundary.sequence
                         if boundary.enabled:
@@ -578,12 +589,14 @@ class BinancePublicRuntimeRunner:
                                 and boundary.clock_domain != interval.clock_domain
                             ):
                                 raise RuntimeError("operating-boundary clock domain mismatch")
+                            pause_coverage_at_freeze(boundary.observed_at)
                             interval.finish(
                                 at=boundary.observed_at,
                                 monotonic_seconds=boundary.monotonic_seconds,
                             )
                             runtime_disabled.set()
-                            stop_event.set()
+                            if market_policy is None:
+                                stop_event.set()
                     if len(boundaries) < 64:
                         return
 
@@ -601,6 +614,8 @@ class BinancePublicRuntimeRunner:
                 stop_event.set()
 
         def stopping_reason() -> str:
+            if runtime_disabled.is_set() and market_policy is not None:
+                return "runtime_disabled"
             if time_budget_expired.is_set():
                 return "time_budget"
             if runtime_disabled.is_set():
@@ -608,6 +623,10 @@ class BinancePublicRuntimeRunner:
             if startup_budget_expired.is_set():
                 return "startup_time_budget"
             return "operator_stop"
+
+        def pause_coverage_at_freeze(at: DomainTime) -> None:
+            if counters.coverage is not None and interval.started_at is not None:
+                counters.coverage.pause(at)
 
         if phase is RuntimePhase.OPERATING:
             if not enabled(initial_projection):

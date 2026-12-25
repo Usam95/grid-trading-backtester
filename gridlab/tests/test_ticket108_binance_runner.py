@@ -775,6 +775,151 @@ def test_paper_processing_slices_recheck_depth_freshness_between_transactions():
     assert [event["trigger"] for event in counters.pause_events] == ["depth_admission_age"]
 
 
+def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(monkeypatch):
+    import gridlab.runtime.binance_runner as runner_module
+    from gridlab.runtime.paper_campaign_coverage import PaperGridCoverage
+
+    monkeypatch.setattr(runner_module, "MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE", 1)
+    current_generation = replace(
+        generation(), subscriptions=("btceur@aggTrade", "btceur@depth@100ms")
+    )
+    stop_event = threading.Event()
+    captured = []
+    admitted = []
+    pending = []
+    processed = []
+    now = NOW
+
+    class Ingress(BatchFakeIngress):
+        def admit_batch(self, records, *, clock):
+            batch = tuple(records)
+            admitted.extend(batch)
+            pending.extend(batch)
+            return super().admit_batch(batch, clock=clock)
+
+    class Runtime(BatchFakeRuntime):
+        def __init__(self):
+            super().__init__()
+            self.interlocked = False
+            self.dispatch_calls = 0
+            self.boundaries = [
+                runner_module.RuntimeOperatingBoundary(
+                    sequence=1,
+                    enabled=True,
+                    observed_at=NOW,
+                    monotonic_seconds=runner_module.time.monotonic(),
+                )
+            ]
+            self.processed_batches = 0
+
+        def projection(self):
+            return SimpleNamespace(
+                runtime_phase=RuntimePhase.OPERATING,
+                dispatch_interlock_active=self.interlocked,
+                safety_posture="FROZEN" if self.interlocked else "NORMAL",
+            )
+
+        def operating_boundary_cursor(self):
+            return len(self.boundaries)
+
+        def operating_boundaries(self, *, after_sequence):
+            return tuple(self.boundaries[after_sequence:])
+
+        def process_next_batch(self, *, max_items, clock):
+            self.batch_sizes.append(max_items)
+            batch = tuple(pending[:max_items])
+            del pending[:max_items]
+            processed.extend(batch)
+            self.processed_batches += 1
+            if self.processed_batches == 3:
+                self.interlocked = True
+                self.boundaries.append(
+                    runner_module.RuntimeOperatingBoundary(
+                        sequence=len(self.boundaries) + 1,
+                        enabled=False,
+                        observed_at=now,
+                        monotonic_seconds=runner_module.time.monotonic(),
+                    )
+                )
+            return tuple(
+                SimpleNamespace(
+                    projection=self.projection(),
+                    item=SimpleNamespace(
+                        aggregate_trade_observation=(
+                            record
+                            if isinstance(record, BinanceAggregateTradeObservationRecord)
+                            else None
+                        ),
+                        market_event=(
+                            record.observation
+                            if isinstance(record, BinanceDepthDerivedBBOObservationRecord)
+                            else None
+                        ),
+                    ),
+                )
+                for record in batch
+            )
+
+        def dispatch_next(self, adapter, *, dispatched_at):
+            if self.interlocked:
+                self.dispatch_calls += 1
+            return None
+
+    records = [
+        BinanceGenerationStarted(current_generation),
+        aggregate_record(current_generation),
+        depth_record(current_generation),
+        aggregate_record(current_generation),
+        depth_record(current_generation),
+    ]
+
+    class Connector:
+        def records(self, *, stop_event, max_reconnects):
+            nonlocal now
+            for index, record in enumerate(records):
+                captured.append(record)
+                yield record
+                if index == 1:
+                    now = DomainTime(NOW.value + timedelta(seconds=1))
+                elif index == 2:
+                    now = DomainTime(NOW.value + timedelta(seconds=2))
+                elif index == 3:
+                    now = DomainTime(NOW.value + timedelta(seconds=4))
+            # Keep the connector open until the runner's campaign deadline fires.
+            stop_event.wait(1.0)
+
+    ingress = Ingress()
+    runtime = Runtime()
+    runner = BinancePublicRuntimeRunner(
+        connector=Connector(),
+        ingress=ingress,
+        runtime=runtime,
+        clock=lambda: now,
+        paper_adapter=PaperModeAdapter(),
+        paper_market_policy=_market_policy(),
+    )
+    counters = BinanceTradeFreshnessCounters(coverage=PaperGridCoverage())
+
+    result = runner.run(
+        operator_start_confirmed=True,
+        stop_event=stop_event,
+        max_records=20,
+        max_seconds=0.05,
+        freshness_counters=counters,
+    )
+
+    assert captured == records
+    assert admitted == records[1:]
+    assert processed == records[1:]
+    assert runtime.batch_sizes == [1, 1, 1, 1]
+    assert runtime.interlocked is True
+    assert runtime.dispatch_calls == 0
+    assert result.stop_reason == "runtime_disabled"
+    coverage = counters.coverage.finish(counters.coverage_ended_at)
+    assert coverage["active_ms"] == 1000
+    assert coverage["paused_ms"] == 2000
+
+
 def test_paper_shutdown_does_not_flush_unadmitted_market_batch():
     current_generation = generation()
     stop_event = threading.Event()
