@@ -1735,3 +1735,171 @@ def test_operating_duration_tracks_durable_start_and_disabled_boundary(monkeypat
                 else 23
             )
         )
+
+
+@pytest.mark.parametrize("expire_during_admission", [True, False])
+def test_paper_deadline_freeze_waits_for_inflight_market_batch_write(
+    monkeypatch, expire_during_admission
+):
+    import sqlite3
+    import time
+
+    import gridlab.runtime.binance_runner as runner_module
+    from gridlab.runtime.binance_runner import RuntimeOperatingBoundary
+
+    monkeypatch.setattr(
+        runner_module,
+        "MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE",
+        1 if expire_during_admission else 2,
+    )
+    timer_fired = threading.Event()
+    freeze_completed = threading.Event()
+    write_active = threading.Event()
+    overlapping_freeze = threading.Event()
+    timers = []
+
+    class GatedTimer:
+        def __init__(self, _seconds, callback):
+            self._callback = callback
+            self._thread = None
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+        def fire(self):
+            def invoke():
+                timer_fired.set()
+                self._callback()
+
+            self._thread = threading.Thread(target=invoke, daemon=True)
+            self._thread.start()
+
+        def join(self, timeout=None):
+            if self._thread is not None:
+                self._thread.join(timeout)
+
+    monkeypatch.setattr(runner_module.threading, "Timer", GatedTimer)
+    current_generation = generation()
+
+    class Runtime(FakeRuntime):
+        def __init__(self):
+            super().__init__()
+            self.interlocked = False
+            self.freeze_calls = 0
+            self.boundaries = [
+                RuntimeOperatingBoundary(
+                    sequence=1,
+                    enabled=True,
+                    observed_at=NOW,
+                    monotonic_seconds=time.monotonic(),
+                    clock_domain="paper-deadline-test",
+                )
+            ]
+
+        def projection(self):
+            return SimpleNamespace(
+                runtime_phase=self.phase,
+                dispatch_interlock_active=self.interlocked,
+                safety_posture="FROZEN" if self.interlocked else "NORMAL",
+            )
+
+        def operating_boundary_cursor(self):
+            return len(self.boundaries)
+
+        def operating_start_certificate(self):
+            return self.boundaries[0]
+
+        def operating_boundaries(self, *, after_sequence):
+            return tuple(self.boundaries[after_sequence:])
+
+        def freeze_operation(self, *, stopped_at):
+            self.freeze_calls += 1
+            if write_active.is_set():
+                overlapping_freeze.set()
+                raise sqlite3.OperationalError("database is locked")
+            self.interlocked = True
+            self.phase = RuntimePhase.FROZEN_READY
+            self.boundaries.append(
+                RuntimeOperatingBoundary(
+                    sequence=2,
+                    enabled=False,
+                    observed_at=stopped_at,
+                    monotonic_seconds=time.monotonic(),
+                    clock_domain="paper-deadline-test",
+                )
+            )
+            freeze_completed.set()
+            return True
+
+        def process_next_batch(self, *, max_items, clock):
+            return tuple(
+                SimpleNamespace(
+                    projection=self.projection(),
+                    item=SimpleNamespace(
+                        aggregate_trade_observation=aggregate_record(current_generation),
+                        market_event=None,
+                    ),
+                )
+                for _ in range(max_items)
+            )
+
+        def dispatch_next(self, adapter, *, dispatched_at):
+            return None
+
+    class BlockingIngress(BatchFakeIngress):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def admit_batch(self, records, *, clock):
+            self.calls += 1
+            assert timers
+            write_active.set()
+            try:
+                timers[0].fire()
+                assert timer_fired.wait(timeout=1.0)
+                # Without runner serialization the timer gets the SQLite lock
+                # while this admission is still active. With it, freeze waits.
+                time.sleep(0.03)
+                return tuple(
+                    SimpleNamespace(admitted=True, duplicate=False) for _ in records
+                )
+            finally:
+                write_active.clear()
+
+    class Connector:
+        def records(self, **_):
+            yield BinanceGenerationStarted(current_generation)
+            yield aggregate_record(current_generation)
+            if not expire_during_admission:
+                timers[0].fire()
+                assert freeze_completed.wait(timeout=1.0)
+
+    runtime = Runtime()
+    ingress = BlockingIngress()
+    runner = BinancePublicRuntimeRunner(
+        connector=Connector(),
+        ingress=ingress,
+        runtime=runtime,
+        clock=lambda: NOW,
+        paper_adapter=PaperModeAdapter(),
+        paper_market_policy=_market_policy(),
+    )
+
+    result = runner.run(
+        operator_start_confirmed=True,
+        stop_event=threading.Event(),
+        max_records=10,
+        max_seconds=1.0,
+    )
+
+    assert ingress.calls == (1 if expire_during_admission else 0), result
+    assert timer_fired.is_set()
+    assert runtime.freeze_calls == 1
+    assert not overlapping_freeze.is_set()
+    assert result.stop_reason == "runtime_disabled"
+    assert runtime.interlocked is True

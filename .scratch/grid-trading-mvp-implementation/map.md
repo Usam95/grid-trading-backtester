@@ -33,7 +33,10 @@ files, all local and remote refs, and linked worktrees; 194 was the highest
 active or reserved number found. Ticket 196 was allocated after checking both
 repositories' issue maps and files across all refs and 133 linked worktrees,
 including map and handoff reservations; 195 was the highest active or reserved
-number found.
+number found. Ticket 197 was allocated after a targeted inventory of both
+repositories' maps, issue files, local and remote refs, and linked worktrees;
+no Ticket 197 reservation or ref existed, and 196 was the highest occupied
+number.
 
 **Goal.** Run independent Engineering Paper and Spot Testnet services with
 one active grid per symbol, progressing to five paired symbols. Collect and
@@ -60,6 +63,7 @@ Simulator replay and comparison UI are deferred. Collection starts at warmup.
 | [194 — Align Paper coverage with the durable operating clock](issues/194-align-paper-coverage-with-operating-clock.md) | 193 | Claimed |
 | [195 — Align Paper trade freshness with the five-second window](issues/195-align-paper-trade-freshness-with-five-second-window.md) | None | Resolved |
 | [196 — Resnapshot Paper depth after coverage exhaustion](issues/196-resnapshot-paper-depth-after-coverage-exhaustion.md) | None | Resolved |
+| [197 — Serialize Paper deadline freezes with runtime writes](issues/197-serialize-paper-deadline-freezes-with-runtime-writes.md) | None | Resolved |
 
 ### Implementation order
 
@@ -69,6 +73,7 @@ Simulator replay and comparison UI are deferred. Collection starts at warmup.
 4. Use 183 measurements and 174 design inputs for the combined 111 G preview. Record separate approval under 111 H before any cloud mutation. Execute the pilot sections of [33](issues/33-provision-secure-minimal-azure-node.md) and [34](issues/34-connect-azure-evidence-secrets-monitoring.md) in order.
 5. Tickets 186–194 keep stale Paper inputs fail-closed, match processing slices and freshness gates to observed stream timing, preserve capture through a freeze, recheck delayed cross-source trades without rewinding the REST cursor, serialize coverage updates with durable-boundary reads and concurrent SQLite freeze commits, and align coverage with the durable operating clock. Validate both runtimes and downloaded evidence on Azure in 184 only after the local Linux prerequisites are met; proceed to 185 only at the accepted concurrency and within approved campaign windows.
 6. Ticket 196 owns the bounded Paper depth snapshot recovery, its capture/identity and REST-budget contract, and focused regressions. Reattempt the local one-hour Paper test only after recovery passes; start the three-hour run only after a healthy one-hour pass.
+7. Ticket 197 reproduced and fixed timer-driven Paper freeze overlap with runner-owned writes. Its one-hour run retry is pending; preserve the five-second freshness policy and existing SQLite timeout.
 
 **Scope of acceptance.** A pilot milestone requires an evidence-backed entry for the exact release and host in its owning ticket. The pilot uses 110 and 183 for bounded release checks. Full qualification still follows 31 → 32 → formal 33 → formal 34 → 35 → 36 with each ticket's other prerequisites. Pilot completion leaves those formal decisions open.
 
@@ -100,6 +105,8 @@ active branches, and worktrees before reserving a number.
 - Ticket 195 — pilot23 safely froze when the latest reconciled trade reached 4.843 s age and trade/depth event skew reached 4.363 s, despite depth event and receipt ages of 0.480/0.222 s. Engineering Paper now aligns its latest-trade and cross-stream limits to the existing five-second depth/valuation window, and still rejects evidence older than five seconds. Focused policy, reconciler, and strategy-freshness regressions pass. The one-hour and three-hour local runs remain pending; Testnet, live policy, and Azure are unchanged. See [Ticket 195](issues/195-align-paper-trade-freshness-with-five-second-window.md).
 
 - Ticket 196 — Pilot 29's depth coverage exhaustion now has a bounded same-generation REST resnapshot path. Paper allows three refreshes, holds BBO output until a sequence-valid bridge, captures refresh diagnostics, accounts request weight/response bytes/elapsed time in preflight, and preserves fail-closed interlocks. WSL validation caught and fixed checkpoint budget round-trip plus whole-service startup failure on an incompatible interrupted run; blocked runs now stay untouched while other authorized IDs remain available. Checkpoint, restart, Paper service, CLI, release, unit, connector, preflight, and capture checks pass. Pilot 31 is incomplete with partial evidence retained; a fresh one-hour run then a three-hour follow-up remain pending. See [Ticket 196](issues/196-resnapshot-paper-depth-after-coverage-exhaustion.md).
+
+- Ticket 197 — Pilot 33's exact SQLite lock owner was not retained, but a deterministic regression reproduced the same `BEGIN IMMEDIATE` admission failure when the one-hour timer froze concurrently. The runner now serializes Paper generation binding, market admission/processing/dispatch, safety evidence, and closed-kline writes with its existing boundary lock; expired waiting batches are skipped. The five-second freshness rule and SQLite timeout are unchanged. The Ticket 108 runner module (33 tests), Ticket 21 isolated-runtime module (31 tests), Ruff, and diff checks pass. Pilot 33 remains failed; a fresh one-hour run is still pending. See [Ticket 197](issues/197-serialize-paper-deadline-freezes-with-runtime-writes.md).
 
 - Ticket 187 — the Azure captures showed a 1.526 s trade/depth event skew and a depth event age of 4.003 s with 3.861 s receipt age. Paper now allows 4 s cross-stream skew, 5 s depth event age, and keeps the 4 s receipt-age bound. Ticket 186's stale refusal remains fail-closed. Focused regression covers accepted/rejected boundaries; Azure duration validation remains pending. See [Ticket 187](issues/187-align-paper-cross-stream-skew-with-freshness-window.md).
 - Ticket 188 — pilot18 exposed a second edge: the depth receipt was 4.00178 s old at canonical safety evaluation, 1.78 ms above the four-second receive cap. The run sealed after 514,804 ms of active coverage without reaching its one-hour deadline. Paper now allows depth event and receive ages up to five seconds, retaining fail-closed behavior beyond that. The focused freshness module passed (8 tests), and the affected launch-policy assertions passed (2 tests); Azure revalidation remains pending. See [Ticket 188](issues/188-widen-paper-depth-receive-freshness.md).

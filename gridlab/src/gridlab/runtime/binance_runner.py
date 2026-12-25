@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 import math
 import sys
 import threading
@@ -348,10 +348,17 @@ class BinancePublicRuntimeRunner:
 
         def stop_for_time_budget() -> None:
             try:
-                poll_boundaries()
-                if runtime_disabled.is_set() and market_policy is None:
-                    return
-                time_budget_expired.set()
+                if market_policy is None:
+                    poll_boundaries()
+                    if runtime_disabled.is_set():
+                        return
+                    time_budget_expired.set()
+                else:
+                    # Close the runner-write gate before boundary polling so a
+                    # new Paper transaction cannot enter in the gap before the
+                    # freeze.
+                    time_budget_expired.set()
+                    poll_boundaries()
                 if (
                     not runtime_disabled.is_set()
                     and interval.clock_domain is not None
@@ -389,6 +396,22 @@ class BinancePublicRuntimeRunner:
             if market_policy is not None
             else min(8, MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE)
         )
+
+        @contextmanager
+        def runtime_write_boundary():
+            if market_policy is None:
+                yield True
+                return
+            with boundary_poll_lock:
+                yield not stop_event.is_set() and not time_budget_expired.is_set()
+
+        def bind_generation(record: BinanceGenerationStarted) -> bool:
+            with runtime_write_boundary() as can_write:
+                if not can_write:
+                    return False
+                self._ingress.bind_generation(record)
+                return True
+
         refresh_executor: ThreadPoolExecutor | None = None
         safety_refresh: Future[tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1]] | None = None
         last_processed_trade: DomainTime | None = None
@@ -711,6 +734,7 @@ class BinancePublicRuntimeRunner:
                 return
             while (
                 not stop_event.is_set()
+                and not time_budget_expired.is_set()
                 and paper_dispatches < max_records
                 and ingress_items_processed < max_records
             ):
@@ -725,7 +749,11 @@ class BinancePublicRuntimeRunner:
                 self._runtime.admit_transport_observation(
                     acknowledgement, committed_at=self._clock()
                 )
-                while not stop_event.is_set() and ingress_items_processed < max_records:
+                while (
+                    not stop_event.is_set()
+                    and not time_budget_expired.is_set()
+                    and ingress_items_processed < max_records
+                ):
                     entry = self._runtime.process_next(committed_at=self._clock())
                     if entry is None:
                         break
@@ -735,7 +763,12 @@ class BinancePublicRuntimeRunner:
         def maybe_start_after_baseline() -> None:
             nonlocal start_confirmed, started_from_frozen
             callback = start_after_initial_baseline
-            if callback is None or start_confirmed or stop_event.is_set():
+            if (
+                callback is None
+                or start_confirmed
+                or stop_event.is_set()
+                or time_budget_expired.is_set()
+            ):
                 return
             projection = self._runtime.projection()
             if projection.runtime_phase is RuntimePhase.OPERATING:
@@ -761,7 +794,7 @@ class BinancePublicRuntimeRunner:
             else:
                 begin_operating()
 
-        def flush_market_observations(*, allow_paper_dispatch: bool = True) -> None:
+        def _flush_market_observations(*, allow_paper_dispatch: bool = True) -> None:
             nonlocal observations_admitted, ingress_items_processed, market_batch_opened_at
             if not pending_market_records:
                 return
@@ -872,7 +905,21 @@ class BinancePublicRuntimeRunner:
             if allow_paper_dispatch:
                 drain_paper_outbox(latest_projection)
 
-        def admit_safety_evidence(
+        def flush_market_observations(*, allow_paper_dispatch: bool = True) -> None:
+            nonlocal market_batch_opened_at
+            # The deadline timer freezes on another thread. Keep each bounded
+            # Paper admission/processing slice and its local dispatch writes
+            # on the same side of that durable boundary. If the deadline fired
+            # while this caller waited, leave the captured but unadmitted rows
+            # out of the runtime journal.
+            with runtime_write_boundary() as can_write:
+                if not can_write:
+                    pending_market_records.clear()
+                    market_batch_opened_at = None
+                    return
+                _flush_market_observations(allow_paper_dispatch=allow_paper_dispatch)
+
+        def _admit_safety_evidence(
             evidence: tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1],
         ) -> None:
             nonlocal last_safety_refresh, ingress_items_processed
@@ -890,6 +937,40 @@ class BinancePublicRuntimeRunner:
                         observe(getattr(entry, "projection", None) or self._runtime.projection())
                     maybe_start_after_baseline()
             last_safety_refresh = evidence[0].received_at if market_policy is not None else self._clock()
+
+        def admit_safety_evidence(
+            evidence: tuple[BinanceServerTimeEvidenceV1, BinanceExchangeInfoEvidenceV1],
+        ) -> None:
+            with runtime_write_boundary() as can_write:
+                if can_write:
+                    _admit_safety_evidence(evidence)
+
+        def process_closed_kline(record: BinancePublicMarketEvent) -> bool:
+            nonlocal observations_admitted, ingress_items_processed
+            with runtime_write_boundary() as can_write:
+                if not can_write:
+                    return False
+                receipt = self._ingress.admit_closed_kline(
+                    record, committed_at=self._clock()
+                )
+                if getattr(receipt, "admitted", True):
+                    observations_admitted += 1
+                while (
+                    not stop_event.is_set()
+                    and not time_budget_expired.is_set()
+                    and ingress_items_processed < max_records
+                ):
+                    entry = self._runtime.process_next(committed_at=self._clock())
+                    if entry is None:
+                        break
+                    ingress_items_processed += 1
+                    if interval.started_at is not None:
+                        observe(
+                            getattr(entry, "projection", None) or self._runtime.projection()
+                        )
+                    maybe_start_after_baseline()
+                drain_paper_outbox()
+                return True
 
         def collect_safety_source(symbol: str):
             collector = self._safety_source_collector
@@ -982,12 +1063,14 @@ class BinancePublicRuntimeRunner:
         try:
             if initial_generation is not None:
                 assert records is not None
-                self._ingress.bind_generation(BinanceGenerationStarted(initial_generation))
-                active_generation = initial_generation
-                generation_bound = True
-                record_iterator = iter(records)
-                refresh_safety_source_while_draining()
-                maybe_start_after_baseline()
+                if bind_generation(BinanceGenerationStarted(initial_generation)):
+                    active_generation = initial_generation
+                    generation_bound = True
+                    record_iterator = iter(records)
+                    refresh_safety_source_while_draining()
+                    maybe_start_after_baseline()
+                else:
+                    record_iterator = iter(())
             else:
                 record_iterator = iter(
                     self._connector.records(stop_event=stop_event, max_reconnects=0)
@@ -1040,7 +1123,9 @@ class BinancePublicRuntimeRunner:
                         raise RuntimeError(
                             "connector started a second generation; reconnect requires operator review"
                         )
-                    self._ingress.bind_generation(record)
+                    if not bind_generation(record):
+                        stop_reason = stopping_reason()
+                        break
                     active_generation = record.generation
                     generation_bound = True
                     refresh_safety_source()
@@ -1067,20 +1152,9 @@ class BinancePublicRuntimeRunner:
                 elif (
                     isinstance(record, BinancePublicMarketEvent) and record.closed_kline is not None
                 ):
-                    receipt = self._ingress.admit_closed_kline(record, committed_at=self._clock())
-                    if getattr(receipt, "admitted", True):
-                        observations_admitted += 1
-                    while not stop_event.is_set() and ingress_items_processed < max_records:
-                        entry = self._runtime.process_next(committed_at=self._clock())
-                        if entry is None:
-                            break
-                        ingress_items_processed += 1
-                        if interval.started_at is not None:
-                            observe(
-                                getattr(entry, "projection", None) or self._runtime.projection()
-                            )
-                        maybe_start_after_baseline()
-                    drain_paper_outbox()
+                    if not process_closed_kline(record):
+                        stop_reason = stopping_reason()
+                        break
                     if stop_event.is_set():
                         stop_reason = stopping_reason()
                         break
@@ -1173,6 +1247,12 @@ class BinancePublicRuntimeRunner:
                     finally:
                         if close is not None:
                             close()
+
+        if (
+            stop_reason == "connector_exhausted"
+            and (time_budget_expired.is_set() or startup_budget_expired.is_set())
+        ):
+            stop_reason = stopping_reason()
 
         return BinanceRunnerResult(
             records_seen=records_seen,
