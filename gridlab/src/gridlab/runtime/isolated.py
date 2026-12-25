@@ -5541,6 +5541,16 @@ class SQLiteModeIsolatedRuntime:
             policy=market_policy,
             decision_time=decision_time,
         )
+        if strategy_freshness.condition is EvidenceCondition.STALE:
+            refuse(
+                "engineering_paper_current_safety_market_data_stale",
+                "strategy_input_freshness",
+            )
+        if strategy_freshness.condition is not EvidenceCondition.HEALTHY:
+            refuse(
+                "engineering_paper_current_safety_market_data_unusable",
+                "strategy_input_freshness",
+            )
         depth_observation = cast(DepthDerivedBBOObservation, depth[1].market_event)
         safety_server = cast(BinanceServerTimeEvidenceV1, server[1].safety_source_evidence)
         safety_exchange = cast(BinanceExchangeInfoEvidenceV1, exchange[1].safety_source_evidence)
