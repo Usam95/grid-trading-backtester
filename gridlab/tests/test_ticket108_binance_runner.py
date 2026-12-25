@@ -928,6 +928,177 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
     assert coverage == {"active_ms": 0, "paused_ms": 3000, "unready_ms": 1000}
 
 
+def test_paper_coverage_update_serializes_external_freeze_commit(monkeypatch):
+    import gridlab.runtime.binance_runner as runner_module
+    from gridlab.runtime.paper_campaign_coverage import PaperGridCoverage
+
+    monkeypatch.setattr(runner_module, "MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE", 1)
+    current_generation = replace(
+        generation(), subscriptions=("btceur@aggTrade", "btceur@depth@100ms")
+    )
+    pending = []
+    now = [NOW]
+    writer_started = threading.Event()
+    writer_finished = threading.Event()
+    writer_thread = None
+
+    class Runtime(BatchFakeRuntime):
+        def __init__(self):
+            super().__init__()
+            self.guard = threading.Lock()
+            self.guard_active = False
+            self.interlocked = False
+            self.boundaries = [
+                runner_module.RuntimeOperatingBoundary(
+                    sequence=1,
+                    enabled=True,
+                    observed_at=NOW,
+                    monotonic_seconds=runner_module.time.monotonic(),
+                    clock_domain="test-paper-clock",
+                )
+            ]
+
+        def projection(self):
+            return SimpleNamespace(
+                runtime_phase=RuntimePhase.OPERATING,
+                dispatch_interlock_active=self.interlocked,
+                safety_posture="FROZEN" if self.interlocked else "NORMAL",
+            )
+
+        def operating_boundary_cursor(self):
+            return len(self.boundaries)
+
+        def operating_boundaries(self, *, after_sequence):
+            return tuple(self.boundaries[after_sequence:])
+
+        def operating_boundary_guard(self):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def guard():
+                with self.guard:
+                    self.guard_active = True
+                    try:
+                        yield
+                    finally:
+                        self.guard_active = False
+                if writer_started.is_set():
+                    assert writer_finished.wait(timeout=1.0)
+
+            return guard()
+
+        def process_next_batch(self, *, max_items, clock):
+            batch = tuple(pending[:max_items])
+            del pending[:max_items]
+            self.batch_sizes.append(len(batch))
+            self.process_calls += len(batch)
+            return tuple(
+                SimpleNamespace(
+                    projection=self.projection(),
+                    item=SimpleNamespace(
+                        aggregate_trade_observation=(
+                            record
+                            if isinstance(record, BinanceAggregateTradeObservationRecord)
+                            else None
+                        ),
+                        market_event=(
+                            record.observation
+                            if isinstance(record, BinanceDepthDerivedBBOObservationRecord)
+                            else None
+                        ),
+                    ),
+                )
+                for record in batch
+            )
+
+        def dispatch_next(self, adapter, *, dispatched_at):
+            return None
+
+        def freeze_from_external_writer(self, *, guard_was_active):
+            with self.guard:
+                boundary_time = (
+                    DomainTime(NOW.value + timedelta(seconds=2))
+                    if guard_was_active
+                    else DomainTime(NOW.value + timedelta(milliseconds=500))
+                )
+                self.interlocked = True
+                self.boundaries.append(
+                    runner_module.RuntimeOperatingBoundary(
+                        sequence=2,
+                        enabled=False,
+                        observed_at=boundary_time,
+                        monotonic_seconds=runner_module.time.monotonic(),
+                        clock_domain="test-paper-clock",
+                    )
+                )
+                if boundary_time.value > now[0].value:
+                    now[0] = boundary_time
+            writer_finished.set()
+
+    class Ingress(BatchFakeIngress):
+        def admit_batch(self, records, *, clock):
+            pending.extend(records)
+            return super().admit_batch(records, clock=clock)
+
+    runtime = Runtime()
+
+    def clock():
+        nonlocal writer_thread
+        if (
+            runtime.process_calls >= 2
+            and not writer_started.is_set()
+            and runtime.guard_active
+        ):
+            now[0] = DomainTime(NOW.value + timedelta(seconds=1))
+            guard_was_active = runtime.guard_active
+
+            def freeze():
+                writer_started.set()
+                runtime.freeze_from_external_writer(guard_was_active=guard_was_active)
+
+            writer_thread = threading.Thread(target=freeze, daemon=True)
+            writer_thread.start()
+        return now[0]
+
+    class Connector:
+        def records(self, *, stop_event, max_reconnects):
+            yield BinanceGenerationStarted(current_generation)
+            yield aggregate_record(current_generation)
+            yield depth_record(current_generation)
+            assert writer_finished.wait(timeout=1.0)
+            stop_event.wait(1.0)
+
+    runner = BinancePublicRuntimeRunner(
+        connector=Connector(),
+        ingress=Ingress(),
+        runtime=runtime,
+        clock=clock,
+        paper_adapter=PaperModeAdapter(),
+        paper_market_policy=_market_policy(),
+    )
+    counters = BinanceTradeFreshnessCounters(coverage=PaperGridCoverage())
+
+    result = runner.run(
+        operator_start_confirmed=True,
+        stop_event=threading.Event(),
+        max_records=10,
+        max_seconds=5,
+        freshness_counters=counters,
+    )
+
+    if writer_thread is not None:
+        writer_thread.join(timeout=1.0)
+        assert not writer_thread.is_alive()
+    assert writer_finished.is_set()
+    assert result.records_seen == 3
+    assert result.stop_reason == "connector_exhausted"
+    assert counters.coverage.finish(counters.coverage_ended_at) == {
+        "active_ms": 1000,
+        "paused_ms": 0,
+        "unready_ms": 1000,
+    }
+
+
 def test_paper_shutdown_does_not_flush_unadmitted_market_batch():
     current_generation = generation()
     stop_event = threading.Event()

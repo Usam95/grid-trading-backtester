@@ -233,6 +233,35 @@ def runtime_seed() -> RuntimeSeed:
     )
 
 
+def test_paper_boundary_guard_serializes_external_sqlite_writer(tmp_path) -> None:
+    seed = replace(runtime_seed(), environment="ENGINEERING_PAPER")
+    database = tmp_path / "paper-boundary-guard.db"
+    runtime = SQLiteModeIsolatedRuntime(
+        database,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+    )
+    writer_started = threading.Event()
+    writer_acquired = threading.Event()
+
+    def writer() -> None:
+        writer_started.set()
+        with sqlite3.connect(database, timeout=1.0) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            writer_acquired.set()
+            connection.rollback()
+
+    thread = threading.Thread(target=writer, daemon=True)
+    with runtime.operating_boundary_guard():
+        thread.start()
+        assert writer_started.wait(timeout=1.0)
+        assert not writer_acquired.wait(timeout=0.05)
+
+    assert writer_acquired.wait(timeout=1.0)
+    thread.join(timeout=1.0)
+    assert not thread.is_alive()
+
+
 def ingress_policy(**changes: object) -> IngressCapacityPolicy:
     payload = {
         "schema_version": "runtime-ingress-capacity-policy/v1",
