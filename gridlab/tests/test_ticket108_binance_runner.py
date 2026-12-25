@@ -843,7 +843,7 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
                     runner_module.RuntimeOperatingBoundary(
                         sequence=len(self.boundaries) + 1,
                         enabled=False,
-                        observed_at=now,
+                        observed_at=DomainTime(now.value - timedelta(seconds=1)),
                         monotonic_seconds=runner_module.time.monotonic(),
                     )
                 )
@@ -925,8 +925,7 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
     assert runtime.dispatch_calls == 0
     assert result.stop_reason == "runtime_disabled"
     coverage = counters.coverage.finish(counters.coverage_ended_at)
-    assert coverage["active_ms"] == 1000
-    assert coverage["paused_ms"] == 2000
+    assert coverage == {"active_ms": 0, "paused_ms": 3000, "unready_ms": 1000}
 
 
 def test_paper_shutdown_does_not_flush_unadmitted_market_batch():

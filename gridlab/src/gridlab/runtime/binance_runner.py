@@ -343,9 +343,11 @@ class BinancePublicRuntimeRunner:
                     and interval.clock_domain is not None
                     and callable(operation_freezer)
                 ):
-                    if not operation_freezer(stopped_at=self._clock()):
-                        time_budget_expired.clear()
-                    poll_boundaries()
+                    with boundary_poll_lock:
+                        if not runtime_disabled.is_set():
+                            if not operation_freezer(stopped_at=self._clock()):
+                                time_budget_expired.clear()
+                            poll_boundaries()
             except Exception as exc:
                 boundary_errors.append(exc)
             finally:
@@ -386,31 +388,38 @@ class BinancePublicRuntimeRunner:
             if market_freshness_paused:
                 return
             market_freshness_paused = True
-            if counters.coverage is not None and interval.started_at is not None:
-                counters.coverage.pause(at)
-            counters.pauses += 1
-            if len(counters.pause_events) < 512:
-                counters.pause_events.append({
-                    "trigger": trigger,
-                    "observed_at": at.identity_payload(),
-                    "last_processed_trade_at": (
-                        last_processed_trade.identity_payload() if last_processed_trade else None
-                    ),
-                    "last_processed_depth_event_at": (
-                        last_processed_depth_event.identity_payload()
-                        if last_processed_depth_event else None
-                    ),
-                    "last_processed_depth_received_at": (
-                        last_processed_depth_received.identity_payload()
-                        if last_processed_depth_received else None
-                    ),
-                    "detail": detail,
-                })
-            if interval.started_at is not None:
-                # The wall-time watchdog keeps running, but a paused run cannot
-                # certify the requested uninterrupted operating duration.
-                interval.invalidate()
-                interval.finish()
+            with boundary_poll_lock:
+                if boundary_cursor is not None:
+                    poll_boundaries()
+                if (
+                    counters.coverage is not None
+                    and interval.started_at is not None
+                    and interval.ended_at is None
+                ):
+                    counters.coverage.pause(at)
+                counters.pauses += 1
+                if len(counters.pause_events) < 512:
+                    counters.pause_events.append({
+                        "trigger": trigger,
+                        "observed_at": at.identity_payload(),
+                        "last_processed_trade_at": (
+                            last_processed_trade.identity_payload() if last_processed_trade else None
+                        ),
+                        "last_processed_depth_event_at": (
+                            last_processed_depth_event.identity_payload()
+                            if last_processed_depth_event else None
+                        ),
+                        "last_processed_depth_received_at": (
+                            last_processed_depth_received.identity_payload()
+                            if last_processed_depth_received else None
+                        ),
+                        "detail": detail,
+                    })
+                if interval.started_at is not None and interval.ended_at is None:
+                    # The wall-time watchdog keeps running, but a paused run cannot
+                    # certify the requested uninterrupted operating duration.
+                    interval.invalidate()
+                    interval.finish()
 
         def trade_is_current(at: DomainTime) -> bool:
             if market_policy is None:
@@ -472,25 +481,28 @@ class BinancePublicRuntimeRunner:
             nonlocal market_freshness_paused
             if market_policy is None:
                 return
-            item = getattr(entry, "item", None)
-            trade_record = getattr(item, "aggregate_trade_observation", None)
-            if trade_record is not None:
-                last_processed_trade = trade_record.observation.aggregate_trade.trade_time
-            market_event = getattr(item, "market_event", None)
-            if isinstance(market_event, DepthDerivedBBOObservation):
-                last_processed_depth_event = market_event.event_time
-                last_processed_depth_received = market_event.received_time
-            observed = self._clock()
-            if current_market_inputs(observed):
-                if (
-                    counters.coverage is not None
-                    and interval.started_at is not None
-                    and interval.ended_at is None
-                ):
-                    counters.coverage.observe(observed, last_processed_trade)
-            if market_freshness_paused and current_market_inputs(observed):
-                market_freshness_paused = False
-                counters.recoveries += 1
+            with boundary_poll_lock:
+                item = getattr(entry, "item", None)
+                trade_record = getattr(item, "aggregate_trade_observation", None)
+                if trade_record is not None:
+                    last_processed_trade = trade_record.observation.aggregate_trade.trade_time
+                market_event = getattr(item, "market_event", None)
+                if isinstance(market_event, DepthDerivedBBOObservation):
+                    last_processed_depth_event = market_event.event_time
+                    last_processed_depth_received = market_event.received_time
+                # The durable boundary can be committed while a batch is being
+                # processed. Apply it before this later observation advances the
+                # per-grid coverage clock.
+                if boundary_cursor is not None:
+                    poll_boundaries()
+                observed = self._clock()
+                coverage_open = interval.started_at is not None and interval.ended_at is None
+                if current_market_inputs(observed) and coverage_open:
+                    if counters.coverage is not None:
+                        counters.coverage.observe(observed, last_processed_trade)
+                if market_freshness_paused and current_market_inputs(observed):
+                    market_freshness_paused = False
+                    counters.recoveries += 1
 
         def enabled(projection) -> bool:
             return (
@@ -549,11 +561,12 @@ class BinancePublicRuntimeRunner:
                 if boundary_cursor is not None:
                     poll_boundaries()
                 else:
-                    pause_coverage_at_freeze(self._clock())
-                    interval.finish()
-                    runtime_disabled.set()
-                    if market_policy is None:
-                        stop_event.set()
+                    with boundary_poll_lock:
+                        pause_coverage_at_freeze(self._clock())
+                        interval.finish()
+                        runtime_disabled.set()
+                        if market_policy is None:
+                            stop_event.set()
 
         def poll_boundaries() -> None:
             nonlocal boundary_cursor, boundary_pending
@@ -625,8 +638,13 @@ class BinancePublicRuntimeRunner:
             return "operator_stop"
 
         def pause_coverage_at_freeze(at: DomainTime) -> None:
-            if counters.coverage is not None and interval.started_at is not None:
-                counters.coverage.pause(at)
+            with boundary_poll_lock:
+                if (
+                    counters.coverage is not None
+                    and interval.started_at is not None
+                    and interval.ended_at is None
+                ):
+                    counters.coverage.pause(at)
 
         if phase is RuntimePhase.OPERATING:
             if not enabled(initial_projection):
@@ -1095,8 +1113,9 @@ class BinancePublicRuntimeRunner:
                         interval.invalidate()
                     poll_boundaries()
                     if not stop_event.is_set() and callable(operation_freezer):
-                        operation_freezer(stopped_at=self._clock())
-                        poll_boundaries()
+                        with boundary_poll_lock:
+                            operation_freezer(stopped_at=self._clock())
+                            poll_boundaries()
                     elif stop_event.is_set() and not (
                         runtime_disabled.is_set() or time_budget_expired.is_set()
                     ):

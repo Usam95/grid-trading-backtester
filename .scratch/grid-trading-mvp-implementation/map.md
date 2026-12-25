@@ -14,7 +14,13 @@ files, local and remote refs, and linked worktrees; the highest previous
 occupied or reserved number was 187.
 Ticket 189 was allocated after checking both repositories' maps, issue files,
 local and remote refs, and linked worktrees; no higher active or reserved
-number was found.
+number was found. Ticket 190 was allocated after checking both repositories'
+maps, issue files, local and remote refs, linked worktrees, and active map or
+handoff reservations. The highest active number was 189; references to 203–209
+in an older branch map are explicitly superseded and inactive. Ticket 191 was
+allocated after checking both repositories' maps and issue files across all
+local and remote branch tips, plus linked worktrees; no higher active or
+reserved number was found.
 
 **Goal.** Run independent Engineering Paper and Spot Testnet services with
 one active grid per symbol, progressing to five paired symbols. Collect and
@@ -34,6 +40,8 @@ Simulator replay and comparison UI are deferred. Collection starts at warmup.
 | [187 — Align Paper cross-stream skew with freshness window](issues/187-align-paper-cross-stream-skew-with-freshness-window.md) | None | Resolved |
 | [188 — Widen Paper depth receive freshness](issues/188-widen-paper-depth-receive-freshness.md) | None | Resolved |
 | [189 — Bound Paper market processing slices](issues/189-bound-paper-market-processing-slices.md) | None | Resolved |
+| [190 — Keep Paper capture through freshness freezes](issues/190-continue-paper-capture-after-freshness-freeze.md) | 186, 189 | Resolved |
+| [191 — Serialize Paper coverage with operating boundaries](issues/191-serialize-paper-coverage-with-operating-boundaries.md) | None | Resolved |
 
 ### Implementation order
 
@@ -41,7 +49,7 @@ Simulator replay and comparison UI are deferred. Collection starts at warmup.
 2. Build 180 after 179, then 182 after 29 and 180. In parallel build 181 after 108 and 179, then package the Paper service and secure CLI in 110.
 3. After 110, 164, 181 and 182, prove both CLI control paths, release integrity, recovery and combined capacity locally in 183. Missing CLI proof blocks this step. Studio work in 109 can proceed independently after its own prerequisites.
 4. Use 183 measurements and 174 design inputs for the combined 111 G preview. Record separate approval under 111 H before any cloud mutation. Execute the pilot sections of [33](issues/33-provision-secure-minimal-azure-node.md) and [34](issues/34-connect-azure-evidence-secrets-monitoring.md) in order.
-5. Tickets 186–189 keep stale Paper inputs fail-closed while matching processing slices and freshness gates to observed stream timing. Validate both runtimes and downloaded evidence on Azure in 184 only after the local Linux prerequisites are met; proceed to 185 only at the accepted concurrency and within approved campaign windows.
+5. Tickets 186–191 keep stale Paper inputs fail-closed, match processing slices and freshness gates to observed stream timing, preserve capture through a freeze, and serialize coverage with durable operating-boundary observations. Validate both runtimes and downloaded evidence on Azure in 184 only after the local Linux prerequisites are met; proceed to 185 only at the accepted concurrency and within approved campaign windows.
 
 **Scope of acceptance.** A pilot milestone requires an evidence-backed entry for the exact release and host in its owning ticket. The pilot uses 110 and 183 for bounded release checks. Full qualification still follows 31 → 32 → formal 33 → formal 34 → 35 → 36 with each ticket's other prerequisites. Pilot completion leaves those formal decisions open.
 
@@ -61,6 +69,8 @@ Backtester follow-up uses 112–114, 116, and 118. Ticket 115 is occupied by the
 active branches, and worktrees before reserving a number.
 
 ## Decisions so far
+
+- Ticket 191 — the local Paper campaign exposed a coverage-clock regression when market processing advanced the per-grid coverage clock concurrently with the durable-boundary watcher applying an earlier freeze timestamp. Coverage updates now share the boundary lock, and a processed observation polls durable boundaries first. The focused earlier-boundary regression and all 29 runner tests pass; Ruff and diff checks pass. The one-hour and three-hour local duration runs remain pending. See [Ticket 191](issues/191-serialize-paper-coverage-with-operating-boundaries.md).
 
 - Ticket 187 — the Azure captures showed a 1.526 s trade/depth event skew and a depth event age of 4.003 s with 3.861 s receipt age. Paper now allows 4 s cross-stream skew, 5 s depth event age, and keeps the 4 s receipt-age bound. Ticket 186's stale refusal remains fail-closed. Focused regression covers accepted/rejected boundaries; Azure duration validation remains pending. See [Ticket 187](issues/187-align-paper-cross-stream-skew-with-freshness-window.md).
 - Ticket 188 — pilot18 exposed a second edge: the depth receipt was 4.00178 s old at canonical safety evaluation, 1.78 ms above the four-second receive cap. The run sealed after 514,804 ms of active coverage without reaching its one-hour deadline. Paper now allows depth event and receive ages up to five seconds, retaining fail-closed behavior beyond that. The focused freshness module passed (8 tests), and the affected launch-policy assertions passed (2 tests); Azure revalidation remains pending. See [Ticket 188](issues/188-widen-paper-depth-receive-freshness.md).
