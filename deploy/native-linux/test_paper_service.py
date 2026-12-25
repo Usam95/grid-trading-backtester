@@ -19,8 +19,8 @@ def command(action, **fields):
                 expires_at=(NOW+timedelta(seconds=30)).isoformat(), **fields)
 
 
-def new(tmp_path):
-    return service.Controller(tmp_path, POLICY, {"source_identity": "sha256:" + "1"*64,
+def new(tmp_path, policy=POLICY):
+    return service.Controller(tmp_path, policy, {"source_identity": "sha256:" + "1"*64,
                               "build_identity": "sha256:" + "2"*64}, now=lambda: NOW)
 
 
@@ -79,7 +79,7 @@ def test_restart_invalidates_pending_confirmation(tmp_path, monkeypatch):
         new(tmp_path).request(1000, command("confirm", digest=result["digest"]))
 
 
-def test_incompatible_interrupted_release_is_fenced_before_opening_journals(tmp_path):
+def test_incompatible_interrupted_release_is_reported_without_disabling_new_runs(tmp_path):
     from contextlib import closing
     import sqlite3
 
@@ -89,9 +89,54 @@ def test_incompatible_interrupted_release_is_fenced_before_opening_journals(tmp_
             "pilot", "sha256:"+"b"*64, ctl.identities["source_identity"],
             "sha256:"+"c"*64, "starting",
         ))
-    with pytest.raises(ValueError, match="incompatible frozen release"):
-        new(tmp_path)
+    policy = {
+        **POLICY,
+        "runs": {**POLICY["runs"], "fresh": POLICY["runs"]["pilot"]},
+    }
+    restarted = new(tmp_path, policy)
+    status = restarted.request(1000, {"action": "status", "run_id": "pilot"})
+    assert status["phase"] == "recovery_required"
+    assert status["recovery_error"] == "incompatible_frozen_release"
+    refused = restarted.request(
+        1000,
+        command("preview", symbols=["BTCUSDT"], duration_seconds=3600),
+    )
+    assert refused == {"ok": False, "error": "recovery_required", "run_id": "pilot"}
+    assert restarted.request(1000, {"action": "status", "run_id": "fresh"})["phase"] == "frozen"
     assert not (tmp_path/"pilot").exists()
+
+
+def test_invalid_interrupted_checkpoint_does_not_take_service_offline(tmp_path):
+    from contextlib import closing
+    import sqlite3
+
+    ctl = new(tmp_path)
+    runtime = tmp_path / "pilot" / "runtime"
+    runtime.mkdir(parents=True)
+    checkpoint = runtime / "preview.json"
+    checkpoint.write_text("{}", encoding="utf-8")
+    with closing(sqlite3.connect(ctl.db)) as db, db:
+        db.execute("INSERT INTO launches VALUES(?,?,?,?,?)", (
+            "pilot", "sha256:"+"b"*64, ctl.identities["source_identity"],
+            ctl.identities["build_identity"], "starting",
+        ))
+
+    policy = {
+        **POLICY,
+        "runs": {**POLICY["runs"], "fresh": POLICY["runs"]["pilot"]},
+    }
+    restarted = new(tmp_path, policy)
+
+    status = restarted.request(1000, {"action": "status", "run_id": "pilot"})
+    assert status["phase"] == "recovery_required"
+    assert status["recovery_error"] == "ValueError"
+    refused = restarted.request(
+        1000,
+        command("preview", symbols=["BTCUSDT"], duration_seconds=3600),
+    )
+    assert refused == {"ok": False, "error": "recovery_required", "run_id": "pilot"}
+    assert restarted.request(1000, {"action": "status", "run_id": "fresh"})["phase"] == "frozen"
+    assert checkpoint.read_text(encoding="utf-8") == "{}"
 
 
 def test_linux_peer_credentials_and_duplicate_keys(tmp_path):

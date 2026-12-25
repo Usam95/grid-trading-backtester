@@ -57,6 +57,9 @@ coverage from inconsistent source data.
   retry exhaustion or invalid bridging.
 - [x] The durable campaign preview checkpoint round-trips the added recovery
   budget, so a service restart reads the exact preview it wrote.
+- [x] An incompatible or invalid interrupted run is reported as
+  `recovery_required` and cannot disable service startup for other authorized
+  run IDs; its evidence remains untouched and its mutations stay blocked.
 - [x] Engineering Paper retains the current five-second freshness bounds.
   Testnet and live policies, Azure resources, allocation, and trading authority
   do not change.
@@ -112,6 +115,10 @@ duration run could begin: the campaign preview writer persisted
 `depth_recovery_seconds`, while the strict checkpoint reader's budget-key
 allowlist did not accept it. The Ticket 181 checkpoint round-trip test went
 red on that exact field; the reader now accepts and reconstructs the complete
-budget, and the checkpoint, restart, Paper service, and release tests pass.
-Pilot 31 is incomplete and its partial evidence is retained. The next one-hour
-attempt must use a fresh run ID after installing this checkpoint fix.
+budget. A second restart edge showed that an incompatible or malformed
+interrupted run could fail the whole operator service at startup. The service
+now isolates that run as `recovery_required`, refuses its mutations, and
+continues serving other authorized run IDs without changing the blocked run.
+Checkpoint, restart, Paper service, CLI, release, and unit tests pass. Pilot 31
+is incomplete and its partial evidence is retained. The next one-hour attempt
+must use a fresh run ID after installing this checkpoint and service fix.

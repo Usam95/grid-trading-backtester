@@ -140,6 +140,7 @@ class Controller:
         self.market_clock = None
         self.lock = threading.RLock()
         self.stops = {}
+        self.recovery_required = {}
         self.db = state / "commands.sqlite3"
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, uid INTEGER, "
@@ -157,17 +158,28 @@ class Controller:
                     continue
                 if (run not in self.policy["runs"] or source != self.identities["source_identity"]
                         or build != self.identities["build_identity"]):
-                    raise ValueError("incompatible frozen release")
+                    self.recovery_required[run] = "incompatible_frozen_release"
+                    continue
                 from gridlab.canonical.events import DomainTime
                 from gridlab.runtime.paper_campaign_recovery import recover_stopped_campaign
 
-                recover_stopped_campaign(self.state/run/"runtime", expected_digest=digest,
-                                         source_identity=source, build_identity=build,
-                                         clock=lambda: DomainTime(self.now()))
+                try:
+                    recover_stopped_campaign(self.state/run/"runtime", expected_digest=digest,
+                                             source_identity=source, build_identity=build,
+                                             clock=lambda: DomainTime(self.now()))
+                except Exception as error:
+                    # Preserve the run for matching-release recovery while keeping
+                    # unrelated, fresh run IDs available through the service.
+                    self.recovery_required[run] = type(error).__name__
+                    continue
                 db.execute("UPDATE launches SET outcome='closed' WHERE run=?", (run,))
 
     def request(self, uid, request):
         run, action, grid = authorize(self.policy, uid, request)
+        if run in self.recovery_required:
+            if action in READS:
+                return self.status(run, grid, action)
+            return {"ok": False, "error": "recovery_required", "run_id": run}
         with self.lock:
             if action in READS:
                 return self.status(run, grid, action)
@@ -320,6 +332,9 @@ class Controller:
     def status(self, run, grid, action):
         active = run == self.active
         reply = {"ok": True, "phase":"frozen", "run_id":run}
+        if run in self.recovery_required:
+            reply["phase"] = "recovery_required"
+            reply["recovery_error"] = self.recovery_required[run]
         with closing(sqlite3.connect(self.db)) as db:
             row = db.execute("SELECT outcome FROM launches WHERE run=?", (run,)).fetchone()
             if row:
