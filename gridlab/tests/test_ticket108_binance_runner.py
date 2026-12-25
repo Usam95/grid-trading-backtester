@@ -790,6 +790,7 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
     pending = []
     processed = []
     now = NOW
+    monotonic = [10.0]
 
     class Ingress(BatchFakeIngress):
         def admit_batch(self, records, *, clock):
@@ -813,7 +814,7 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
                     sequence=1,
                     enabled=True,
                     observed_at=NOW,
-                    monotonic_seconds=runner_module.time.monotonic(),
+                    monotonic_seconds=10.0,
                 )
             ]
             self.processed_batches = 0
@@ -844,7 +845,7 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
                         sequence=len(self.boundaries) + 1,
                         enabled=False,
                         observed_at=DomainTime(now.value - timedelta(seconds=1)),
-                        monotonic_seconds=runner_module.time.monotonic(),
+                        monotonic_seconds=11.0,
                     )
                 )
             return tuple(
@@ -889,15 +890,21 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
                 yield record
                 if index == 1:
                     now = DomainTime(NOW.value + timedelta(seconds=1))
+                    monotonic[0] = 11.0
                 elif index == 2:
                     now = DomainTime(NOW.value + timedelta(seconds=2))
+                    monotonic[0] = 12.0
                 elif index == 3:
                     now = DomainTime(NOW.value + timedelta(seconds=4))
+                    monotonic[0] = 14.0
             # Keep the connector open until the runner's campaign deadline fires.
             stop_event.wait(1.0)
 
     ingress = Ingress()
     runtime = Runtime()
+    interval = runner_module.BinanceOperatingInterval(
+        clock=lambda: now, monotonic=lambda: monotonic[0]
+    )
     runner = BinancePublicRuntimeRunner(
         connector=Connector(),
         ingress=ingress,
@@ -914,6 +921,7 @@ def test_paper_frozen_boundary_keeps_capture_and_ingress_until_campaign_stop(mon
         max_records=20,
         max_seconds=0.05,
         freshness_counters=counters,
+        operating_interval=interval,
     )
 
     assert captured == records
@@ -938,6 +946,7 @@ def test_paper_coverage_update_serializes_external_freeze_commit(monkeypatch):
     )
     pending = []
     now = [NOW]
+    monotonic = [10.0]
     writer_started = threading.Event()
     writer_finished = threading.Event()
     writer_thread = None
@@ -953,7 +962,7 @@ def test_paper_coverage_update_serializes_external_freeze_commit(monkeypatch):
                     sequence=1,
                     enabled=True,
                     observed_at=NOW,
-                    monotonic_seconds=runner_module.time.monotonic(),
+                    monotonic_seconds=10.0,
                     clock_domain="test-paper-clock",
                 )
             ]
@@ -1021,18 +1030,20 @@ def test_paper_coverage_update_serializes_external_freeze_commit(monkeypatch):
                     if guard_was_active
                     else DomainTime(NOW.value + timedelta(milliseconds=500))
                 )
+                boundary_monotonic = 12.0 if guard_was_active else 10.5
                 self.interlocked = True
                 self.boundaries.append(
                     runner_module.RuntimeOperatingBoundary(
                         sequence=2,
                         enabled=False,
                         observed_at=boundary_time,
-                        monotonic_seconds=runner_module.time.monotonic(),
+                        monotonic_seconds=boundary_monotonic,
                         clock_domain="test-paper-clock",
                     )
                 )
                 if boundary_time.value > now[0].value:
                     now[0] = boundary_time
+                monotonic[0] = boundary_monotonic
             writer_finished.set()
 
     class Ingress(BatchFakeIngress):
@@ -1050,6 +1061,7 @@ def test_paper_coverage_update_serializes_external_freeze_commit(monkeypatch):
             and runtime.guard_active
         ):
             now[0] = DomainTime(NOW.value + timedelta(seconds=1))
+            monotonic[0] = 11.0
             guard_was_active = runtime.guard_active
 
             def freeze():
@@ -1068,6 +1080,9 @@ def test_paper_coverage_update_serializes_external_freeze_commit(monkeypatch):
             assert writer_finished.wait(timeout=1.0)
             stop_event.wait(1.0)
 
+    interval = runner_module.BinanceOperatingInterval(
+        clock=clock, monotonic=lambda: monotonic[0]
+    )
     runner = BinancePublicRuntimeRunner(
         connector=Connector(),
         ingress=Ingress(),
@@ -1084,6 +1099,7 @@ def test_paper_coverage_update_serializes_external_freeze_commit(monkeypatch):
         max_records=10,
         max_seconds=5,
         freshness_counters=counters,
+        operating_interval=interval,
     )
 
     if writer_thread is not None:
@@ -1092,6 +1108,182 @@ def test_paper_coverage_update_serializes_external_freeze_commit(monkeypatch):
     assert writer_finished.is_set()
     assert result.records_seen == 3
     assert result.stop_reason == "connector_exhausted"
+    assert counters.coverage.finish(counters.coverage_ended_at) == {
+        "active_ms": 1000,
+        "paused_ms": 0,
+        "unready_ms": 1000,
+    }
+
+
+def test_paper_coverage_maps_durable_freeze_into_calibrated_clock_domain(monkeypatch):
+    import gridlab.runtime.binance_runner as runner_module
+    from gridlab.runtime.binance_runner import BinanceOperatingInterval
+    from gridlab.runtime.paper_campaign_coverage import PaperGridCoverage
+
+    monkeypatch.setattr(runner_module, "MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE", 1)
+    current_generation = replace(
+        generation(), subscriptions=("btceur@aggTrade", "btceur@depth@100ms")
+    )
+    monotonic = [10.0]
+    host_start = NOW
+    clock_offset_seconds = 30
+
+    def paper_clock():
+        return DomainTime(
+            host_start.value
+            + timedelta(seconds=clock_offset_seconds + monotonic[0] - 10.0)
+        )
+
+    market_trade_time = DomainTime(host_start.value + timedelta(seconds=31))
+    trade = aggregate_record(current_generation)
+    trade_observation = replace(
+        trade.observation,
+        aggregate_trade=replace(
+            trade.observation.aggregate_trade,
+            trade_time=market_trade_time,
+            received_time=market_trade_time,
+        ),
+        response_received_at=market_trade_time,
+    )
+    trade = replace(trade, observation=trade_observation)
+    later_trade_time = DomainTime(host_start.value + timedelta(seconds=32))
+    later_trade = replace(
+        trade,
+        observation=replace(
+            trade.observation,
+            aggregate_trade=replace(
+                trade.observation.aggregate_trade,
+                source_event_key="binance-agg-trade:BTCEUR:8",
+                source_sequence=8,
+                aggregate_id=8,
+                first_trade_id=13,
+                last_trade_id=14,
+                trade_time=later_trade_time,
+                received_time=later_trade_time,
+            ),
+            response_received_at=later_trade_time,
+        ),
+    )
+    depth = depth_record(
+        current_generation,
+        event_time=market_trade_time,
+        received_time=market_trade_time,
+    )
+    pending = []
+
+    class Runtime(BatchFakeRuntime):
+        def __init__(self):
+            super().__init__()
+            self.guard = threading.Lock()
+            self.interlocked = False
+            self.boundaries = [
+                runner_module.RuntimeOperatingBoundary(
+                    sequence=1,
+                    enabled=True,
+                    observed_at=host_start,
+                    monotonic_seconds=10.0,
+                    clock_domain="test-host-operating-clock",
+                )
+            ]
+
+        def projection(self):
+            return SimpleNamespace(
+                runtime_phase=RuntimePhase.OPERATING,
+                dispatch_interlock_active=self.interlocked,
+                safety_posture="FROZEN" if self.interlocked else "NORMAL",
+            )
+
+        def operating_boundary_cursor(self):
+            return 1
+
+        def operating_boundaries(self, *, after_sequence):
+            return tuple(self.boundaries[after_sequence:])
+
+        def operating_boundary_guard(self):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def guard():
+                with self.guard:
+                    yield
+
+            return guard()
+
+        def process_next_batch(self, *, max_items, clock):
+            batch = tuple(pending[:max_items])
+            del pending[:max_items]
+            self.batch_sizes.append(len(batch))
+            self.process_calls += len(batch)
+            if self.process_calls == 1:
+                monotonic[0] = 11.0
+            elif self.process_calls == 3:
+                monotonic[0] = 12.0
+                self.interlocked = True
+                self.boundaries.append(
+                    runner_module.RuntimeOperatingBoundary(
+                        sequence=2,
+                        enabled=False,
+                        observed_at=DomainTime(
+                            host_start.value + timedelta(seconds=2)
+                        ),
+                        monotonic_seconds=12.0,
+                        clock_domain="test-host-operating-clock",
+                    )
+                )
+            return tuple(
+                SimpleNamespace(
+                    projection=self.projection(),
+                    item=SimpleNamespace(
+                        aggregate_trade_observation=(
+                            record
+                            if isinstance(record, BinanceAggregateTradeObservationRecord)
+                            else None
+                        ),
+                        market_event=(
+                            record.observation
+                            if isinstance(record, BinanceDepthDerivedBBOObservationRecord)
+                            else None
+                        ),
+                    ),
+                )
+                for record in batch
+            )
+
+        def dispatch_next(self, adapter, *, dispatched_at):
+            return None
+
+    class Ingress(BatchFakeIngress):
+        def admit_batch(self, records, *, clock):
+            pending.extend(records)
+            return super().admit_batch(records, clock=clock)
+
+    runtime = Runtime()
+    interval = BinanceOperatingInterval(
+        clock=paper_clock, monotonic=lambda: monotonic[0]
+    )
+    runner = BinancePublicRuntimeRunner(
+        connector=FakeConnector(
+            [BinanceGenerationStarted(current_generation), trade, depth, later_trade]
+        ),
+        ingress=Ingress(),
+        runtime=runtime,
+        clock=paper_clock,
+        paper_adapter=PaperModeAdapter(),
+        paper_market_policy=_market_policy(),
+    )
+    counters = BinanceTradeFreshnessCounters(coverage=PaperGridCoverage())
+
+    result = runner.run(
+        operator_start_confirmed=True,
+        stop_event=threading.Event(),
+        max_records=10,
+        max_seconds=5,
+        freshness_counters=counters,
+        operating_interval=interval,
+    )
+
+    assert runtime.interlocked is True
+    assert result.records_seen == 4
     assert counters.coverage.finish(counters.coverage_ended_at) == {
         "active_ms": 1000,
         "paused_ms": 0,

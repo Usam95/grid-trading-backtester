@@ -184,6 +184,19 @@ class BinanceOperatingInterval:
         with self._lock:
             self._valid = False
 
+    def domain_time_at_monotonic(self, monotonic_seconds: float) -> DomainTime:
+        """Project a durable monotonic instant into this interval's clock domain."""
+        if not math.isfinite(monotonic_seconds):
+            raise ValueError("operating boundary monotonic time must be finite")
+        with self._lock:
+            now = self._clock()
+            current_monotonic = self._monotonic()
+        if not math.isfinite(current_monotonic):
+            raise ValueError("operating interval monotonic time must be finite")
+        return DomainTime(
+            now.value + timedelta(seconds=monotonic_seconds - current_monotonic)
+        )
+
     def finish(
         self, *, at: DomainTime | None = None, monotonic_seconds: float | None = None
     ) -> None:
@@ -610,7 +623,9 @@ class BinancePublicRuntimeRunner:
                                 and boundary.clock_domain != interval.clock_domain
                             ):
                                 raise RuntimeError("operating-boundary clock domain mismatch")
-                            pause_coverage_at_freeze(boundary.observed_at)
+                            pause_coverage_at_freeze(
+                                interval.domain_time_at_monotonic(boundary.monotonic_seconds)
+                            )
                             interval.finish(
                                 at=boundary.observed_at,
                                 monotonic_seconds=boundary.monotonic_seconds,
