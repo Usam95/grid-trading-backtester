@@ -302,6 +302,7 @@ class BinancePublicRuntimeRunner:
             raise ValueError("baseline-gated Paper START requires the local Paper adapter")
         boundary_reader = getattr(self._runtime, "operating_boundaries", None)
         boundary_cursor_reader = getattr(self._runtime, "operating_boundary_cursor", None)
+        boundary_update_guard = getattr(self._runtime, "operating_boundary_guard", None)
         start_certifier = getattr(self._runtime, "operating_start_certificate", None)
         operation_freezer = getattr(self._runtime, "freeze_operation", None)
         if callable(boundary_reader) != callable(boundary_cursor_reader):
@@ -482,27 +483,34 @@ class BinancePublicRuntimeRunner:
             if market_policy is None:
                 return
             with boundary_poll_lock:
-                item = getattr(entry, "item", None)
-                trade_record = getattr(item, "aggregate_trade_observation", None)
-                if trade_record is not None:
-                    last_processed_trade = trade_record.observation.aggregate_trade.trade_time
-                market_event = getattr(item, "market_event", None)
-                if isinstance(market_event, DepthDerivedBBOObservation):
-                    last_processed_depth_event = market_event.event_time
-                    last_processed_depth_received = market_event.received_time
-                # The durable boundary can be committed while a batch is being
-                # processed. Apply it before this later observation advances the
-                # per-grid coverage clock.
-                if boundary_cursor is not None:
-                    poll_boundaries()
-                observed = self._clock()
-                coverage_open = interval.started_at is not None and interval.ended_at is None
-                if current_market_inputs(observed) and coverage_open:
-                    if counters.coverage is not None:
-                        counters.coverage.observe(observed, last_processed_trade)
-                if market_freshness_paused and current_market_inputs(observed):
-                    market_freshness_paused = False
-                    counters.recoveries += 1
+                with (
+                    boundary_update_guard()
+                    if callable(boundary_update_guard)
+                    else nullcontext()
+                ):
+                    item = getattr(entry, "item", None)
+                    trade_record = getattr(item, "aggregate_trade_observation", None)
+                    if trade_record is not None:
+                        last_processed_trade = trade_record.observation.aggregate_trade.trade_time
+                    market_event = getattr(item, "market_event", None)
+                    if isinstance(market_event, DepthDerivedBBOObservation):
+                        last_processed_depth_event = market_event.event_time
+                        last_processed_depth_received = market_event.received_time
+                    # The durable boundary can be committed while a batch is being
+                    # processed. Apply it before this later observation advances the
+                    # per-grid coverage clock. The SQLite guard also prevents an
+                    # external Paper freeze from committing between this read and
+                    # the in-memory coverage update.
+                    if boundary_cursor is not None:
+                        poll_boundaries()
+                    observed = self._clock()
+                    coverage_open = interval.started_at is not None and interval.ended_at is None
+                    if current_market_inputs(observed) and coverage_open:
+                        if counters.coverage is not None:
+                            counters.coverage.observe(observed, last_processed_trade)
+                    if market_freshness_paused and current_market_inputs(observed):
+                        market_freshness_paused = False
+                        counters.recoveries += 1
 
         def enabled(projection) -> bool:
             return (

@@ -4177,6 +4177,19 @@ class SQLiteModeIsolatedRuntime:
             finally:
                 del self._paper_io.boundary_reader
 
+    @contextmanager
+    def operating_boundary_guard(self) -> Iterator[None]:
+        """Serialize a Paper boundary read and coverage update with external freezes."""
+        if self._seed.environment != "ENGINEERING_PAPER":
+            yield
+            return
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            finally:
+                connection.rollback()
+
     def operating_boundaries(self, *, after_sequence: int) -> tuple[RuntimeOperatingBoundary, ...]:
         if type(after_sequence) is not int or after_sequence < 0:
             raise ValueError("operating-boundary cursor must be non-negative")
