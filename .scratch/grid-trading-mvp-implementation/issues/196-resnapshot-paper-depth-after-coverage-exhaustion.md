@@ -63,6 +63,10 @@ coverage from inconsistent source data.
 - [x] Engineering Paper retains the current five-second freshness bounds.
   Testnet and live policies, Azure resources, allocation, and trading authority
   do not change.
+- [x] A reconciled REST page is emitted in bounded 24-record slices; the
+  connector performs its post-receive freshness check without emitting another
+  REST slice before handling the received WebSocket event. A pending page also
+  prevents another REST poll from adding a second page to the handoff queue.
 
 ## Boundaries
 
@@ -122,3 +126,34 @@ continues serving other authorized run IDs without changing the blocked run.
 Checkpoint, restart, Paper service, CLI, release, and unit tests pass. Pilot 31
 is incomplete and its partial evidence is retained. The next one-hour attempt
 must use a fresh run ID after installing this checkpoint and service fix.
+
+### Pilot 33 freshness follow-up
+
+Pilot 33's retained capture rules out an idle depth feed. It contains 69 depth
+diffs during the interval leading to the stop, while runtime ingress admitted
+only one depth-derived BBO and 144 REST-reconciled aggregate trades. The
+connector applied a completed REST reconciliation page and yielded its rows as
+one burst before servicing the queued WebSocket frames. The canonical dispatch
+guard then refused the next decision when the latest depth event was 5.069
+seconds old (receive age 4.636 seconds). This was queue starvation in the
+connector path; the exchange feed was still producing depth updates.
+
+The connector now stages reconciled rows in a page-bounded queue and emits at
+most 24 per normal tick. After `receive()` returns a WebSocket market event, it
+still checks source freshness but does not drain another REST slice before
+processing that event. It also waits for the staged page to drain before
+starting another REST poll. REST trade IDs and per-page order are preserved;
+the 5-second safety boundary is unchanged.
+
+Focused regression and verification passed:
+
+```text
+pytest gridlab/tests/test_ticket108_binance_public.py::test_observation_pipeline_slices_rest_bursts_around_market_events -q
+pytest gridlab/tests/test_ticket108_binance_public.py gridlab/tests/test_ticket108_paper_market_buffer.py -q
+ruff check gridlab/src/gridlab/runtime/binance_public.py gridlab/tests/test_ticket108_binance_public.py
+git diff --check
+```
+
+These are local deterministic checks. They do not prove a one-hour Paper run;
+pilot 33 remains failed, no replacement one-hour run has completed, and this
+follow-up is not yet merged or deployed.

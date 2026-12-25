@@ -48,6 +48,8 @@ BINANCE_TESTNET_AGGREGATE_TRADES_REST_ENDPOINT = (
     f"{BINANCE_TESTNET_PUBLIC_REST_API_BASE_URL}/v3/aggTrades"
 )
 BINANCE_AGGREGATE_TRADES_MAX_PAGE_SIZE = 1000
+# Leave a WebSocket service point before a full 48-observation Paper batch accrues.
+_AGGREGATE_RECONCILIATION_EMIT_SLICE_SIZE = 24
 BINANCE_AGGREGATE_TRADES_REQUEST_WEIGHT = 4
 BINANCE_DEPTH_SNAPSHOT_REQUEST_WEIGHT = 50
 BINANCE_REST_WEIGHT_WINDOW_SECONDS = 60.0
@@ -4712,6 +4714,7 @@ class _BinanceGenerationObservationPipeline:
         self._pending_depth_snapshot: BinanceDepthSnapshotRecord | None = None
         self._pending_depth_snapshot_since: float | None = None
         self._rest_future: Future[_BinanceAggregateTradeRestRequest] | None = None
+        self._pending_reconciled_records: deque[BinanceAggregateTradeObservationRecord] = deque()
         self._next_poll_monotonic = monotonic_clock()
         self._rest_page_attempted = False
         self._aggregate_event_observed = False
@@ -4733,6 +4736,7 @@ class _BinanceGenerationObservationPipeline:
         self,
         *,
         check_depth_freshness: bool = True,
+        drain_reconciled: bool = True,
     ) -> tuple[BinanceConnectorRecord, ...]:
         # A quiet notice queued by the previous frame predates any trade
         # released by this tick. Deliver it before the recovery evidence.
@@ -4752,12 +4756,14 @@ class _BinanceGenerationObservationPipeline:
                     "fresh depth snapshot was not bridged before the bounded deadline",
                 )
             )
-        records.extend(self._complete_rest_request(wait=False))
+        completed_records = self._complete_rest_request(wait=False)
+        records.extend(self._stage_reconciled_records(completed_records))
         if self._failure is None:
             self._check_aggregate_freshness()
             if check_depth_freshness:
                 self._check_depth_freshness()
         if self._failure is not None:
+            self._pending_reconciled_records.clear()
             retained = tuple(
                 record
                 for record in records
@@ -4770,9 +4776,14 @@ class _BinanceGenerationObservationPipeline:
                 )
             )
             return retained or self._take_failure()
+        if drain_reconciled:
+            records.extend(
+                self._drain_reconciled_records(_AGGREGATE_RECONCILIATION_EMIT_SLICE_SIZE)
+            )
         if (
             not self._finished
             and self._rest_future is None
+            and not self._pending_reconciled_records
             and self._monotonic() >= self._next_poll_monotonic
         ):
             self._rest_future = self._rest_executor.submit(
@@ -5107,7 +5118,9 @@ class _BinanceGenerationObservationPipeline:
         if self._finished:
             return self._take_failure()
         self._finished = True
-        records = list(self._complete_rest_request(wait=True))
+        records = list(
+            self._stage_reconciled_records(self._complete_rest_request(wait=True))
+        )
         if self._pending_depth_snapshot is not None:
             records.extend(
                 self._fail_pending_depth_snapshot(
@@ -5133,6 +5146,7 @@ class _BinanceGenerationObservationPipeline:
             if check_depth_freshness:
                 self._check_depth_freshness()
         if self._failure is not None:
+            self._pending_reconciled_records.clear()
             retained = tuple(
                 record
                 for record in records
@@ -5145,8 +5159,30 @@ class _BinanceGenerationObservationPipeline:
                 )
             )
             return retained or self._take_failure()
+        records.extend(self._drain_reconciled_records())
         records.extend(self._take_failure())
         return tuple(records)
+
+    def _stage_reconciled_records(
+        self,
+        records: Iterable[BinanceConnectorRecord],
+    ) -> tuple[BinanceConnectorRecord, ...]:
+        other_records: list[BinanceConnectorRecord] = []
+        for record in records:
+            if isinstance(record, BinanceAggregateTradeObservationRecord):
+                self._pending_reconciled_records.append(record)
+            else:
+                other_records.append(record)
+        return tuple(other_records)
+
+    def _drain_reconciled_records(
+        self,
+        max_items: int | None = None,
+    ) -> tuple[BinanceAggregateTradeObservationRecord, ...]:
+        item_count = len(self._pending_reconciled_records)
+        if max_items is not None:
+            item_count = min(item_count, max_items)
+        return tuple(self._pending_reconciled_records.popleft() for _ in range(item_count))
 
     def cancel(self) -> None:
         self._finished = True
@@ -5419,13 +5455,19 @@ class BinancePublicMarketDataConnector:
             )
             return materialized
 
-        def tick_observation_pipeline() -> Iterator[BinanceConnectorRecord]:
+        def tick_observation_pipeline(
+            *,
+            drain_reconciled: bool = True,
+        ) -> Iterator[BinanceConnectorRecord]:
             nonlocal source_pipeline_failed, source_pipeline_failure_reason
             if observation_pipeline is None:
                 return
             stop_requested = stop_event is not None and stop_event.is_set()
             yield from account_pipeline_records(
-                observation_pipeline.tick(check_depth_freshness=not stop_requested)
+                observation_pipeline.tick(
+                    check_depth_freshness=not stop_requested,
+                    drain_reconciled=drain_reconciled,
+                )
             )
             if observation_pipeline.failed:
                 source_pipeline_failed = True
@@ -5441,7 +5483,10 @@ class BinancePublicMarketDataConnector:
                     yield from tick_observation_pipeline()
                 item = active.receive(timeout=self.config.receive_poll_seconds)
                 if isinstance(item, _GenerationMarketEvent) and observation_pipeline is not None:
-                    yield from tick_observation_pipeline()
+                    # Check freshness after the blocking receive, but leave the
+                    # staged REST page untouched so the event can reach depth
+                    # admission before another reconciliation slice is emitted.
+                    yield from tick_observation_pipeline(drain_reconciled=False)
                 if item is None:
                     if stop_event is not None and stop_event.is_set():
                         active.cancel()

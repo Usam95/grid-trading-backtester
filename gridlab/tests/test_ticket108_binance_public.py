@@ -19,6 +19,7 @@ from gridlab.runtime.paired_capture import capture_records, verify_capture
 from gridlab.canonical.events import DomainTime
 from gridlab.runtime.binance_public import (
     BinanceAggregateTradeReconciliationPolicy,
+    BinanceAggregateTradeObservationRecord,
     BinanceAggregateTradeRestPollDisposition,
     BinanceAggregateTradeRestPoller,
     BinanceAggregateTradeReconciler,
@@ -797,7 +798,7 @@ def test_observation_pipeline_resnapshots_after_depth_coverage_exhaustion(
     ("closure_reason", "check_depth_freshness"),
     [("STOP_REQUESTED", False), ("WEBSOCKET_CLOSED", True)],
 )
-def test_connector_ticks_completed_rest_before_processing_received_market_event(
+def test_connector_checks_freshness_after_receive_without_draining_rest_again(
     monkeypatch,
     closure_reason: str,
     check_depth_freshness: bool,
@@ -885,11 +886,18 @@ def test_connector_ticks_completed_rest_before_processing_received_market_event(
     monkeypatch.setattr(connector, "_new_generation_worker", lambda **kwargs: worker)
     tick_states: list[bool] = []
     tick_freshness_checks: list[bool] = []
+    tick_drain_checks: list[bool] = []
     finish_freshness_checks: list[bool] = []
 
-    def tick_spy(self, *, check_depth_freshness: bool = True):
+    def tick_spy(
+        self,
+        *,
+        check_depth_freshness: bool = True,
+        drain_reconciled: bool = True,
+    ):
         tick_states.append(worker.market_event_delivered)
         tick_freshness_checks.append(check_depth_freshness)
+        tick_drain_checks.append(drain_reconciled)
         return ()
 
     def observe_spy(self, observed_event, *, received_monotonic: float):
@@ -912,6 +920,7 @@ def test_connector_ticks_completed_rest_before_processing_received_market_event(
     assert any(isinstance(record, BinancePublicMarketEvent) for record in records)
     assert tick_freshness_checks
     assert set(tick_freshness_checks) == {check_depth_freshness}
+    assert tick_drain_checks[:2] == [True, False]
     assert finish_freshness_checks == [check_depth_freshness]
 
 
@@ -1048,6 +1057,83 @@ def test_observation_pipeline_stop_tick_skips_only_depth_freshness(monkeypatch) 
     assert aggregate_checks == [True, True]
     assert depth_checks == []
     assert not pipeline.failed
+
+
+def test_observation_pipeline_slices_rest_bursts_around_market_events(monkeypatch) -> None:
+    policy = _aggregate_trade_policy()
+    config = BinancePublicMarketDataConfig(
+        symbol="BTCUSDT",
+        aggregate_trade_stream_enabled=True,
+        aggregate_trade_reconciliation_policy=policy,
+    )
+    generation = MarketDataGeneration(
+        schema_version="market-data-generation/v1",
+        source_name="binance-public",
+        endpoint=config.websocket_endpoint,
+        subscriptions=config.stream_names,
+        source_identity="generation-rest-burst-slices",
+        predecessor_identity=None,
+        continuity="new",
+        closure_reason=None,
+        started_at=_RECEIVED,
+        ended_at=None,
+    )
+    page = _aggregate_rest_page(
+        [_aggregate_rest_row(aggregate_id) for aggregate_id in range(100, 150)],
+        requested_from_id=None,
+        response_received_at=_RECEIVED,
+        max_response_bytes=16384,
+    )
+    rest_records = tuple(
+        BinanceAggregateTradeObservationRecord(
+            generation=generation,
+            policy_identity=policy.identity,
+            observation=observation,
+        )
+        for observation in page.observations
+    )
+    completed = False
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pipeline = _BinanceGenerationObservationPipeline(
+            generation=generation,
+            config=config,
+            rest_transport=_FakeAggregateTradesRestTransport([]),
+            rest_executor=executor,
+            wall_clock=lambda: _RECEIVED,
+            monotonic_clock=lambda: 1.0,
+        )
+        pipeline._next_poll_monotonic = 0.0
+
+        def complete_request(*, wait: bool):
+            nonlocal completed
+            if completed:
+                return ()
+            completed = True
+            return rest_records
+
+        monkeypatch.setattr(pipeline, "_complete_rest_request", complete_request)
+        monkeypatch.setattr(pipeline, "_check_aggregate_freshness", lambda: None)
+        monkeypatch.setattr(pipeline, "_check_depth_freshness", lambda: None)
+
+        first = pipeline.tick(check_depth_freshness=False)
+        assert pipeline._rest_future is None
+        during_market_event = pipeline.tick(
+            check_depth_freshness=False,
+            drain_reconciled=False,
+        )
+        assert pipeline._rest_future is None
+        second = pipeline.tick(check_depth_freshness=False)
+        assert pipeline._rest_future is None
+        pipeline._next_poll_monotonic = 100.0
+        final = pipeline.tick(check_depth_freshness=False)
+
+    def aggregate_ids(records):
+        return [record.observation.aggregate_trade.aggregate_id for record in records]
+
+    assert aggregate_ids(first) == list(range(100, 124))
+    assert during_market_event == ()
+    assert aggregate_ids(second) == list(range(124, 148))
+    assert aggregate_ids(final) == [148, 149]
 
 
 def test_observation_pipeline_withholds_records_when_same_tick_fails_freshness(monkeypatch) -> None:
