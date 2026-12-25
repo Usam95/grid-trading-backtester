@@ -169,16 +169,24 @@ def test_strategy_input_freshness_rejects_stale_and_future_observations() -> Non
     assert _derive(inputs, decision_time=_time(0.4)).condition is EvidenceCondition.STALE
 
 
-def test_paper_freshness_keeps_four_second_receive_age_and_five_second_event_age() -> None:
+def test_paper_freshness_allows_observed_receive_boundary_and_rejects_over_five_seconds() -> None:
     policy = _market_policy()
-    inputs = _inputs(policy=policy)
+    inputs = list(_inputs(policy=policy))
 
-    assert _derive(inputs, decision_time=_time(3.55)).condition is EvidenceCondition.HEALTHY
-    # Event age is 4.01 s while received age is 3.91 s: the Paper valuation
-    # guard also permits this event timestamp, and the received-age limit stays
-    # at four seconds.
-    assert _derive(inputs, decision_time=_time(4.61)).condition is EvidenceCondition.HEALTHY
-    assert _derive(inputs, decision_time=_time(4.71)).condition is EvidenceCondition.STALE
+    depth_item = inputs[2]
+    received_at = _time(0.778797)
+    inputs[2] = replace(
+        depth_item,
+        event=replace(depth_item.event, received_time=received_at),
+        market_event=replace(depth_item.market_event, received_time=received_at),
+    )
+    inputs[3] = replace(inputs[3], item_id=inputs[2].item_id)
+
+    # Match the Azure decision: 4.180577 s event age and 4.001780 s receive
+    # age. The five-second receive bound tolerates the measured queue delay.
+    assert _derive(tuple(inputs), decision_time=_time(4.780577)).condition is EvidenceCondition.HEALTHY
+    # Keep the event-time gate fail-closed after five seconds.
+    assert _derive(tuple(inputs), decision_time=_time(5.780577)).condition is EvidenceCondition.STALE
 
 
 def test_paper_freshness_accepts_captured_cross_stream_skew_within_four_seconds() -> None:
