@@ -900,25 +900,24 @@ def _market_policy() -> BinanceAggregateTradeReconciliationPolicy:
         # Paper's single-writer journal can add several seconds of bounded
         # residence to otherwise fresh reconciled trades during REST bursts.
         # Pilot 08 measured 5.171 s from a fresh trade to the end of a 381-row
-        # REST page's journal drain. Keep a finite ten-second Paper processing
-        # window. Pilot 10 measured depth event/receive ages of 3.319/3.186 s
-        # at safety evaluation. Pilot 18 later reached 4.181/4.002 s; the
-        # strict four-second receive cap refused fresh evidence by 1.8 ms.
-        # Keep both depth age limits at five seconds, matching the existing
-        # valuation guard while retaining a finite fail-closed freshness bound.
+        # REST page's journal drain, so keep a finite ten-second processing
+        # window. Pilot 18 reached 4.181/4.002 s depth event/receive age.
+        # Pilot 23 reached 4.843 s since the latest reconciled trade and
+        # 4.363 s of trade/depth skew while depth itself was only 0.480 s old.
+        # Align the Paper trade and cross-stream windows with the five-second
+        # depth and valuation limits; inputs older than five seconds fail closed.
         max_aggregate_event_age_seconds=10.0,
         max_websocket_receive_age_seconds=3.0,
         max_rest_response_duration_seconds=3.0,
-        max_rest_latest_trade_age_seconds=3.0,
+        max_rest_latest_trade_age_seconds=5.0,
         max_last_reconciled_aggregate_age_seconds=10.0,
         reconciliation_deadline_seconds=5.0,
         max_depth_event_age_seconds=5.0,
         max_depth_receive_age_seconds=5.0,
         # Aggregate trades and depth updates are independent public streams.
-        # Preserve their separate freshness bounds, but do not freeze a run
-        # merely because a fresh trade and fresh depth observation are more
-        # than one second apart in event time.
-        max_aggregate_depth_event_skew_seconds=4.0,
+        # Permit up to five seconds between their event times while both
+        # remain within their own freshness bounds; larger skew stays stale.
+        max_aggregate_depth_event_skew_seconds=5.0,
         max_exchange_future_skew_seconds=MAX_ENGINEERING_PAPER_CLOCK_SKEW.total_seconds(),
         # Release reconciled trades sooner during a burst. The poller still
         # allows only one request in flight and enforces the rolling budget.

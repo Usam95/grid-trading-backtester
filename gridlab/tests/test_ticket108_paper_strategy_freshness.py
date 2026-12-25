@@ -189,22 +189,31 @@ def test_paper_freshness_allows_observed_receive_boundary_and_rejects_over_five_
     assert _derive(tuple(inputs), decision_time=_time(5.780577)).condition is EvidenceCondition.STALE
 
 
-def test_paper_freshness_accepts_captured_cross_stream_skew_within_four_seconds() -> None:
+def test_paper_freshness_accepts_captured_cross_stream_skew_within_five_seconds() -> None:
     policy = _market_policy()
-    assert policy.max_aggregate_depth_event_skew_seconds == 4.0
-    # The Azure pilot saw a 1.526 s difference between a reconciled trade and
-    # the latest depth event while both inputs remained individually fresh.
-    inputs = list(_inputs(depth_event_offset=2.026, policy=policy))
-    inputs[3] = replace(inputs[3], committed_at=_time(2.2))
-    evidence = _derive(inputs, decision_time=_time(4.0))
+    assert policy.max_aggregate_depth_event_skew_seconds == 5.0
+    # Pilot23 saw 4.843 s aggregate event age, 4.363 s cross-stream skew,
+    # 0.480 s depth event age, and 0.222 s depth receipt age at the decision.
+    inputs = list(_inputs(depth_event_offset=4.863, policy=policy))
+    depth_item = inputs[2]
+    received_at = _time(5.121)
+    inputs[2] = replace(
+        depth_item,
+        event=replace(depth_item.event, received_time=received_at),
+        market_event=replace(depth_item.market_event, received_time=received_at),
+    )
+    inputs[3] = replace(
+        inputs[3], item_id=inputs[2].item_id, committed_at=_time(5.33)
+    )
+    evidence = _derive(inputs, decision_time=_time(5.343))
 
     assert evidence.condition is EvidenceCondition.HEALTHY
 
 
-def test_paper_freshness_still_rejects_cross_stream_skew_over_four_seconds() -> None:
-    inputs = list(_inputs(depth_event_offset=4.51, policy=_market_policy()))
-    inputs[3] = replace(inputs[3], committed_at=_time(4.7))
-    evidence = _derive(inputs, decision_time=_time(5.0))
+def test_paper_freshness_still_rejects_cross_stream_skew_over_five_seconds() -> None:
+    inputs = list(_inputs(depth_event_offset=5.501, policy=_market_policy()))
+    inputs[3] = replace(inputs[3], committed_at=_time(5.7))
+    evidence = _derive(inputs, decision_time=_time(6.0))
 
     assert evidence.condition is EvidenceCondition.STALE
 

@@ -1443,6 +1443,77 @@ def test_stale_latest_rest_trade_does_not_establish_a_bootstrap_anchor() -> None
     assert result.snapshot.next_from_id is None
 
 
+@pytest.mark.parametrize(
+    ("trade_age_seconds", "expected_state"),
+    [(4.843, "OBSERVED"), (5.0, "OBSERVED"), (5.001, "STALE")],
+)
+def test_paper_latest_rest_trade_uses_five_second_freshness_boundary(
+    trade_age_seconds: float, expected_state: str
+) -> None:
+    from gridlab.runtime.paper_launch import _market_policy
+
+    now = DomainTime(_RECEIVED.value + timedelta(seconds=trade_age_seconds))
+    reconciler = BinanceAggregateTradeReconciler(
+        symbol="BTCUSDT",
+        policy=_market_policy(),
+    )
+
+    bootstrap = reconciler.apply_rest_page(
+        _aggregate_rest_page(
+            [
+                _aggregate_rest_row(
+                    100,
+                    trade_time_ms=int(_RECEIVED.value.timestamp() * 1000),
+                )
+            ],
+            requested_from_id=None,
+            response_received_at=_RECEIVED,
+        ),
+        now=_RECEIVED,
+        monotonic_now=1.0,
+    )
+    assert bootstrap.snapshot.detail == "waiting for inclusive REST bootstrap overlap"
+
+    overlap_at = DomainTime(_RECEIVED.value + timedelta(milliseconds=100))
+    overlap = reconciler.apply_rest_page(
+        _aggregate_rest_page(
+            [
+                _aggregate_rest_row(
+                    100,
+                    trade_time_ms=int(_RECEIVED.value.timestamp() * 1000),
+                ),
+                _aggregate_rest_row(
+                    101,
+                    trade_time_ms=int(_RECEIVED.value.timestamp() * 1000),
+                ),
+            ],
+            requested_from_id=100,
+            response_received_at=overlap_at,
+        ),
+        now=overlap_at,
+        monotonic_now=1.1,
+    )
+    assert overlap.snapshot.locally_ready
+
+    result = reconciler.apply_rest_page(
+        _aggregate_rest_page(
+            [
+                _aggregate_rest_row(
+                    102,
+                    trade_time_ms=int(_RECEIVED.value.timestamp() * 1000),
+                )
+            ],
+            requested_from_id=102,
+            response_received_at=now,
+        ),
+        now=now,
+        monotonic_now=2.0 + trade_age_seconds,
+    )
+
+    assert result.snapshot.state == expected_state
+    assert result.snapshot.locally_ready is (expected_state == "OBSERVED")
+
+
 def test_recovery_verifies_inclusive_anchor_before_reconciling_later_rows() -> None:
     event = _aggregate_event(
         100,
