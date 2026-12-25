@@ -47,9 +47,9 @@ from gridlab.runtime.paper import PaperModeAdapter
 
 # Let nearby depth and trade observations share a durable admission commit.
 _PAPER_MARKET_BATCH_MAX_WAIT_SECONDS = 0.150
-_PAPER_MARKET_BATCH_PROCESSING_RESERVE_SECONDS = 1.0
-# A late page still needs enough items per commit to keep the FIFO moving.
-_PAPER_MARKET_BATCH_MIN_URGENT_ITEMS = 48
+# Keep each Paper transaction short enough to recheck queued market freshness
+# between slices of a reconciled aggregate-trade burst.
+_PAPER_MARKET_BATCH_MAX_ITEMS = 48
 
 
 class _Connector(Protocol):
@@ -365,7 +365,7 @@ class BinancePublicRuntimeRunner:
         market_batch_opened_at: float | None = None
         market_policy = self._paper_market_policy
         market_batch_size = (
-            MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE
+            min(_PAPER_MARKET_BATCH_MAX_ITEMS, MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE)
             if market_policy is not None
             else min(8, MAX_ENGINEERING_PAPER_INGRESS_BATCH_SIZE)
         )
@@ -989,21 +989,6 @@ class BinancePublicRuntimeRunner:
                     if not pending_market_records and market_policy is not None:
                         market_batch_opened_at = time.monotonic()
                     pending_market_records.append(record)
-                    near_freshness_deadline = False
-                    if (
-                        market_policy is not None
-                        and len(pending_market_records) >= _PAPER_MARKET_BATCH_MIN_URGENT_ITEMS
-                    ):
-                        if isinstance(record, BinanceAggregateTradeObservationRecord):
-                            event_time = record.observation.aggregate_trade.trade_time
-                            maximum_age = market_policy.max_aggregate_event_age_seconds
-                        else:
-                            event_time = record.observation.event_time
-                            maximum_age = market_policy.max_depth_event_age_seconds
-                        near_freshness_deadline = (
-                            (self._clock().value - event_time.value).total_seconds()
-                            >= maximum_age - _PAPER_MARKET_BATCH_PROCESSING_RESERVE_SECONDS
-                        )
                     # Preserve the first guarded dispatch opportunity. A later
                     # row in the same batch can otherwise freeze an intent
                     # before its simulator acknowledgement can be processed.
@@ -1011,7 +996,7 @@ class BinancePublicRuntimeRunner:
                     if opening_grid or len(pending_market_records) >= market_batch_size or (
                         market_freshness_paused
                         and isinstance(record, BinanceAggregateTradeObservationRecord)
-                    ) or near_freshness_deadline:
+                    ):
                         flush_market_observations()
                 elif (
                     isinstance(record, BinancePublicMarketEvent) and record.closed_kline is not None

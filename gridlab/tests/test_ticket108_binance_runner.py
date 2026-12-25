@@ -572,7 +572,6 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
                 incident=MarketIncident("AGGREGATE_TRADE_SOURCE_QUIET", "no fresh cursor"),
                 fatal=False,
             )
-            yield initial
             now = DomainTime(NOW.value + timedelta(seconds=4))
             trade = replace(initial.observation.aggregate_trade, trade_time=now, received_time=now)
             yield replace(
@@ -602,7 +601,7 @@ def test_paper_dispatch_pauses_until_a_new_reconciled_trade_is_processed(
         result = runner.run(**options)
         assert result.trade_freshness_pauses == 1
         assert result.trade_freshness_recoveries == 1
-    assert dispatch_times == [NOW, now]
+    assert dispatch_times == [NOW, now, now]
     assert counters.pauses == counters.recoveries == 1
     assert [event["trigger"] for event in counters.pause_events] == ["reconciliation_quiet"]
     assert counters.coverage_ended_at == now
@@ -650,7 +649,9 @@ def test_stale_depth_is_not_admitted_and_dispatch_recovers_after_fresh_market_in
 
     fresh_trade = aggregate_record(current_generation)
     fresh_depth = depth_record(current_generation)
-    stale_at = DomainTime(NOW.value + timedelta(milliseconds=500))
+    # At the resumed four-second clock, this observation is six seconds old
+    # and must remain beyond the current five-second Paper freshness limit.
+    stale_at = DomainTime(NOW.value - timedelta(seconds=2))
     stale_depth = depth_record(
         current_generation, event_time=stale_at, received_time=stale_at
     )
@@ -700,7 +701,78 @@ def test_stale_depth_is_not_admitted_and_dispatch_recovers_after_fresh_market_in
     assert result.trade_freshness_pauses == 1
     assert result.trade_freshness_recoveries == 1
     assert [event["trigger"] for event in counters.pause_events] == ["depth_admission_age"]
-    assert dispatch_times == [NOW, resumed_at]
+    assert dispatch_times == [NOW, resumed_at, resumed_at]
+
+
+def test_paper_processing_slices_recheck_depth_freshness_between_transactions():
+    current_generation = replace(
+        generation(), subscriptions=("btceur@aggTrade", "btceur@depth@100ms")
+    )
+    now = NOW
+    admitted = []
+    processed = []
+
+    class Ingress(BatchFakeIngress):
+        def __init__(self):
+            super().__init__()
+            self.pending = []
+
+        def admit_batch(self, records, *, clock):
+            admitted.extend(records)
+            self.pending.extend(records)
+            return super().admit_batch(records, clock=clock)
+
+    class Runtime(BatchFakeRuntime):
+        def process_next_batch(self, *, max_items, clock):
+            nonlocal now
+            entries = super().process_next_batch(max_items=max_items, clock=clock)
+            processed.extend(ingress.pending[:max_items])
+            del ingress.pending[:max_items]
+            if len(self.batch_sizes) == 1:
+                now = DomainTime(NOW.value + timedelta(seconds=6))
+            return entries
+
+    trades = []
+    for position in range(95):
+        record = aggregate_record(current_generation)
+        trades.append(
+            replace(
+                record,
+                observation=replace(record.observation, page_position=position),
+            )
+        )
+    stale_depth = depth_record(current_generation)
+    ingress = Ingress()
+    runtime = Runtime()
+    counters = BinanceTradeFreshnessCounters()
+    runner = BinancePublicRuntimeRunner(
+        connector=FakeConnector(
+            [BinanceGenerationStarted(current_generation)]
+            + trades
+            + [stale_depth]
+        ),
+        ingress=ingress,
+        runtime=runtime,
+        clock=lambda: now,
+        paper_adapter=PaperModeAdapter(),
+        paper_market_policy=_market_policy(),
+    )
+    result = runner.run(
+        operator_start_confirmed=True,
+        stop_event=threading.Event(),
+        max_records=120,
+        max_seconds=10,
+        freshness_counters=counters,
+    )
+
+    assert runtime.batch_sizes == [48, 47]
+    assert ingress.batch_sizes == [48, 47]
+    assert admitted == trades
+    assert processed == trades
+    assert stale_depth not in admitted
+    assert result.ingress_items_processed == len(trades)
+    assert result.trade_freshness_pauses == 1
+    assert [event["trigger"] for event in counters.pause_events] == ["depth_admission_age"]
 
 
 def test_paper_shutdown_does_not_flush_unadmitted_market_batch():
